@@ -235,6 +235,7 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
         return mix;
     }
     let (gl, gr) = pan_gains(track.pan);
+    let voice = voice_for(track);
     for clip in &track.clips {
         if clip.kind == ClipKind::Midi {
             render_notes(
@@ -244,6 +245,7 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
                 sample_rate,
                 track.volume * gl,
                 track.volume * gr,
+                voice,
             );
             continue;
         }
@@ -270,8 +272,42 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
     mix
 }
 
-/// Render a MIDI clip with the built-in test instrument: a sine per note, 5 ms attack, 20 ms
-/// release, amplitude from velocity. Instruments with their own voice come later.
+/// The voice a MIDI track plays through. Instruments are chosen by the first instrument device
+/// on the track; a track with no instrument plays the plain test sine.
+#[derive(Clone, Copy, Debug)]
+enum Voice {
+    Sine,
+    Simpler { start: f32, end: f32, gain: f32 },
+    Drum { gain: f32 },
+}
+
+fn voice_for(track: &Track) -> Voice {
+    for device in &track.devices {
+        let value = |i: usize| device.values.get(i).copied().unwrap_or(0.0);
+        match device.id.as_str() {
+            "simpler" => {
+                return Voice::Simpler {
+                    start: value(0).clamp(0.0, 100.0),
+                    end: value(1).clamp(0.0, 100.0),
+                    gain: db_gain(value(2)),
+                }
+            }
+            "drumrack" => {
+                return Voice::Drum {
+                    gain: db_gain(value(0)),
+                }
+            }
+            _ => {}
+        }
+    }
+    Voice::Sine
+}
+
+fn db_gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+/// Render a MIDI clip through `voice`: one note at a time, placed at clip start plus note start.
 fn render_notes(
     clip: &Clip,
     mix: &mut Mixdown,
@@ -279,27 +315,43 @@ fn render_notes(
     sample_rate: u32,
     gain_l: f32,
     gain_r: f32,
+    voice: Voice,
 ) {
     let sr = sample_rate as f64;
     let attack = (0.005 * sr).max(1.0);
     let release = (0.02 * sr).max(1.0);
     for note in &clip.notes {
-        let start = ((clip.start + note.start).max(0.0) * sr).round() as usize;
-        let length = (note.duration.max(0.01) * sr).round() as usize;
+        let (skip, span, gain) = match voice {
+            Voice::Sine => (0.0, 1.0, 1.0),
+            Voice::Simpler { start, end, gain } => {
+                let span = ((end - start) / 100.0).clamp(0.01, 1.0);
+                (start / 100.0, span, gain)
+            }
+            Voice::Drum { gain } => (0.0, 1.0, gain),
+        };
+        let note_len = note.duration.max(0.01) * span as f64;
+        let start = ((clip.start + note.start + note.duration * skip as f64).max(0.0) * sr).round()
+            as usize;
+        let length = (note_len * sr).round() as usize;
         let freq = 440.0 * 2f64.powf((note.pitch as f64 - 69.0) / 12.0);
-        let amp = 0.2 * (note.velocity as f32 / 127.0);
+        let amp = 0.2 * (note.velocity as f32 / 127.0) * gain;
         for i in 0..length {
             let out = start + i;
             if out >= frames {
                 break;
             }
-            let env = if (i as f64) < attack {
-                i as f64 / attack
-            } else if i + release as usize >= length {
-                ((length - i) as f64 / release).clamp(0.0, 1.0)
-            } else {
-                1.0
-            } as f32;
+            let env = match voice {
+                Voice::Drum { .. } => (-(i as f64) / (0.12 * sr)).exp() as f32,
+                _ => {
+                    (if (i as f64) < attack {
+                        i as f64 / attack
+                    } else if i + release as usize >= length {
+                        ((length - i) as f64 / release).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    }) as f32
+                }
+            };
             let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
             mix.left[out] += sample * gain_l;
             mix.right[out] += sample * gain_r;
@@ -411,6 +463,58 @@ mod tests {
             .fold(0.0f32, |a, x| a.max(x.abs()));
         assert_eq!(early, 0.0, "note started before its position");
         assert!(late > 0.05, "note did not sound");
+    }
+
+    #[test]
+    fn simpler_volume_and_drum_decay_shape_the_voice() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        let loud = render_set(&set, 0.5, 44_100);
+        let mut quiet = default_state("simpler").unwrap();
+        quiet.values[2] = -35.0;
+        set.add_device(track, quiet).unwrap();
+        let soft = render_set(&set, 0.5, 44_100);
+        let peak = |m: &Mixdown| m.left.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(
+            peak(&soft) < peak(&loud) * 0.1,
+            "Simpler volume did not apply"
+        );
+
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hit", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 36,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        set.add_device(track, default_state("drumrack").unwrap())
+            .unwrap();
+        let hit = render_set(&set, 0.5, 44_100);
+        let head = hit.left[..2_000].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        let tail = hit.left[15_000..20_000]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(head > 0.05, "drum hit did not sound");
+        assert!(tail < head * 0.1, "drum hit did not decay");
     }
 
     #[test]

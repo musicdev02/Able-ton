@@ -19,4 +19,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M6 clip launch on Enter, `slot.launch` command, `--launch` | 74 tests; launched clip shows a green marker and starts the clock | M2 accesskit |
 | 2026-12-12 | implementer | M5 Chorus and stereo Reverb DSP | 76 tests; chorus dry path is bit-exact, wet path changes the signal | MIDI render |
 | 2026-12-12 | implementer | M4 MIDI clips render through a built-in sine voice | 77 tests; exported 2 s of `out/midi.ablt` at peak 0.167, RMS 0.089 | M2 accesskit |
+| 2026-12-12 | implementer | M5 Simpler and Drum Rack voices | 78 tests; Simpler volume scales the voice, drum hits decay | M2 accesskit |
 
