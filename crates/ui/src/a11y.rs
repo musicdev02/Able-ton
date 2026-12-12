@@ -207,6 +207,37 @@ pub fn tree(shell: &Shell) -> Node {
                     .map(|name| Node::new(Role::ListItem, *name)),
             ),
         );
+        if shell.filter_view_open {
+            let mut pack_list = Node::new(Role::List, "Packs");
+            for pack in ableton_model::library::packs(&shell.library_all) {
+                let count = ableton_model::library::filter_pack(&shell.library_all, &pack).len();
+                pack_list = pack_list.child(
+                    Node::new(Role::ListItem, pack.clone())
+                        .value(format!("{count} items"))
+                        .selected(shell.library_pack.as_deref() == Some(pack.as_str())),
+                );
+            }
+            browser = browser.child(pack_list);
+        }
+        if shell.tag_editor_open {
+            let mut tag_list = Node::new(Role::List, "Tags");
+            for tag in ableton_model::library::tags(&shell.library_all)
+                .iter()
+                .take(12)
+            {
+                let count = shell
+                    .library_all
+                    .iter()
+                    .filter(|i| shell.effective_tags(i).contains(tag))
+                    .count();
+                tag_list = tag_list.child(
+                    Node::new(Role::ListItem, tag.clone())
+                        .value(format!("{count} items"))
+                        .selected(shell.library_tag.eq_ignore_ascii_case(tag)),
+                );
+            }
+            browser = browser.child(tag_list);
+        }
         if !shell.library.is_empty() {
             browser = browser.child(Node::new(Role::List, "User Library").children(
                 shell.library.iter().map(|item| {

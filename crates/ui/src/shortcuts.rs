@@ -90,6 +90,12 @@ pub enum Action {
     },
     CycleLibraryPack,
     CycleLibraryTag,
+    ToggleFilterView,
+    ToggleTagEditor,
+    SelectLibraryPack(u16),
+    SelectLibraryTag(u16),
+    BeginTagEdit,
+    RemoveTagOverride(u16),
     SelectDevice(u16),
     OpenDeviceForTrack(u16),
 }
@@ -147,7 +153,10 @@ impl Action {
             SetDeviceParamDrag { .. } => c::DEVICE_PARAM,
             ToggleCapture => c::AUTOMATION_CAPTURE,
             CycleRouting { .. } => c::TRACK_ROUTE,
-            CycleLibraryPack | CycleLibraryTag => c::VIEW_BROWSER,
+            CycleLibraryPack | CycleLibraryTag | ToggleFilterView | ToggleTagEditor
+            | SelectLibraryPack(_) | SelectLibraryTag(_) | BeginTagEdit | RemoveTagOverride(_) => {
+                c::VIEW_BROWSER
+            }
             SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
@@ -225,6 +234,8 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::Num4 => Some(ShowDeviceView),
             Key::M => Some(ToggleMixer),
             Key::B => Some(ToggleBrowser),
+            Key::G => Some(ToggleFilterView),
+            Key::H => Some(ToggleTagEditor),
             Key::T => Some(AddReturnTrack),
             _ => None,
         };
@@ -276,6 +287,8 @@ mod tests {
             action_for(Key::Num4, ctrl_alt),
             Some(Action::ShowDeviceView)
         );
+        assert_eq!(action_for(Key::G, ctrl_alt), Some(Action::ToggleFilterView));
+        assert_eq!(action_for(Key::H, ctrl_alt), Some(Action::ToggleTagEditor));
     }
 
     #[test]
@@ -454,6 +467,12 @@ mod tests {
             Action::CycleRouting { output: true },
             Action::CycleLibraryPack,
             Action::CycleLibraryTag,
+            Action::ToggleFilterView,
+            Action::ToggleTagEditor,
+            Action::SelectLibraryPack(0),
+            Action::SelectLibraryTag(0),
+            Action::BeginTagEdit,
+            Action::RemoveTagOverride(0),
             Action::SelectDevice(0),
             Action::OpenDeviceForTrack(0),
         ];

@@ -28,6 +28,7 @@ pub enum FocusArea {
 pub enum TextPurpose {
     RenameTrack,
     Tempo,
+    LibraryTag,
 }
 
 /// An in-progress value entry (rename field or typed-in tempo).
@@ -65,6 +66,11 @@ pub struct Shell {
     pub library_pack: Option<String>,
     /// Empty = no tag filter.
     pub library_tag: String,
+    pub filter_view_open: bool,
+    pub tag_editor_open: bool,
+    pub selected_library: Option<std::path::PathBuf>,
+    /// Session-only tags added in the tag editor, keyed by item path.
+    pub library_tag_overrides: std::collections::HashMap<std::path::PathBuf, Vec<String>>,
     pub selected_device: Option<usize>,
     pub dirty: bool,
     pub transport: Transport,
@@ -105,6 +111,10 @@ impl Shell {
             library_query: String::new(),
             library_pack: None,
             library_tag: String::new(),
+            filter_view_open: true,
+            tag_editor_open: false,
+            selected_library: None,
+            library_tag_overrides: std::collections::HashMap::new(),
             selected_device: None,
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
@@ -148,6 +158,55 @@ impl Shell {
         }
     }
 
+    /// An item's tags including session overrides from the tag editor.
+    pub fn effective_tags(&self, item: &ableton_model::library::Item) -> Vec<String> {
+        let mut out = item.tags.clone();
+        if let Some(extra) = self.library_tag_overrides.get(&item.path) {
+            for tag in extra {
+                if !out.contains(tag) {
+                    out.push(tag.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn selected_library_item(&self) -> Option<&ableton_model::library::Item> {
+        let path = self.selected_library.as_ref()?;
+        self.library_all.iter().find(|i| &i.path == path)
+    }
+
+    /// Height in px of the tag-editor section (0 when closed).
+    fn tag_editor_height(&self) -> f32 {
+        if !self.tag_editor_open || !self.filter_view_open {
+            return 0.0;
+        }
+        let shown = ableton_model::library::tags(&self.library_all)
+            .len()
+            .min(12);
+        let mut rows = shown;
+        if let Some(item) = self.selected_library_item() {
+            // Item line + one line per effective tag + the add-tag line.
+            rows += 2 + self.effective_tags(item).len();
+        }
+        rows as f32 * 18.0
+    }
+
+    fn pack_rows(&self) -> usize {
+        if self.filter_view_open {
+            ableton_model::library::packs(&self.library_all).len()
+        } else {
+            0
+        }
+    }
+
+    /// Total extra Browser height before the User Library list, shared by
+    /// the painter and the hit map so they cannot drift apart.
+    fn browser_extra_px(&self) -> f32 {
+        let filter = if self.filter_view_open { 36.0 } else { 0.0 };
+        filter + self.tag_editor_height() + self.pack_rows() as f32 * 18.0
+    }
+
     /// Recompute the visible Browser list from pack, tag and query filters.
     pub fn apply_library_filters(&mut self) {
         use ableton_model::library;
@@ -159,10 +218,12 @@ impl Shell {
                 .collect(),
         };
         if !self.library_tag.is_empty() {
-            items = library::filter_tag(&items, &self.library_tag)
-                .into_iter()
-                .cloned()
-                .collect();
+            let wanted = self.library_tag.trim().to_ascii_lowercase();
+            items.retain(|item| {
+                self.effective_tags(item)
+                    .iter()
+                    .any(|t| t.eq_ignore_ascii_case(&wanted))
+            });
         }
         self.library = library::search(&items, &self.library_query)
             .into_iter()
@@ -324,6 +385,7 @@ impl Shell {
         let title = match entry.purpose {
             TextPurpose::RenameTrack => "Rename Track",
             TextPurpose::Tempo => "Tempo (BPM)",
+            TextPurpose::LibraryTag => "Add Tag",
         };
         let mut submit = false;
         egui::Window::new(title)
@@ -370,6 +432,21 @@ impl Shell {
             TextPurpose::Tempo => {
                 let arg = entry.buffer.trim().to_string();
                 self.run_model(ableton_commands::id::SET_TEMPO, Some(&arg));
+            }
+            TextPurpose::LibraryTag => {
+                let token = entry.buffer.trim().to_ascii_lowercase();
+                let token = token.split_whitespace().next().unwrap_or("").to_string();
+                match self.selected_library.clone() {
+                    Some(path) if !token.is_empty() => {
+                        let entry = self.library_tag_overrides.entry(path).or_default();
+                        if !entry.contains(&token) {
+                            entry.push(token.clone());
+                        }
+                        self.apply_library_filters();
+                        self.info_text = format!("Tagged item with '{token}'.");
+                    }
+                    _ => self.info_text = "No library item selected for tagging.".to_string(),
+                }
             }
         }
     }
@@ -617,6 +694,8 @@ impl Shell {
                     egui::Key::ArrowDown,
                     egui::Modifiers::CTRL | egui::Modifiers::ALT,
                 ),
+                (egui::Key::G, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+                (egui::Key::H, egui::Modifiers::CTRL | egui::Modifiers::ALT),
             ];
             for (key, mods) in keys {
                 if i.consume_key(mods, key) {
@@ -692,6 +771,11 @@ impl Shell {
             self.info_text = "That library item is no longer available.".to_string();
             return;
         };
+        if self.tag_editor_open {
+            self.selected_library = Some(item.path.clone());
+            self.info_text = format!("Tagging: {}", item.name);
+            return;
+        }
         if item.kind == ItemKind::Preset {
             // Contextual browsing: a preset loads onto the selected track,
             // swapping the selected device when the Device view is focused.
@@ -833,6 +917,62 @@ impl Shell {
                     self.library_pack_label(),
                     self.library.len()
                 );
+            }
+            Action::ToggleFilterView => {
+                self.filter_view_open = !self.filter_view_open;
+                if !self.filter_view_open {
+                    self.tag_editor_open = false;
+                }
+                self.info_text = format!(
+                    "Filter View: {}",
+                    if self.filter_view_open { "On" } else { "Off" }
+                );
+            }
+            Action::ToggleTagEditor => {
+                self.tag_editor_open = !self.tag_editor_open;
+                if self.tag_editor_open {
+                    self.filter_view_open = true;
+                }
+                self.info_text = format!(
+                    "Tag Editor: {}",
+                    if self.tag_editor_open { "On" } else { "Off" }
+                );
+            }
+            Action::SelectLibraryPack(index) => {
+                let packs = ableton_model::library::packs(&self.library_all);
+                if let Some(pack) = packs.get(index as usize) {
+                    self.library_pack = Some(pack.clone());
+                    self.apply_library_filters();
+                    self.info_text = format!("Browser pack: {pack} ({} items)", self.library.len());
+                }
+            }
+            Action::SelectLibraryTag(index) => {
+                let tags = ableton_model::library::tags(&self.library_all);
+                if let Some(tag) = tags.get(index as usize) {
+                    self.library_tag = tag.clone();
+                    self.apply_library_filters();
+                    self.info_text = format!("Browser tag: {tag} ({} items)", self.library.len());
+                }
+            }
+            Action::BeginTagEdit => {
+                if self.selected_library.is_some() {
+                    self.begin_text_entry(TextPurpose::LibraryTag, String::new());
+                } else {
+                    self.info_text =
+                        "Select a library item first (click it with the Tag Editor open)."
+                            .to_string();
+                }
+            }
+            Action::RemoveTagOverride(index) => {
+                if let Some(path) = self.selected_library.clone() {
+                    if let Some(tags) = self.library_tag_overrides.get_mut(&path) {
+                        if (index as usize) < tags.len() {
+                            let removed = tags.remove(index as usize);
+                            self.apply_library_filters();
+                            self.info_text = format!("Removed tag '{removed}'.");
+                        }
+                    }
+                }
             }
             Action::CycleLibraryTag => {
                 let mut options: Vec<String> = vec![String::new()];
@@ -1513,23 +1653,91 @@ impl Shell {
         }
 
         if self.browser_open {
-            out.push(Hit {
-                rect: Rect::from_min_size(
-                    Pos2::new(r.browser.left() + 12.0, r.browser.top() + 64.0),
-                    Vec2::new(r.browser.width() - 24.0, 16.0),
-                ),
-                action: Action::CycleLibraryPack,
-            });
-            out.push(Hit {
-                rect: Rect::from_min_size(
-                    Pos2::new(r.browser.left() + 12.0, r.browser.top() + 82.0),
-                    Vec2::new(r.browser.width() - 24.0, 16.0),
-                ),
-                action: Action::CycleLibraryTag,
-            });
-            for (index, rect) in library_row_rects(r.browser, self.library.len())
-                .into_iter()
-                .enumerate()
+            if self.filter_view_open {
+                out.push(Hit {
+                    rect: Rect::from_min_size(
+                        Pos2::new(r.browser.left() + 12.0, r.browser.top() + 64.0),
+                        Vec2::new(r.browser.width() - 24.0, 16.0),
+                    ),
+                    action: Action::CycleLibraryPack,
+                });
+                out.push(Hit {
+                    rect: Rect::from_min_size(
+                        Pos2::new(r.browser.left() + 12.0, r.browser.top() + 82.0),
+                        Vec2::new(r.browser.width() - 24.0, 16.0),
+                    ),
+                    action: Action::CycleLibraryTag,
+                });
+                let tag_h = self.tag_editor_height();
+                let rows_top = r.browser.top() + 64.0 + 36.0 + tag_h;
+                for (idx, _) in ableton_model::library::packs(&self.library_all)
+                    .iter()
+                    .enumerate()
+                {
+                    out.push(Hit {
+                        rect: Rect::from_min_size(
+                            Pos2::new(
+                                r.browser.left() + 12.0,
+                                rows_top + 16.0 * 19.0 + idx as f32 * 18.0,
+                            ),
+                            Vec2::new(r.browser.width() - 24.0, 16.0),
+                        ),
+                        action: Action::SelectLibraryPack(idx as u16),
+                    });
+                }
+                if self.tag_editor_open {
+                    let tags = ableton_model::library::tags(&self.library_all);
+                    let mut y = r.browser.top() + 64.0 + 36.0;
+                    for (idx, _) in tags.iter().take(12).enumerate() {
+                        out.push(Hit {
+                            rect: Rect::from_min_size(
+                                Pos2::new(r.browser.left() + 24.0, y),
+                                Vec2::new(r.browser.width() - 36.0, 16.0),
+                            ),
+                            action: Action::SelectLibraryTag(idx as u16),
+                        });
+                        y += 18.0;
+                    }
+                    if let Some(item) = self.selected_library_item() {
+                        let item_name = item.name.clone();
+                        let _ = item_name;
+                        let effective = self.effective_tags(item);
+                        let overrides: Vec<String> = self
+                            .library_tag_overrides
+                            .get(&item.path)
+                            .cloned()
+                            .unwrap_or_default();
+                        y += 18.0; // item header line
+                        for tag in &effective {
+                            let action = if let Some(at) = overrides.iter().position(|t| t == tag) {
+                                Action::RemoveTagOverride(at as u16)
+                            } else {
+                                let at = tags.iter().position(|t| t == tag).unwrap_or(0);
+                                Action::SelectLibraryTag(at as u16)
+                            };
+                            out.push(Hit {
+                                rect: Rect::from_min_size(
+                                    Pos2::new(r.browser.left() + 36.0, y),
+                                    Vec2::new(r.browser.width() - 48.0, 16.0),
+                                ),
+                                action,
+                            });
+                            y += 18.0;
+                        }
+                        out.push(Hit {
+                            rect: Rect::from_min_size(
+                                Pos2::new(r.browser.left() + 36.0, y),
+                                Vec2::new(r.browser.width() - 48.0, 16.0),
+                            ),
+                            action: Action::BeginTagEdit,
+                        });
+                    }
+                }
+            }
+            for (index, rect) in
+                library_row_rects(r.browser, self.library.len(), self.browser_extra_px())
+                    .into_iter()
+                    .enumerate()
             {
                 out.push(Hit {
                     rect,
@@ -1914,28 +2122,90 @@ impl Shell {
             c.text_disabled,
         );
         y += 30.0;
-        p.text(
-            Pos2::new(x, y + 5.0),
-            Align2::LEFT_CENTER,
-            format!("Pack: {}", self.library_pack_label()),
-            FontId::proportional(m.font_small),
-            c.text_dim,
-        );
-        p.text(
-            Pos2::new(x, y + 23.0),
-            Align2::LEFT_CENTER,
-            format!(
-                "Tag: {}",
-                if self.library_tag.is_empty() {
-                    "All"
-                } else {
-                    &self.library_tag
+        if self.filter_view_open {
+            p.text(
+                Pos2::new(x, y + 5.0),
+                Align2::LEFT_CENTER,
+                format!("Pack: {}", self.library_pack_label()),
+                FontId::proportional(m.font_small),
+                c.text_dim,
+            );
+            p.text(
+                Pos2::new(x, y + 23.0),
+                Align2::LEFT_CENTER,
+                format!(
+                    "Tag: {}",
+                    if self.library_tag.is_empty() {
+                        "All"
+                    } else {
+                        &self.library_tag
+                    }
+                ),
+                FontId::proportional(m.font_small),
+                c.text_dim,
+            );
+            y += 36.0;
+            if self.tag_editor_open {
+                for tag in ableton_model::library::tags(&self.library_all)
+                    .iter()
+                    .take(12)
+                {
+                    let count = self
+                        .library_all
+                        .iter()
+                        .filter(|i| self.effective_tags(i).contains(tag))
+                        .count();
+                    p.text(
+                        Pos2::new(x + 12.0, y + 5.0),
+                        Align2::LEFT_CENTER,
+                        format!("#{tag} ({count})"),
+                        FontId::proportional(m.font_small),
+                        c.text_dim,
+                    );
+                    y += 18.0;
                 }
-            ),
-            FontId::proportional(m.font_small),
-            c.text_dim,
-        );
-        y += 36.0;
+                if let Some(item) = self.selected_library_item() {
+                    let item_name = item.name.clone();
+                    let tags_now = self.effective_tags(item);
+                    let overrides: Vec<String> = self
+                        .library_tag_overrides
+                        .get(&item.path)
+                        .cloned()
+                        .unwrap_or_default();
+                    p.text(
+                        Pos2::new(x + 12.0, y + 5.0),
+                        Align2::LEFT_CENTER,
+                        format!("Item: {item_name}"),
+                        FontId::proportional(m.font_small),
+                        c.text,
+                    );
+                    y += 18.0;
+                    for tag in &tags_now {
+                        let removable = overrides.contains(tag);
+                        p.text(
+                            Pos2::new(x + 24.0, y + 5.0),
+                            Align2::LEFT_CENTER,
+                            if removable {
+                                format!("[x] {tag}")
+                            } else {
+                                tag.clone()
+                            },
+                            FontId::proportional(m.font_small),
+                            c.text_dim,
+                        );
+                        y += 18.0;
+                    }
+                    p.text(
+                        Pos2::new(x + 24.0, y + 5.0),
+                        Align2::LEFT_CENTER,
+                        "+ Add tag",
+                        FontId::proportional(m.font_small),
+                        c.text,
+                    );
+                    y += 18.0;
+                }
+            }
+        }
 
         let rows = [
             ("Collections", 0),
@@ -1977,6 +2247,28 @@ impl Shell {
             y += 19.0;
         }
 
+        if self.filter_view_open {
+            for pack in ableton_model::library::packs(&self.library_all) {
+                if y + 16.0 >= area.bottom() {
+                    break;
+                }
+                let count = ableton_model::library::filter_pack(&self.library_all, &pack).len();
+                let marker = if self.library_pack.as_deref() == Some(pack.as_str()) {
+                    "▾"
+                } else {
+                    "▸"
+                };
+                p.text(
+                    Pos2::new(x + 12.0, y + 5.0),
+                    Align2::LEFT_CENTER,
+                    format!("{marker} {pack} ({count})"),
+                    FontId::proportional(m.font_small),
+                    c.text_dim,
+                );
+                y += 18.0;
+            }
+        }
+
         if !self.library.is_empty() && y + 20.0 < area.bottom() {
             y += 6.0;
             p.text(
@@ -1986,11 +2278,10 @@ impl Shell {
                 FontId::proportional(m.font_small),
                 c.text_dim,
             );
-            for (item, rect) in self
-                .library
-                .iter()
-                .take(12)
-                .zip(library_row_rects(area, self.library.len()).iter())
+            for (item, rect) in
+                self.library.iter().take(12).zip(
+                    library_row_rects(area, self.library.len(), self.browser_extra_px()).iter(),
+                )
             {
                 p.text(
                     rect.left_center() + Vec2::new(4.0, 0.0),
@@ -3061,8 +3352,8 @@ fn clip_wave_rect(detail: Rect) -> Rect {
 }
 
 /// Rects of the User Library rows in the Browser, shared by paint and hits.
-fn library_row_rects(area: Rect, count: usize) -> Vec<Rect> {
-    let mut y = area.top() + 12.0 + 22.0 + 30.0 + 36.0 + 16.0 * 19.0;
+fn library_row_rects(area: Rect, count: usize, extra_px: f32) -> Vec<Rect> {
+    let mut y = area.top() + 12.0 + 22.0 + 30.0 + extra_px + 16.0 * 19.0;
     let mut out = Vec::new();
     if count == 0 {
         return out;
@@ -3689,6 +3980,106 @@ mod tests {
         s.apply(Action::OpenDeviceForTrack(0));
         assert_eq!(s.detail_page, DetailPage::Device);
         assert!(s.detail_open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_tree_and_tag_editor_flow() {
+        let dir = std::env::temp_dir().join("ableton-ui-tageditor");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("DeepPack")).unwrap();
+        std::fs::write(dir.join("loose-loop.wav"), b"x").unwrap();
+        std::fs::write(dir.join("DeepPack").join("kick-deep.wav"), b"x").unwrap();
+        let items = ableton_model::library::index(&dir);
+        let mut s = Shell::new(ThemeKind::Dark).with_library(items);
+        // Pack tree selection by index.
+        s.apply(Action::SelectLibraryPack(0));
+        assert_eq!(s.library_pack_label(), "DeepPack");
+        assert_eq!(s.library.len(), 1);
+        assert_eq!(s.library[0].name, "kick-deep.wav");
+        // Tag index 0 in sorted tags is "deep".
+        s.apply(Action::SelectLibraryPack(0));
+        s.apply(Action::SelectLibraryTag(0));
+        assert_eq!(s.library_tag, "deep");
+        assert_eq!(s.library.len(), 1);
+        // Back to all packs (cycle wraps All -> Loose -> DeepPack -> All).
+        s.apply(Action::CycleLibraryPack);
+        assert_eq!(s.library_pack_label(), "All");
+        // 36 (Pack/Tag lines) + 18 (one pack-tree row).
+        assert_eq!(s.browser_extra_px(), 54.0);
+        // Filter view off: extra height collapses to zero.
+        s.apply(Action::ToggleFilterView);
+        assert!(!s.filter_view_open);
+        assert_eq!(s.browser_extra_px(), 0.0);
+        s.apply(Action::ToggleFilterView);
+        // Tag editor: clicking an item selects it instead of loading.
+        s.apply(Action::ToggleTagEditor);
+        assert!(s.tag_editor_open);
+        assert!(s.browser_extra_px() > 36.0);
+        let kick_at = s
+            .library
+            .iter()
+            .position(|i| i.name == "kick-deep.wav")
+            .unwrap();
+        s.apply(Action::LoadLibraryItem(kick_at));
+        assert!(s.selected_library.is_some());
+        assert!(
+            s.set.state().tracks[0].clips.is_empty(),
+            "tag mode must not load"
+        );
+        // Add a tag override through the text entry, then filter by it.
+        s.apply(Action::BeginTagEdit);
+        assert_eq!(
+            s.text_entry.as_ref().unwrap().purpose,
+            TextPurpose::LibraryTag
+        );
+        s.text_entry.as_mut().unwrap().buffer = "BoomBap extra".to_string();
+        s.submit_text_entry();
+        s.library_tag = "boombap".to_string();
+        s.apply_library_filters();
+        assert_eq!(s.library.len(), 1);
+        assert_eq!(s.library[0].name, "kick-deep.wav");
+        // Removing the override (it is effective-tags index: deep, kick, boombap
+        // in filename order is [kick, deep] + override last) clears the filter hit.
+        let path = s.selected_library.clone().unwrap();
+        let at = s
+            .library_tag_overrides
+            .get(&path)
+            .unwrap()
+            .iter()
+            .position(|t| t == "boombap")
+            .unwrap();
+        s.apply(Action::RemoveTagOverride(at as u16));
+        assert!(s
+            .library_tag_overrides
+            .get(&path)
+            .map(|v| v.is_empty())
+            .unwrap_or(true));
+        // Hits include pack tree and tag rows while the editor is open.
+        let r = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let hits = s.hits(&r);
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::SelectLibraryPack(0))));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::SelectLibraryTag(_))));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::BeginTagEdit)));
+        // Tag editor toggle also reopens the filter view when it was closed.
+        s.apply(Action::ToggleFilterView);
+        assert!(!s.filter_view_open);
+        assert!(!s.tag_editor_open);
+        s.apply(Action::ToggleTagEditor);
+        assert!(s.filter_view_open);
+        assert!(s.tag_editor_open);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
