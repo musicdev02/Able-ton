@@ -7,6 +7,8 @@ use std::f64::consts::TAU;
 use std::io::{self, Write};
 use std::path::Path;
 
+pub mod device;
+
 use ableton_devices::Processor;
 use ableton_model::{Clip, ClipKind, LiveSet, Track};
 

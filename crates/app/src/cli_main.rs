@@ -25,6 +25,7 @@ Usage: ableton-cli <verb> [args]
                       add a MIDI clip with the notes of the file
   midi-export <file.ablt> <clip-id> <out.mid>
                       write the notes of a clip as a standard MIDI file
+  audio-info          print the default output device, or why there is none
 ";
 
 fn main() -> ExitCode {
@@ -206,6 +207,19 @@ fn main() -> ExitCode {
             println!("{file}: {} notes", notes.len());
             ExitCode::SUCCESS
         }
+        "audio-info" => match ableton_audio::device::probe() {
+            Ok(info) => {
+                println!(
+                    "{} · {} Hz · {} channels",
+                    info.name, info.sample_rate, info.channels
+                );
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                println!("no audio device: {reason}");
+                ExitCode::SUCCESS
+            }
+        },
         "check" => {
             println!("{} commands registered", cmd::COMMANDS.len());
             for kind in [TrackKind::Audio, TrackKind::Midi, TrackKind::Return] {

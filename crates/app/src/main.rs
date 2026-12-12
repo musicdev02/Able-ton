@@ -45,6 +45,11 @@ impl App {
         if args.launch {
             shell.apply(ableton_ui::Action::LaunchSelected);
         }
+        let audio = match ableton_audio::device::probe() {
+            Ok(info) => format!("audio: {} {} Hz", info.name, info.sample_rate),
+            Err(reason) => format!("no audio device: {reason}"),
+        };
+        shell.status = format!("{} · {audio}", shell.status);
         Self {
             shell,
             shot: args.screenshot.clone().map(screenshot::Shot::new),

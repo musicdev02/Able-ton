@@ -8,7 +8,7 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | M1 | Research catalogs | every catalog non-empty and sourced | partial: 8 catalogs; devices still stubs |
 | M2 | Shell | 1920×1080 screenshot matches geometry within 1 px | done: screenshot gate and an accessibility tree dump; not wired to OS screen readers yet |
 | M3 | Model and commands | every panel action is a command | done: 40 commands, CLI and `xtask headless` |
-| M4 | Audio engine | 1 kHz tone plays sample-accurate; null test -120 dB | partial: offline engine, audio and MIDI clip playback, export; no device output yet |
+| M4 | Audio engine | 1 kHz tone plays sample-accurate; null test -120 dB | partial: offline engine, audio and MIDI clip playback, export, device probe; the stream plays silence |
 | M5 | Devices, part 1 | 12 device panels match catalogs; state round-trips | partial: 12 specs, 9 with DSP, panel draws; Drum Rack and Simpler do not sound yet |
 | M6 | MIDI | MIDI file round-trip with no data loss | partial: notes, piano roll, SMF read/write; tools and quantize pending |
 | M7 | Warping | warped click stays within 5 ms over 3 minutes | not started |
