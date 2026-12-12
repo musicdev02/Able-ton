@@ -43,6 +43,14 @@ dependencies = [
 name = "ableton-commands"
 version = "0.1.0"
 dependencies = [
+ "ableton-devices",
+ "ableton-model",
+]
+
+[[package]]
+name = "ableton-devices"
+version = "0.1.0"
+dependencies = [
  "ableton-model",
 ]
 
@@ -67,6 +75,7 @@ version = "0.1.0"
 dependencies = [
  "ableton-audio",
  "ableton-commands",
+ "ableton-devices",
  "ableton-model",
  "ableton-theme",
  "egui",

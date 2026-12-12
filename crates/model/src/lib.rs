@@ -51,6 +51,16 @@ pub struct Clip {
     pub color: u8,
 }
 
+/// One device in a track's chain. Values are raw parameter values in the device's own units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceState {
+    pub id: String,
+    pub name: String,
+    pub values: Vec<f32>,
+    #[serde(default)]
+    pub bypass: bool,
+}
+
 /// One track with its mixer values and clips.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -64,6 +74,8 @@ pub struct Track {
     pub solo: bool,
     pub arm: bool,
     pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub devices: Vec<DeviceState>,
 }
 
 impl Track {
@@ -79,6 +91,7 @@ impl Track {
             solo: false,
             arm: false,
             clips: Vec::new(),
+            devices: Vec::new(),
         }
     }
 }
@@ -148,6 +161,8 @@ pub enum ModelError {
     TrackCannotHoldClips(TrackKind),
     BadTempo,
     BadJson(String),
+    DeviceNotFound(usize),
+    ParamNotFound(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -160,6 +175,8 @@ impl std::fmt::Display for ModelError {
             }
             Self::BadTempo => write!(f, "tempo must be between 20 and 999"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
+            Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
+            Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
         }
     }
 }
@@ -300,6 +317,100 @@ impl LiveSet {
         Ok(id)
     }
 
+    pub fn add_device(&mut self, track_id: u64, device: DeviceState) -> Result<usize, ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+            return Err(ModelError::TrackNotFound(track_id));
+        }
+        Ok(self.edit(|s| {
+            let track = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .expect("checked");
+            track.devices.push(device);
+            track.devices.len() - 1
+        }))
+    }
+
+    pub fn remove_device(&mut self, track_id: u64, index: usize) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if index >= track.devices.len() {
+            return Err(ModelError::DeviceNotFound(index));
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.devices.remove(index);
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_device_param(
+        &mut self,
+        track_id: u64,
+        index: usize,
+        param: usize,
+        value: f32,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let device = track
+            .devices
+            .get(index)
+            .ok_or(ModelError::DeviceNotFound(index))?;
+        if param >= device.values.len() {
+            return Err(ModelError::ParamNotFound(param));
+        }
+        self.edit(|s| {
+            if let Some(device) = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .and_then(|t| t.devices.get_mut(index))
+            {
+                device.values[param] = value;
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_device_bypass(
+        &mut self,
+        track_id: u64,
+        index: usize,
+        bypass: bool,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if index >= track.devices.len() {
+            return Err(ModelError::DeviceNotFound(index));
+        }
+        self.edit(|s| {
+            if let Some(device) = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .and_then(|t| t.devices.get_mut(index))
+            {
+                device.bypass = bypass;
+            }
+        });
+        Ok(())
+    }
+
     pub fn remove_clip(&mut self, clip_id: u64) -> Result<(), ModelError> {
         let found = self
             .state
@@ -421,6 +532,23 @@ mod tests {
         let text = set.to_json();
         let back = LiveSet::from_json(&text).unwrap();
         assert_eq!(back.state(), set.state());
+    }
+
+    #[test]
+    fn devices_are_added_and_their_values_change() {
+        let mut set = LiveSet::new();
+        let id = set.state().tracks[0].id;
+        let device = DeviceState {
+            id: "utility".to_string(),
+            name: "Utility".to_string(),
+            values: vec![0.0, 0.0],
+            bypass: false,
+        };
+        assert_eq!(set.add_device(id, device).unwrap(), 0);
+        set.set_device_param(id, 0, 0, -6.0).unwrap();
+        assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
+        assert_eq!(set.remove_device(id, 0), Ok(()));
+        assert!(set.state().tracks[0].devices.is_empty());
     }
 
     #[test]

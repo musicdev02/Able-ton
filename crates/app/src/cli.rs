@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use ableton_theme::ThemeKind;
-use ableton_ui::Screen;
+use ableton_ui::{DetailPage, Screen};
 
 pub const USAGE: &str = "\
 Usage: ableton [options]
@@ -12,6 +12,7 @@ Usage: ableton [options]
   --size <WxH>           window size (default 1280x800)
   --theme <dark|light>   start with this theme (default dark)
   --screen <session|arrangement>  start view (default session)
+  --detail <clip|device>  start detail page (default clip)
   --no-detail            hide the detail view
   --no-info              hide the info view
   --set <file.ablt>      open this Live Set at start
@@ -25,6 +26,7 @@ pub struct Args {
     pub height: f32,
     pub theme: ThemeKind,
     pub screen: Screen,
+    pub detail: DetailPage,
     pub no_detail: bool,
     pub no_info: bool,
     pub set: Option<PathBuf>,
@@ -38,6 +40,7 @@ impl Default for Args {
             height: 800.0,
             theme: ThemeKind::Dark,
             screen: Screen::Session,
+            detail: DetailPage::Clip,
             no_detail: false,
             no_info: false,
             set: None,
@@ -113,6 +116,16 @@ impl Args {
                         .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
                     args.set = Some(PathBuf::from(value));
                 }
+                "--detail" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    args.detail = match value.as_str() {
+                        "clip" => DetailPage::Clip,
+                        "device" => DetailPage::Device,
+                        _ => return Err(ParseError::BadValue { flag, value }),
+                    };
+                }
                 "--no-detail" => args.no_detail = true,
                 "--no-info" => args.no_info = true,
                 other => return Err(ParseError::Unknown(other.to_string())),
@@ -155,6 +168,15 @@ mod tests {
         let a = parse("--screenshot out/a.png --size 1920x1080").unwrap();
         assert_eq!(a.screenshot, Some(PathBuf::from("out/a.png")));
         assert_eq!((a.width, a.height), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn detail_page_is_parsed() {
+        assert_eq!(parse("--detail device").unwrap().detail, DetailPage::Device);
+        assert!(matches!(
+            parse("--detail nope").unwrap_err(),
+            ParseError::BadValue { .. }
+        ));
     }
 
     #[test]

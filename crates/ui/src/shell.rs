@@ -28,6 +28,7 @@ pub struct Shell {
     pub time: [u32; 4],
     pub info_text: String,
     pub selected: Option<(u16, u16)>,
+    pub selected_track: usize,
     pub status: String,
     pub last_command: Option<&'static str>,
     pub set: LiveSet,
@@ -52,6 +53,7 @@ impl Shell {
             time: [1, 1, 1, 0],
             info_text: "Hover a control to see its name and a short description.".to_string(),
             selected: None,
+            selected_track: 0,
             status: "Able-ton 0.1.0 · 1 track · no audio engine yet".to_string(),
             last_command: None,
             set: LiveSet::new(),
@@ -253,6 +255,7 @@ impl Shell {
             }
             Action::SelectSlot { track, scene } => {
                 self.selected = Some((track, scene));
+                self.selected_track = track as usize;
                 self.info_text = format!(
                     "Clip slot {} / {} selected. Press Enter to launch.",
                     track + 1,
@@ -436,13 +439,13 @@ impl Shell {
         );
         x += 92.0;
         p.text(
-            Pos2::new(x, cy),
+            Pos2::new(x + 8.0, cy),
             Align2::LEFT_CENTER,
             seconds_text(self.transport.seconds()),
             FontId::monospace(m.font_body),
             c.text_dim,
         );
-        x += 72.0;
+        x += 84.0;
         x = separator(p, x, bar, c.line);
 
         // 5. Transport Controls.
@@ -670,6 +673,14 @@ impl Shell {
                 [header.right_top(), header.right_bottom()],
                 Stroke::new(1.0_f32, c.line),
             );
+            if col == self.selected_track {
+                p.rect_stroke(
+                    header,
+                    0.0,
+                    Stroke::new(1.0_f32, c.selection),
+                    egui::StrokeKind::Inside,
+                );
+            }
 
             for (t, row, slot) in &grid.slots {
                 if *t != col {
@@ -1054,27 +1065,119 @@ impl Shell {
                     [wave.left_center(), wave.right_center()],
                     Stroke::new(1.0_f32, c.line),
                 );
+                let clip = self.selected.and_then(|(t, s)| {
+                    self.set
+                        .state()
+                        .tracks
+                        .get(t as usize)
+                        .and_then(|track| track.clips.get(s as usize))
+                });
                 p.text(
                     wave.center(),
                     Align2::CENTER_CENTER,
-                    "No clip selected",
+                    clip.map(|c| c.name.as_str()).unwrap_or("No clip selected"),
                     FontId::proportional(m.font_body),
-                    c.text_disabled,
+                    if clip.is_some() {
+                        c.text
+                    } else {
+                        c.text_disabled
+                    },
                 );
             }
             DetailPage::Device => {
-                let chain = Rect::from_min_size(
-                    body.left_top() + Vec2::new(10.0, 10.0),
-                    Vec2::new(150.0, 40.0),
-                );
-                p.rect_filled(chain, 3.0, c.panel_alt);
-                p.text(
-                    chain.center(),
-                    Align2::CENTER_CENTER,
-                    "Drop an effect here",
-                    FontId::proportional(m.font_small),
-                    c.text_dim,
-                );
+                let devices = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(self.selected_track)
+                    .map(|t| t.devices.as_slice())
+                    .unwrap_or(&[]);
+                if devices.is_empty() {
+                    let chain = Rect::from_min_size(
+                        body.left_top() + Vec2::new(10.0, 10.0),
+                        Vec2::new(180.0, 34.0),
+                    );
+                    p.rect_filled(chain, 3.0, c.panel_alt);
+                    p.text(
+                        chain.center(),
+                        Align2::CENTER_CENTER,
+                        "Drop an effect here",
+                        FontId::proportional(m.font_small),
+                        c.text_dim,
+                    );
+                } else {
+                    let mut x = body.left() + 10.0;
+                    for device in devices {
+                        let cell = Rect::from_min_size(
+                            Pos2::new(x, body.top() + 8.0),
+                            Vec2::new(170.0, body.height() - 16.0),
+                        );
+                        p.rect_filled(cell, 3.0, c.panel);
+                        p.rect_filled(
+                            Rect::from_min_size(cell.min, Vec2::new(cell.width(), 20.0)),
+                            3.0,
+                            c.panel_alt,
+                        );
+                        p.text(
+                            cell.left_top() + Vec2::new(8.0, 10.0),
+                            Align2::LEFT_CENTER,
+                            &device.name,
+                            FontId::proportional(m.font_body),
+                            if device.bypass {
+                                c.text_disabled
+                            } else {
+                                c.text
+                            },
+                        );
+                        p.circle_filled(
+                            cell.right_top() + Vec2::new(-12.0, 10.0),
+                            4.0,
+                            if device.bypass {
+                                c.text_disabled
+                            } else {
+                                c.accent
+                            },
+                        );
+                        if let Some(spec) = ableton_devices::spec(&device.id) {
+                            let mut py = cell.top() + 28.0;
+                            for (index, param) in spec.params.iter().enumerate() {
+                                if py + 20.0 > cell.bottom() {
+                                    break;
+                                }
+                                let value =
+                                    device.values.get(index).copied().unwrap_or(param.default);
+                                let span = param.max - param.min;
+                                let norm = if span > 0.0 {
+                                    ((value - param.min) / span).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                p.text(
+                                    Pos2::new(cell.left() + 8.0, py + 5.0),
+                                    Align2::LEFT_CENTER,
+                                    param.name,
+                                    FontId::proportional(m.font_small),
+                                    c.text_dim,
+                                );
+                                let bar = Rect::from_min_size(
+                                    Pos2::new(cell.left() + 8.0, py + 12.0),
+                                    Vec2::new(cell.width() - 16.0, 3.0),
+                                );
+                                p.rect_filled(bar, 1.0, c.recessed);
+                                p.rect_filled(
+                                    Rect::from_min_size(
+                                        bar.min,
+                                        Vec2::new(bar.width() * norm, 3.0),
+                                    ),
+                                    1.0,
+                                    c.accent,
+                                );
+                                py += 22.0;
+                            }
+                        }
+                        x += 178.0;
+                    }
+                }
             }
         }
     }

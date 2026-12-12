@@ -30,6 +30,10 @@ pub mod id {
     pub const VIEW_BROWSER: &str = "view.browser";
     pub const VIEW_MIXER: &str = "view.mixer";
     pub const VIEW_INFO: &str = "view.info";
+    pub const DEVICE_ADD: &str = "device.add";
+    pub const DEVICE_REMOVE: &str = "device.remove";
+    pub const DEVICE_PARAM: &str = "device.param";
+    pub const DEVICE_BYPASS: &str = "device.bypass";
     pub const SLOT_SELECT: &str = "slot.select";
     pub const TRACK_SELECT: &str = "track.select";
     pub const VIEW_SETTINGS: &str = "view.settings";
@@ -250,6 +254,34 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::View,
     },
     CommandSpec {
+        id: id::DEVICE_ADD,
+        label: "Add Device",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::DEVICE_REMOVE,
+        label: "Remove Device",
+        shortcut: "Delete",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::DEVICE_PARAM,
+        label: "Set Device Parameter",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::DEVICE_BYPASS,
+        label: "Device Activator",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::SLOT_SELECT,
         label: "Select Clip Slot",
         shortcut: "arrows",
@@ -317,6 +349,55 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let (id, name) = split_id_text(arg)?;
             let clip = set.add_clip(id, name, 4.0).map_err(err)?;
             note(format!("clip {clip}"))
+        }
+        id::DEVICE_ADD => {
+            let (track, device) = split_id_text(arg)?;
+            let state = ableton_devices::default_state(device)
+                .ok_or_else(|| format!("unknown device: {device}"))?;
+            let index = set.add_device(track, state).map_err(err)?;
+            note(format!("device {index}"))
+        }
+        id::DEVICE_REMOVE => {
+            let (track, index) = split_id_text(arg)?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            set.remove_device(track, index).map_err(err)?;
+            note(format!("removed device {index}"))
+        }
+        id::DEVICE_PARAM => {
+            let arg = arg.ok_or("device.param needs \"track index param value\"")?;
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            if parts.len() != 4 {
+                return Err("device.param needs \"track index param value\"".to_string());
+            }
+            let track: u64 = parts[0]
+                .parse()
+                .map_err(|_| "track must be a number".to_string())?;
+            let index: usize = parts[1]
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            let param: usize = parts[2]
+                .parse()
+                .map_err(|_| "param must be a number".to_string())?;
+            let value: f32 = parts[3]
+                .parse()
+                .map_err(|_| "value must be a number".to_string())?;
+            set.set_device_param(track, index, param, value)
+                .map_err(err)?;
+            note(format!("device {index} param {param} = {value}"))
+        }
+        id::DEVICE_BYPASS => {
+            let (track, rest) = split_id_text(arg)?;
+            let (index, value) = rest
+                .split_once(' ')
+                .ok_or("device.bypass needs \"track index on|off\"")?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            set.set_device_bypass(track, index, parse_bool(value)?)
+                .map_err(err)?;
+            note(format!("device {index} bypass set"))
         }
         id::CLIP_REMOVE => {
             let id = parse_id(arg)?;
@@ -422,6 +503,21 @@ mod tests {
         assert_eq!(set.state().tracks[0].name, "Drums");
         apply(&mut set, id::TRACK_SOLO, Some(&format!("{track} on"))).unwrap();
         assert!(set.state().tracks[0].solo);
+    }
+
+    #[test]
+    fn device_commands_add_and_change_a_device() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let note = apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} utility"))).unwrap();
+        assert_eq!(note, "device 0");
+        apply(&mut set, id::DEVICE_PARAM, Some(&format!("{track} 0 0 -6"))).unwrap();
+        assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
+        apply(&mut set, id::DEVICE_BYPASS, Some(&format!("{track} 0 on"))).unwrap();
+        assert!(set.state().tracks[0].devices[0].bypass);
+        apply(&mut set, id::DEVICE_REMOVE, Some(&format!("{track} 0"))).unwrap();
+        assert!(set.state().tracks[0].devices.is_empty());
+        assert!(apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} nope"))).is_err());
     }
 
     #[test]

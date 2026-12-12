@@ -19,6 +19,7 @@ impl App {
     fn new(args: &Args) -> Self {
         let mut shell = Shell::new(args.theme);
         shell.screen = args.screen;
+        shell.detail_page = args.detail;
         shell.detail_open = !args.no_detail;
         shell.info_open = !args.no_info;
         if let Some(path) = &args.set {

@@ -10,4 +10,5 @@ ableton-theme.workspace = true
 ableton-commands.workspace = true
 ableton-model.workspace = true
 ableton-audio.workspace = true
+ableton-devices.workspace = true
 egui.workspace = true

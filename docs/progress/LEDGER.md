@@ -12,4 +12,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M3 model, command registry, CLI, `--set`, `xtask headless` | 33 tests green; `ableton-cli` runs add-track, tempo, rename, show | M3 JSON channel |
 | 2026-12-12 | implementer | M4 audio crate: transport, tone, pan, null test, WAV | 10 tests; ffprobe reads the render; 10-minute run has no underruns | M4 device output |
 | 2026-12-12 | implementer | M3/M4 wire model and clock into the shell | tracks, clips and mixer draw from the Set; Ctrl T/Z/Y edit it; transport advances | M5 devices |
+| 2026-12-12 | implementer | M5 devices: 12 specs, DSP for 8, Device view panels | 59 tests; CLI device.add/param/bypass/remove; EQ Eight panel renders | M5 remaining devices |
 
