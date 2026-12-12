@@ -476,6 +476,65 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Snap note starts to the nearest multiple of `grid` quarter notes. Returns the count of
+    /// notes that moved.
+    pub fn quantize_notes(&mut self, clip_id: u64, grid: f64) -> Result<usize, ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if clip.kind != ClipKind::Midi {
+            return Err(ModelError::NotAMidiClip(clip_id));
+        }
+        if grid <= 0.0 {
+            return Ok(0);
+        }
+        let mut moved = 0usize;
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    for note in &mut clip.notes {
+                        let snapped = (note.start / grid).round() * grid;
+                        if (snapped - note.start).abs() > 1e-9 {
+                            moved += 1;
+                            note.start = snapped.max(0.0);
+                        }
+                    }
+                    clip.notes
+                        .sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+                }
+            }
+        });
+        Ok(moved)
+    }
+
+    /// Move every note by `semitones`, clamped to the MIDI range.
+    pub fn transpose_notes(&mut self, clip_id: u64, semitones: i32) -> Result<(), ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if clip.kind != ClipKind::Midi {
+            return Err(ModelError::NotAMidiClip(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    for note in &mut clip.notes {
+                        note.pitch = (note.pitch as i32 + semitones).clamp(0, 127) as u8;
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub fn set_clip_source(
         &mut self,
         clip_id: u64,
@@ -656,6 +715,54 @@ mod tests {
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn quantize_snaps_note_starts() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Q", 4.0).unwrap();
+        for (start, pitch) in [(0.1, 60), (0.62, 62), (1.0, 64)] {
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start,
+                    duration: 0.5,
+                    velocity: 100,
+                },
+            )
+            .unwrap();
+        }
+        let moved = set.quantize_notes(clip, 0.25).unwrap();
+        assert_eq!(moved, 2);
+        let notes = &set.state().tracks[1].clips[0].notes;
+        assert_eq!(notes[0].start, 0.0);
+        assert_eq!(notes[1].start, 0.5);
+        assert_eq!(notes[2].start, 1.0);
+        assert!(set.undo());
+        assert_eq!(set.state().tracks[1].clips[0].notes[0].start, 0.1);
+    }
+
+    #[test]
+    fn transpose_clamps_to_the_midi_range() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "T", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 120,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 100,
+            },
+        )
+        .unwrap();
+        set.transpose_notes(clip, 12).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 127);
+        set.transpose_notes(clip, -24).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 103);
     }
 
     #[test]

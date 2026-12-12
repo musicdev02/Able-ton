@@ -15,4 +15,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M5 devices: 12 specs, DSP for 8, Device view panels | 59 tests; CLI device.add/param/bypass/remove; EQ Eight panel renders | M5 remaining devices |
 | 2026-12-12 | implementer | M4 sample playback, device chain in the render, WAV read, `export` | 63 tests; CLI exported a 0.5 s mix at -6 dB through Utility; ffprobe reads it | M6 MIDI |
 | 2026-12-12 | implementer | M6 MIDI notes, SMF read/write, CLI import/export, piano roll | 70 tests; 3-note file round-trips; piano roll draws from the Set | M6 tools |
+| 2026-12-12 | implementer | M6 quantize and transpose as commands | 73 tests; undo restores note positions; CLI runs both | M2 accesskit |
 

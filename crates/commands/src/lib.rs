@@ -25,6 +25,8 @@ pub mod id {
     pub const CLIP_START: &str = "clip.start";
     pub const NOTE_ADD: &str = "note.add";
     pub const NOTE_REMOVE: &str = "note.remove";
+    pub const NOTE_QUANTIZE: &str = "note.quantize";
+    pub const NOTE_TRANSPOSE: &str = "note.transpose";
     pub const MIDI_IMPORT: &str = "midi.import";
     pub const MIDI_EXPORT: &str = "midi.export";
     pub const SET_EXPORT: &str = "set.export";
@@ -201,6 +203,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: id::NOTE_REMOVE,
         label: "Delete Note",
         shortcut: "Delete",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::NOTE_QUANTIZE,
+        label: "Quantize Notes",
+        shortcut: "Ctrl U",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::NOTE_TRANSPOSE,
+        label: "Transpose Notes",
+        shortcut: "",
         section: "MIDI",
         scope: Scope::Model,
     },
@@ -501,6 +517,22 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_note(clip, index).map_err(err)?;
             note(format!("note {index} removed"))
         }
+        id::NOTE_QUANTIZE => {
+            let (clip, grid) = split_id_text(arg)?;
+            let grid: f64 = grid
+                .parse()
+                .map_err(|_| "grid must be a number".to_string())?;
+            let moved = set.quantize_notes(clip, grid).map_err(err)?;
+            note(format!("{moved} notes quantized"))
+        }
+        id::NOTE_TRANSPOSE => {
+            let (clip, semitones) = split_id_text(arg)?;
+            let semitones: i32 = semitones
+                .parse()
+                .map_err(|_| "semitones must be a number".to_string())?;
+            set.transpose_notes(clip, semitones).map_err(err)?;
+            note(format!("clip {clip} transposed {semitones}"))
+        }
         id::CLIP_SOURCE => {
             let (clip, path) = split_id_text(arg)?;
             set.set_clip_source(clip, Some(path.to_string()))
@@ -664,6 +696,27 @@ mod tests {
         apply(&mut set, id::NOTE_REMOVE, Some(&format!("{clip} 0"))).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
         assert!(apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60"))).is_err());
+    }
+
+    #[test]
+    fn quantize_and_transpose_commands() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 4.0).unwrap();
+        apply(
+            &mut set,
+            id::NOTE_ADD,
+            Some(&format!("{clip} 60 0.1 0.5 100")),
+        )
+        .unwrap();
+        assert_eq!(
+            apply(&mut set, id::NOTE_QUANTIZE, Some(&format!("{clip} 0.25"))).unwrap(),
+            "1 notes quantized"
+        );
+        assert_eq!(set.state().tracks[1].clips[0].notes[0].start, 0.0);
+        apply(&mut set, id::NOTE_TRANSPOSE, Some(&format!("{clip} 12"))).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 72);
+        assert!(apply(&mut set, id::NOTE_QUANTIZE, Some(&format!("{clip} x"))).is_err());
     }
 
     #[test]
