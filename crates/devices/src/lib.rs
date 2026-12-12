@@ -398,6 +398,11 @@ pub const ROAR_PARAMS: &[ParamSpec] = &[
     p("Bias", "%", -100.0, 100.0, 0.0),
     p("Feedback", "%", 0.0, 95.0, 0.0),
     p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+    p("Routing", "", 0.0, 6.0, 1.0),
+    p("Blend", "%", 0.0, 100.0, 100.0),
+    p("Curve", "", 0.0, 11.0, 0.0),
+    p("Amount 2", "%", 0.0, 150.0, 50.0),
+    p("Color Comp", "", 0.0, 1.0, 0.0),
 ];
 
 pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
@@ -856,6 +861,56 @@ pub fn clamp_values(spec: &DeviceSpec, values: &mut [f32]) {
 
 fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
+}
+
+/// Roar shaper curves (manual §29.33.2): 0 Soft Sine, 1 Digital Clip,
+/// 2 Bit Crusher, 3 Diode Clipper, 4 Tube Preamp, 5 Half Wave Rectifier,
+/// 6 Full Wave Rectifier, 7 Polynomial, 8 Fractal, 9 Tri Fold,
+/// 10 Noise Injection, 11 Shards. `x` is already gained and biased;
+/// `phase` is a per-instance frame counter for the noise-based curves.
+fn roar_shape(curve: u8, x: f32, phase: f32) -> f32 {
+    match curve {
+        1 => x.clamp(-1.0, 1.0),
+        2 => {
+            let steps = 64.0f32;
+            (x * steps).round() / steps
+        }
+        3 => {
+            if x >= 0.0 {
+                (x * 1.5).tanh() * 0.8
+            } else {
+                (x * 0.7).tanh()
+            }
+        }
+        4 => (x + x.signum() * 0.3 * x.abs().sqrt()).tanh(),
+        5 => x.max(0.0),
+        6 => x.abs(),
+        7 => {
+            let c = x.clamp(-1.5, 1.5);
+            1.5 * (c - c * c * c / 3.0)
+        }
+        8 => (x.tanh() * 0.7 + (x * 9.0).sin() * 0.3).tanh(),
+        9 => {
+            let folded = (x * 0.25).fract();
+            let tri = 1.0 - (1.0 - 2.0 * folded).abs();
+            tri * 2.0 - 1.0
+        }
+        10 => {
+            let n = phase as u64;
+            let mut h = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h ^= h >> 29;
+            let noise = ((h >> 11) as f32 / (1u64 << 53) as f32) * 2.0 - 1.0;
+            (x + noise * 0.3).tanh()
+        }
+        11 => {
+            let step = (phase / 2205.0) as u64;
+            let mut h = step.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            h ^= h >> 29;
+            let mult = 0.5 + ((h >> 11) as f32 / (1u64 << 53) as f32) * 2.0;
+            (x * mult).tanh()
+        }
+        _ => x.tanh(),
+    }
 }
 
 fn timestamp() -> f32 {
@@ -1896,45 +1951,184 @@ impl Processor {
     }
 
     fn roar(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        // Two biased tanh shaper stages (serial v1 of the manual's routing
-        // modes) between a tone shelf and its inverse (color compensation),
-        // with a fixed-delay feedback path into stage 2.
-        let drive_g = db_to_gain(self.values[0]);
-        let tone = (self.values[1] / 100.0).clamp(-1.0, 1.0);
-        let amount = (self.values[2] / 100.0).clamp(0.0, 1.5);
-        let bias = (self.values[3] / 100.0).clamp(-1.0, 1.0) * 0.4;
-        let feedback = (self.values[4] / 100.0).clamp(0.0, 0.95);
-        let mix = (self.values[5] / 100.0).clamp(0.0, 1.0);
+        // Manual §29.33 routing modes over two shaper stages, between a
+        // tone shelf (pre) and its inverse when Color Comp is on.
+        // Routing: 0 Single, 1 Serial, 2 Parallel, 3 Multi Band,
+        // 4 Mid Side, 5 Feedback, 6 Delay.
+        let drive_g = self.values[0];
+        let tone = (self.values.get(1).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0);
+        let amount1 = (self.values.get(2).copied().unwrap_or(50.0) / 100.0).clamp(0.0, 1.5);
+        let bias = (self.values.get(3).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0) * 0.4;
+        let feedback = (self.values.get(4).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 0.95);
+        let mix = (self.values.get(5).copied().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
+        let routing = self
+            .values
+            .get(6)
+            .copied()
+            .unwrap_or(1.0)
+            .round()
+            .clamp(0.0, 6.0) as u8;
+        let blend = (self.values.get(7).copied().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
+        let curve = self
+            .values
+            .get(8)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 11.0) as u8;
+        let amount2 = (self.values.get(9).copied().unwrap_or(50.0) / 100.0).clamp(0.0, 1.5);
+        let color_comp = self.values.get(10).copied().unwrap_or(0.0) > 0.5;
         let sr = sample_rate as f32;
         let a_shelf = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
         let len = self.buffer.len();
-        let bias_off = bias.tanh();
+        let g1 = db_to_gain(drive_g) * (0.25 + amount1 * 1.5);
+        let g2 = 1.0 + amount2 * 2.0;
+        let shape = |x: f32, phase: f32, gain: f32, bias_in: f32| -> f32 {
+            roar_shape(curve, x * gain + bias_in, phase)
+        };
+        // Tone-shelved input snapshot for the multiband snapshot path.
+        let dry_l: Vec<f32> = left.to_vec();
+        let dry_r: Vec<f32> = right.to_vec();
+        let mut pre_l = vec![0.0f32; frames];
+        let mut pre_r = vec![0.0f32; frames];
         for i in 0..frames {
-            let fb_idx = (self.write + len - 1024 * 2) % len;
-            let fb_l = self.buffer[fb_idx];
-            let fb_r = self.buffer[(fb_idx + 1) % len];
-            for ch in 0..2 {
-                let input = if ch == 0 { left[i] } else { right[i] };
-                let lo_state = &mut self.filt_state[ch][0];
+            for (ch, state) in self.filt_state.iter_mut().enumerate() {
+                let input = if ch == 0 { dry_l[i] } else { dry_r[i] };
+                let lo_state = &mut state[0];
                 *lo_state += a_shelf * (input - *lo_state);
                 let pre = *lo_state * (1.0 - tone * 0.5) + (input - *lo_state) * (1.0 + tone * 0.5);
-                let s1 = (pre * drive_g + bias).tanh() - bias_off;
-                let fb = if ch == 0 { fb_l } else { fb_r };
-                let in2 = s1 + fb * feedback;
-                let s2 = (in2 * (1.0 + amount * 2.0) + bias * 0.5).tanh() - (bias * 0.5).tanh();
-                // Color compensation (the manual's toggle) is off in this v1:
-                // the tone shelf before the shapers is the audible color.
-                let comp = s2;
-                let out = input * (1.0 - mix) + comp * mix;
                 if ch == 0 {
-                    self.buffer[self.write] = out;
-                    left[i] = out;
+                    pre_l[i] = pre;
                 } else {
-                    self.buffer[(self.write + 1) % len] = out;
-                    right[i] = out;
+                    pre_r[i] = pre;
                 }
             }
-            self.write = (self.write + 2) % len;
+        }
+        let mut wet_l = vec![0.0f32; frames];
+        let mut wet_r = vec![0.0f32; frames];
+        if routing == 3 {
+            // Multi Band: snapshot bands, stage1 on low+high, stage2 on mid.
+            let a_low = a_shelf;
+            let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+            let mut lp_low = [0.0f32; 2];
+            let mut lp_high = [0.0f32; 2];
+            for i in 0..frames {
+                for ch in 0..2 {
+                    let input = if ch == 0 { pre_l[i] } else { pre_r[i] };
+                    lp_low[ch] += a_low * (input - lp_low[ch]);
+                    lp_high[ch] += a_high * (input - lp_high[ch]);
+                    let bands = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
+                    let shaped = [
+                        shape(bands[0], self.phase, g1, bias),
+                        shape(bands[1], self.phase, g2, bias * 0.5),
+                        shape(bands[2], self.phase, g1, bias),
+                    ];
+                    let out = shaped[0] + shaped[1] + shaped[2];
+                    if ch == 0 {
+                        wet_l[i] = out;
+                    } else {
+                        wet_r[i] = out;
+                    }
+                }
+                self.phase += 1.0;
+            }
+        } else {
+            for i in 0..frames {
+                // Mid/side sources for routing 4; plain channels otherwise.
+                let (src_l, src_r) = if routing == 4 {
+                    ((pre_l[i] + pre_r[i]) * 0.5, (pre_l[i] - pre_r[i]) * 0.5)
+                } else {
+                    (pre_l[i], pre_r[i])
+                };
+                let fb_idx = (self.write + len - 1024 * 2) % len;
+                let fb_l = self.buffer[fb_idx];
+                let fb_r = self.buffer[(fb_idx + 1) % len];
+                let delay_idx = (self.write + len - 11_025 * 2) % len;
+                let mut outs = [0.0f32; 2];
+                let mut s1s = [0.0f32; 2];
+                for ch in 0..2 {
+                    let pre = if ch == 0 { src_l } else { src_r };
+                    let fb = if ch == 0 { fb_l } else { fb_r };
+                    let s1 = shape(pre, self.phase, g1, bias);
+                    s1s[ch] = s1;
+                    let out = match routing {
+                        0 => s1,
+                        1 => {
+                            let s2 = shape(s1, self.phase, g2, bias * 0.5);
+                            s1 * (1.0 - blend) + s2 * blend
+                        }
+                        2 => {
+                            let s2 = shape(pre, self.phase, g2, bias * 0.5);
+                            s1 * (1.0 - blend) + s2 * blend
+                        }
+                        4 => {
+                            // Stage 1 processes mid, stage 2 processes side;
+                            // decode happens below by treating outs as M/S.
+                            if ch == 0 {
+                                shape(pre, self.phase, g1, bias)
+                            } else {
+                                shape(pre, self.phase, g2, bias * 0.5)
+                            }
+                        }
+                        5 => {
+                            let s2 = shape(fb * feedback, self.phase, g2, bias * 0.5);
+                            s1 * (1.0 - blend) + s2 * blend
+                        }
+                        6 => {
+                            let delayed = self.buffer[delay_idx + ch];
+                            let s2 = shape(delayed, self.phase, g2, bias * 0.5);
+                            s1 * (1.0 - blend) + s2 * blend
+                        }
+                        _ => s1,
+                    };
+                    outs[ch] = out;
+                }
+                let (fin_l, fin_r) = if routing == 4 {
+                    (outs[0] + outs[1], outs[0] - outs[1])
+                } else {
+                    (outs[0], outs[1])
+                };
+                // Feedback/Delay writeback: stage outputs feed the delay lines.
+                if routing == 5 {
+                    self.buffer[self.write] = s1s[0] + fin_l * feedback;
+                    self.buffer[(self.write + 1) % len] = s1s[1] + fin_r * feedback;
+                } else if routing == 6 {
+                    let writeback_l =
+                        shape(pre_l[i], self.phase, g1, bias) * 0.5 + fin_l * feedback;
+                    let writeback_r =
+                        shape(pre_r[i], self.phase, g1, bias) * 0.5 + fin_r * feedback;
+                    self.buffer[self.write] = writeback_l;
+                    self.buffer[(self.write + 1) % len] = writeback_r;
+                } else {
+                    self.buffer[self.write] = fin_l;
+                    self.buffer[(self.write + 1) % len] = fin_r;
+                }
+                wet_l[i] = fin_l;
+                wet_r[i] = fin_r;
+                self.write = (self.write + 2) % len;
+                self.phase += 1.0;
+            }
+        }
+        // Color compensation: inverse tone shelf after the stages.
+        if color_comp {
+            for i in 0..frames {
+                for (ch, state) in self.filt_state.iter_mut().enumerate() {
+                    let input = if ch == 0 { wet_l[i] } else { wet_r[i] };
+                    let lo_state = &mut state[1];
+                    *lo_state += a_shelf * (input - *lo_state);
+                    let comp =
+                        *lo_state * (1.0 + tone * 0.5) + (input - *lo_state) * (1.0 - tone * 0.5);
+                    if ch == 0 {
+                        wet_l[i] = comp;
+                    } else {
+                        wet_r[i] = comp;
+                    }
+                }
+            }
+        }
+        for i in 0..frames {
+            left[i] = dry_l[i] * (1.0 - mix) + wet_l[i] * mix;
+            right[i] = dry_r[i] * (1.0 - mix) + wet_r[i] * mix;
         }
     }
 
@@ -3111,8 +3305,8 @@ mod tests {
         // Roar feedback rings after an impulse longer than without.
         let mut impulse = vec![0.0f32; 22_050];
         impulse[0] = 0.8;
-        let fb = run("roar", &[(4, 90.0), (5, 100.0)], &impulse);
-        let nofb = run("roar", &[(4, 0.0), (5, 100.0)], &impulse);
+        let fb = run("roar", &[(4, 90.0), (5, 100.0), (6, 5.0)], &impulse);
+        let nofb = run("roar", &[(4, 0.0), (5, 100.0), (6, 5.0)], &impulse);
         assert!(
             rms(&fb[8000..]) > rms(&nofb[8000..]) * 1.5,
             "fb {} nofb {}",
@@ -3136,6 +3330,51 @@ mod tests {
             "frozen echo {}",
             frozen[22_050 + 4410]
         );
+    }
+
+    #[test]
+    fn roar_routings_and_curves_differ() {
+        let tone = sine(22_050, 440.0, 44_100);
+        let outs: Vec<Vec<f32>> = (0..=6u8)
+            .map(|mode| run("roar", &[(6, mode as f32), (5, 100.0), (4, 50.0)], &tone))
+            .collect();
+        for (i, out) in outs.iter().enumerate() {
+            assert!(out.iter().all(|x| x.is_finite()), "routing {i} not finite");
+            assert!(rms(out) > 0.01, "routing {i} silent");
+        }
+        assert_ne!(outs[0], outs[1], "Single vs Serial");
+        assert_ne!(outs[1], outs[2], "Serial vs Parallel");
+        assert_ne!(outs[3], outs[1], "MultiBand vs Serial");
+        assert_ne!(outs[4], outs[1], "MidSide vs Serial");
+        // Blend 0 in Serial = stage 1 only, close to Single.
+        let blend0 = run("roar", &[(6, 1.0), (7, 0.0), (5, 100.0)], &tone);
+        assert_eq!(blend0, outs[0]);
+        // Curves: half-wave keeps only positive halves (mean > 0), full-wave
+        // rectifies (mean > 0 too, larger), digital clip bounds at +-1*gain.
+        let half = run("roar", &[(6, 0.0), (8, 5.0), (5, 100.0)], &tone);
+        let mean_half: f32 = half.iter().sum::<f32>() / half.len() as f32;
+        assert!(mean_half > 0.05, "half-wave mean {mean_half}");
+        let full = run("roar", &[(6, 0.0), (8, 6.0), (5, 100.0)], &tone);
+        let mean_full: f32 = full.iter().sum::<f32>() / full.len() as f32;
+        assert!(
+            mean_full > mean_half * 1.5,
+            "full {mean_full} half {mean_half}"
+        );
+        let clipped = run("roar", &[(0, 36.0), (6, 0.0), (8, 1.0), (5, 100.0)], &tone);
+        assert!(clipped.iter().all(|x| x.abs() <= 1.0), "digital clip bound");
+        // Color compensation on vs off changes the low-end balance.
+        let low = sine(8000, 100.0, 44_100);
+        let comp_on = run(
+            "roar",
+            &[(0, 0.0), (1, 100.0), (6, 0.0), (10, 1.0), (5, 100.0)],
+            &low,
+        );
+        let comp_off = run(
+            "roar",
+            &[(0, 0.0), (1, 100.0), (6, 0.0), (10, 0.0), (5, 100.0)],
+            &low,
+        );
+        assert!(rms(&comp_on[4000..]) > rms(&comp_off[4000..]) * 1.2);
     }
 
     #[test]
