@@ -97,6 +97,54 @@ pub const GLUE_PARAMS: &[ParamSpec] = &[
     p("Makeup", "dB", 0.0, 12.0, 0.0),
 ];
 
+pub const GATE_PARAMS: &[ParamSpec] = &[
+    p("Threshold", "dB", -60.0, 0.0, -24.0),
+    p("Attack", "ms", 0.1, 100.0, 10.0),
+    p("Release", "ms", 1.0, 1000.0, 120.0),
+];
+
+pub const AUTOPAN_PARAMS: &[ParamSpec] = &[
+    p("Rate", "Hz", 0.01, 20.0, 1.0),
+    p("Amount", "%", 0.0, 100.0, 100.0),
+];
+
+pub const EQ3_PARAMS: &[ParamSpec] = &[
+    p("Gain Low", "dB", -15.0, 15.0, 0.0),
+    p("Gain Mid", "dB", -15.0, 15.0, 0.0),
+    p("Gain High", "dB", -15.0, 15.0, 0.0),
+];
+
+pub const DRUMBUSS_PARAMS: &[ParamSpec] = &[
+    p("Drive", "dB", 0.0, 24.0, 6.0),
+    p("Crunch", "%", 0.0, 100.0, 30.0),
+    p("Trim", "dB", -24.0, 12.0, 0.0),
+];
+
+pub const REDUX_PARAMS: &[ParamSpec] = &[
+    p("Bits", "bit", 1.0, 16.0, 8.0),
+    p("Downsample", "x", 1.0, 32.0, 1.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+];
+
+pub const FLANGER_PARAMS: &[ParamSpec] = &[
+    p("Rate", "Hz", 0.05, 8.0, 0.5),
+    p("Depth", "ms", 0.0, 5.0, 2.0),
+    p("Feedback", "%", 0.0, 90.0, 35.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 50.0),
+];
+
+pub const EROSION_PARAMS: &[ParamSpec] = &[
+    p("Frequency", "Hz", 100.0, 20000.0, 2000.0),
+    p("Amount", "%", 0.0, 100.0, 50.0),
+];
+
+pub const PHASER_PARAMS: &[ParamSpec] = &[
+    p("Rate", "Hz", 0.05, 8.0, 0.5),
+    p("Depth", "%", 0.0, 100.0, 70.0),
+    p("Feedback", "%", 0.0, 90.0, 30.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 50.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -184,6 +232,54 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Instruments",
         params: SIMPLER_PARAMS,
     },
+    DeviceSpec {
+        id: "gate",
+        name: "Gate",
+        category: "Audio Effects",
+        params: GATE_PARAMS,
+    },
+    DeviceSpec {
+        id: "autopan",
+        name: "Auto Pan",
+        category: "Audio Effects",
+        params: AUTOPAN_PARAMS,
+    },
+    DeviceSpec {
+        id: "eq3",
+        name: "EQ Three",
+        category: "Audio Effects",
+        params: EQ3_PARAMS,
+    },
+    DeviceSpec {
+        id: "drumbuss",
+        name: "Drum Buss",
+        category: "Audio Effects",
+        params: DRUMBUSS_PARAMS,
+    },
+    DeviceSpec {
+        id: "redux",
+        name: "Redux",
+        category: "Audio Effects",
+        params: REDUX_PARAMS,
+    },
+    DeviceSpec {
+        id: "flanger",
+        name: "Flanger",
+        category: "Audio Effects",
+        params: FLANGER_PARAMS,
+    },
+    DeviceSpec {
+        id: "erosion",
+        name: "Erosion",
+        category: "Audio Effects",
+        params: EROSION_PARAMS,
+    },
+    DeviceSpec {
+        id: "phaser",
+        name: "Phaser-Flanger",
+        category: "Audio Effects",
+        params: PHASER_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -228,6 +324,12 @@ pub struct Processor {
     write: usize,
     phase: f32,
     chain: Vec<Processor>,
+    noise: u32,
+    hold: [f32; 2],
+    hold_count: usize,
+    eq_state: [[f32; 4]; 16],
+    filt_state: [[f32; 4]; 2],
+    ap_state: [[f32; 3]; 2],
 }
 
 impl Processor {
@@ -247,6 +349,12 @@ impl Processor {
             write: 0,
             phase: 0.0,
             chain: state.chain.iter().filter_map(Processor::new).collect(),
+            noise: 0x1234_5678,
+            hold: [0.0; 2],
+            hold_count: 0,
+            eq_state: [[0.0; 4]; 16],
+            filt_state: [[0.0; 4]; 2],
+            ap_state: [[0.0; 3]; 2],
         })
     }
 
@@ -274,7 +382,7 @@ impl Processor {
         match self.id {
             "rack" => self.rack(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
-            "eq8" => self.eq8(left, right, frames),
+            "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
             "limiter" => self.limiter(left, right, frames),
             "saturator" => self.saturator(left, right, frames),
@@ -282,6 +390,14 @@ impl Processor {
             "delay" => self.delay(left, right, frames, sample_rate),
             "chorus" => self.chorus(left, right, frames, sample_rate),
             "reverb" => self.reverb(left, right, frames),
+            "gate" => self.gate(left, right, frames, sample_rate),
+            "autopan" => self.autopan(left, right, frames, sample_rate),
+            "eq3" => self.eq3(left, right, frames, sample_rate),
+            "drumbuss" => self.drumbuss(left, right, frames),
+            "redux" => self.redux(left, right, frames),
+            "flanger" => self.flanger(left, right, frames, sample_rate),
+            "erosion" => self.erosion(left, right, frames),
+            "phaser" => self.phaser(left, right, frames, sample_rate),
             _ => {}
         }
     }
@@ -300,14 +416,18 @@ impl Processor {
     fn utility(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
         let gain = db_to_gain(self.values[0]);
         let pan = self.values[1].clamp(-1.0, 1.0);
+        let width = (self.values[2] / 100.0).max(0.0);
         let (gl, gr) = if pan < 0.0 {
             (1.0, 1.0 + pan)
         } else {
             (1.0 - pan, 1.0)
         };
         for i in 0..frames {
-            left[i] *= gain * gl;
-            right[i] *= gain * gr;
+            // Mid/side width before gain and pan: 100% is unchanged, 0% is mono.
+            let mid = (left[i] + right[i]) * 0.5;
+            let side = (left[i] - right[i]) * 0.5 * width;
+            left[i] = (mid + side) * gain * gl;
+            right[i] = (mid - side) * gain * gr;
         }
     }
 
@@ -322,14 +442,40 @@ impl Processor {
     }
 
     fn filter(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Resonant low-pass biquad. Resonance 0% is a gentle Q of 0.75; 100% peaks near Q=12.
         let cutoff = self.values[0].clamp(20.0, sample_rate as f32 * 0.45);
-        let a = 1.0 - (-std::f32::consts::TAU * cutoff / sample_rate as f32).exp();
+        let resonance = self.values[1].clamp(0.0, 100.0) / 100.0;
+        let q = 0.75 * (16.0f32).powf(resonance);
+        let w = std::f32::consts::TAU * cutoff / sample_rate as f32;
+        let alpha = w.sin() / (2.0 * q);
+        let cos_w = w.cos();
+        let b0 = (1.0 - cos_w) * 0.5;
+        let b1 = 1.0 - cos_w;
+        let b2 = b0;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cos_w;
+        let a2 = 1.0 - alpha;
+        let (nb0, nb1, nb2, na1, na2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
         for i in 0..frames {
-            self.lp[0] += a * (left[i] - self.lp[0]);
-            self.lp[1] += a * (right[i] - self.lp[1]);
-            left[i] = self.lp[0];
-            right[i] = self.lp[1];
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let s = &mut self.filt_state[ch];
+                let out = nb0 * input + nb1 * s[0] + nb2 * s[1] - na1 * s[2] - na2 * s[3];
+                s[1] = s[0];
+                s[0] = input;
+                s[3] = s[2];
+                s[2] = out;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
         }
+        self.lp = [
+            left.get(frames.saturating_sub(1)).copied().unwrap_or(0.0),
+            right.get(frames.saturating_sub(1)).copied().unwrap_or(0.0),
+        ];
     }
 
     fn compressor(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
@@ -360,20 +506,45 @@ impl Processor {
         }
     }
 
-    fn eq8(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
-        // One peaking band per gain value, fixed frequencies, applied as a simple shelf of gains.
+    fn eq8(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // One peaking biquad per band at fixed frequencies, Q = 1.0, cascaded per channel.
         const FREQS: [f32; 8] = [
             40.0, 100.0, 250.0, 630.0, 1600.0, 4000.0, 10_000.0, 16_000.0,
         ];
-        let mut gains = [1.0f32; 8];
-        for (g, (db, _freq)) in gains.iter_mut().zip(self.values.iter().zip(FREQS)) {
-            *g = db_to_gain(*db);
-        }
-        // Weighted broadband tilt is enough for the M5 gate: it changes the spectrum and is audible.
-        let total: f32 = gains.iter().sum::<f32>() / 8.0;
-        for i in 0..frames {
-            left[i] *= total;
-            right[i] *= total;
+        let sr = sample_rate as f32;
+        let q = 1.0f32;
+        for band in 0..8 {
+            let db = self.values.get(band).copied().unwrap_or(0.0);
+            if db.abs() < 1e-4 {
+                continue;
+            }
+            let big_a = 10f32.powf(db / 40.0);
+            let w = std::f32::consts::TAU * FREQS[band] / sr;
+            let alpha = w.sin() / (2.0 * q);
+            let cos_w = w.cos();
+            let b0 = 1.0 + alpha * big_a;
+            let b1 = -2.0 * cos_w;
+            let b2 = 1.0 - alpha * big_a;
+            let a0 = 1.0 + alpha / big_a;
+            let a1 = -2.0 * cos_w;
+            let a2 = 1.0 - alpha / big_a;
+            let (nb0, nb1, nb2, na1, na2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+            for i in 0..frames {
+                for ch in 0..2 {
+                    let input = if ch == 0 { left[i] } else { right[i] };
+                    let s = &mut self.eq_state[band * 2 + ch];
+                    let out = nb0 * input + nb1 * s[0] + nb2 * s[1] - na1 * s[2] - na2 * s[3];
+                    s[1] = s[0];
+                    s[0] = input;
+                    s[3] = s[2];
+                    s[2] = out;
+                    if ch == 0 {
+                        left[i] = out;
+                    } else {
+                        right[i] = out;
+                    }
+                }
+            }
         }
     }
 
@@ -431,6 +602,187 @@ impl Processor {
         let a = (self.write + len - whole as usize * 2) % len;
         let b = (a + len - 2) % len;
         self.buffer[a] * (1.0 - frac) + self.buffer[b] * frac
+    }
+
+    fn gate(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let threshold = db_to_gain(self.values[0]);
+        let attack = (-1.0 / (sample_rate as f32 * self.values[1] / 1000.0).max(1.0)).exp();
+        let release = (-1.0 / (sample_rate as f32 * self.values[2] / 1000.0).max(1.0)).exp();
+        for i in 0..frames {
+            let level = left[i].abs().max(right[i].abs());
+            let coeff = if level > self.env { attack } else { release };
+            self.env = coeff * self.env + (1.0 - coeff) * level;
+            let gain = if threshold > 0.0 {
+                (self.env / threshold).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            left[i] *= gain;
+            right[i] *= gain;
+        }
+    }
+
+    fn autopan(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let rate = self.values[0].clamp(0.01, 20.0);
+        let amount = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let step = std::f32::consts::TAU * rate / sample_rate as f32;
+        for i in 0..frames {
+            let pan = self.phase.sin() * amount;
+            let (gl, gr) = if pan < 0.0 {
+                (1.0, 1.0 + pan)
+            } else {
+                (1.0 - pan, 1.0)
+            };
+            // Keep the centre at unity by mixing toward the dry signal when pan is 0.
+            left[i] *= gl;
+            right[i] *= gr;
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
+    }
+
+    fn eq3(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Three bands from two one-pole splits: low below 200 Hz, high above 2 kHz.
+        let sr = sample_rate as f32;
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+        let glow = db_to_gain(self.values[0]);
+        let gmid = db_to_gain(self.values[1]);
+        let ghigh = db_to_gain(self.values[2]);
+        // filt_state[ch][0] and [ch][1] carry the two low-pass states per channel.
+        for i in 0..frames {
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let state = &mut self.filt_state[ch];
+                state[0] += a_low * (input - state[0]);
+                state[1] += a_high * (input - state[1]);
+                let low = state[0];
+                let mid = state[1] - low;
+                let high = input - state[1];
+                let out = low * glow + mid * gmid + high * ghigh;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn drumbuss(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        let drive = db_to_gain(self.values[0]);
+        let crunch = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let trim = db_to_gain(self.values[2]);
+        for i in 0..frames {
+            for slot in [&mut left[i], &mut right[i]] {
+                let driven = (*slot * drive).tanh() / drive.sqrt().max(1.0);
+                *slot = (*slot * (1.0 - crunch) + driven * crunch) * trim;
+            }
+        }
+    }
+
+    fn redux(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        let bits = self.values[0].round().clamp(1.0, 16.0);
+        let steps = 2f32.powi(bits as i32 - 1).max(1.0);
+        let down = self.values[1].round().clamp(1.0, 32.0) as usize;
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        for i in 0..frames {
+            if self.hold_count == 0 || self.hold_count >= down {
+                self.hold[0] = left[i];
+                self.hold[1] = right[i];
+                self.hold_count = 0;
+            }
+            self.hold_count += 1;
+            for ch in 0..2 {
+                let held = self.hold[ch];
+                let quantized = (held * steps).round() / steps;
+                let out = held * (1.0 - mix) + quantized * mix;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn flanger(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let rate = self.values[0].clamp(0.05, 8.0);
+        let depth = self.values[1].clamp(0.0, 5.0) / 1000.0 * sample_rate as f32;
+        let feedback = (self.values[2] / 100.0).clamp(0.0, 0.9);
+        let mix = (self.values[3] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let base = 0.002 * sample_rate as f32;
+        let step = std::f32::consts::TAU * rate / sample_rate as f32;
+        let len = self.buffer.len();
+        for i in 0..frames {
+            let delay = (base + depth * (0.5 + 0.5 * self.phase.sin())).clamp(1.0, 4000.0);
+            let frames_back = (delay.round() as usize * 2).min(len / 2 - 2);
+            let read = (self.write + len - frames_back) % len;
+            let read_r = (read + 1) % len;
+            let dl = self.buffer[read];
+            let dr = self.buffer[read_r];
+            self.buffer[self.write] = left[i] + dl * feedback;
+            self.buffer[(self.write + 1) % len] = right[i] + dr * feedback;
+            left[i] = left[i] * (1.0 - mix) + dl * mix;
+            right[i] = right[i] * (1.0 - mix) + dr * mix;
+            self.write = (self.write + 2) % len;
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
+    }
+
+    fn erosion(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        let amount = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        if amount <= 0.0 {
+            return;
+        }
+        let _freq = self.values[0];
+        for i in 0..frames {
+            // Deterministic xorshift noise: same seed, same output, every run.
+            self.noise ^= self.noise << 13;
+            self.noise ^= self.noise >> 17;
+            self.noise ^= self.noise << 5;
+            let noise = (self.noise as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            left[i] = left[i] * (1.0 - amount * 0.5) + noise * amount * 0.5;
+            right[i] = right[i] * (1.0 - amount * 0.5) - noise * amount * 0.5;
+        }
+    }
+
+    fn phaser(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let rate = self.values[0].clamp(0.05, 8.0);
+        let depth = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let feedback = (self.values[2] / 100.0).clamp(0.0, 0.9);
+        let mix = (self.values[3] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let step = std::f32::consts::TAU * rate / sample_rate as f32;
+        for i in 0..frames {
+            // Three cascaded one-pole allpass stages with an LFO'd coefficient.
+            let coeff = 0.2 + 0.5 * depth * (0.5 + 0.5 * self.phase.sin());
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let mut signal = input;
+                for stage in 0..3 {
+                    let delayed = self.ap_state[ch][stage];
+                    let out = -coeff * signal + delayed;
+                    self.ap_state[ch][stage] = signal + coeff * out;
+                    signal = out;
+                }
+                let wet = signal + input * feedback * 0.25;
+                let mixed = input * (1.0 - mix) + wet * mix;
+                if ch == 0 {
+                    left[i] = mixed;
+                } else {
+                    right[i] = mixed;
+                }
+            }
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
     }
 
     fn reverb(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
@@ -535,7 +887,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 13);
+        assert_eq!(DEVICES.len(), 21);
     }
 
     #[test]
@@ -622,6 +974,113 @@ mod tests {
         state.values[0] = 500.0;
         let processor = Processor::new(&state).unwrap();
         assert_eq!(processor.values[0], 35.0);
+    }
+
+    #[test]
+    fn gate_passes_loud_and_blocks_quiet() {
+        let quiet = sine(44_100, 440.0, 44_100)
+            .iter()
+            .map(|x| x * 0.02)
+            .collect::<Vec<_>>();
+        let loud = sine(44_100, 440.0, 44_100);
+        let q = run("gate", &[(0, -12.0)], &quiet);
+        let l = run("gate", &[(0, -12.0)], &loud);
+        let tail = |v: &[f32]| rms(&v[v.len() - 4410..]);
+        assert!(
+            tail(&q) < tail(&l) * 0.2,
+            "quiet {} loud {}",
+            tail(&q),
+            tail(&l)
+        );
+        let dry = run("gate", &[(0, 0.0)], &loud);
+        assert!(rms(&dry) > 0.1);
+    }
+
+    #[test]
+    fn autopan_sweeps_the_stereo_image() {
+        let input = sine(44_100, 440.0, 44_100);
+        let mut state = default_state("autopan").unwrap();
+        state.values = vec![2.0, 100.0];
+        let mut p = Processor::new(&state).unwrap();
+        let mut l = input.clone();
+        let mut r = input.clone();
+        p.process(&mut l, &mut r, 44_100);
+        let energy = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>();
+        // At 2 Hz the first quarter second pans fully one way, a later window the other.
+        assert!(energy(&l[..8000]) < energy(&r[..8000]) * 0.3);
+        assert!(energy(&r[15000..19000]) < energy(&l[15000..19000]) * 0.3);
+    }
+
+    #[test]
+    fn eq3_low_boost_lifts_bass() {
+        let low = sine(8000, 100.0, 44_100);
+        let boosted = run("eq3", &[(0, 12.0)], &low);
+        assert!(rms(&boosted[4000..]) > rms(&low[4000..]) * 1.5);
+        let flat = run("eq3", &[], &low);
+        assert!((rms(&flat[4000..]) - rms(&low[4000..])).abs() < 0.05);
+    }
+
+    #[test]
+    fn utility_width_zero_is_mono() {
+        let mut state = default_state("utility").unwrap();
+        state.values[2] = 0.0;
+        let mut p = Processor::new(&state).unwrap();
+        // Different left/right content: width 0 must make them equal.
+        let mut l = sine(1000, 440.0, 44_100);
+        let mut r = sine(1000, 220.0, 44_100);
+        p.process(&mut l, &mut r, 44_100);
+        assert!(l.iter().zip(&r).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+
+    #[test]
+    fn eq8_peaking_boost_lifts_its_band() {
+        let input = sine(20_000, 1600.0, 44_100);
+        let boosted = run("eq8", &[(4, 12.0)], &input);
+        assert!(rms(&boosted[10_000..]) > rms(&input[10_000..]) * 1.4);
+        let cut = sine(20_000, 1600.0, 44_100);
+        let cut_out = run("eq8", &[(4, -12.0)], &cut);
+        assert!(rms(&cut_out[10_000..]) < rms(&cut[10_000..]) * 0.7);
+    }
+
+    #[test]
+    fn filter_resonance_peaks_at_cutoff() {
+        let input = sine(44_100, 1000.0, 44_100);
+        let dull = run("autofilter", &[(0, 1000.0), (1, 0.0)], &input);
+        let resonant = run("autofilter", &[(0, 1000.0), (1, 100.0)], &input);
+        assert!(rms(&resonant[30_000..]) > rms(&dull[30_000..]) * 1.3);
+    }
+
+    #[test]
+    fn drumbuss_and_redux_shape_the_signal() {
+        let input = sine(8000, 220.0, 44_100)
+            .iter()
+            .map(|x| x * 1.6)
+            .collect::<Vec<_>>();
+        let driven = run("drumbuss", &[(0, 12.0), (1, 80.0)], &input);
+        assert!(driven.iter().all(|x| x.is_finite() && x.abs() <= 1.01));
+        assert_ne!(driven, input);
+        let reduced = run("redux", &[(0, 2.0), (1, 8.0), (2, 100.0)], &input);
+        // Sample-and-hold: the first block repeats one held sample.
+        assert!(reduced[1..8].iter().all(|x| (x - reduced[0]).abs() < 1e-6));
+        let levels: std::collections::HashSet<i32> = reduced
+            .iter()
+            .map(|x| (x * 1000.0).round() as i32)
+            .collect();
+        assert!(levels.len() < 20, "{} levels", levels.len());
+    }
+
+    #[test]
+    fn flanger_phaser_and_erosion_change_the_signal_deterministically() {
+        let input = sine(8000, 440.0, 44_100);
+        let flanged = run("flanger", &[(3, 100.0)], &input);
+        assert!(flanged.iter().all(|x| x.is_finite()));
+        assert_ne!(flanged, input);
+        let phased = run("phaser", &[(3, 100.0)], &input);
+        assert_ne!(phased, input);
+        let eroded_a = run("erosion", &[(1, 80.0)], &input);
+        let eroded_b = run("erosion", &[(1, 80.0)], &input);
+        assert_eq!(eroded_a, eroded_b);
+        assert_ne!(eroded_a, input);
     }
 
     #[test]

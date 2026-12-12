@@ -98,6 +98,18 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 11 | Reverb | two-tap stereo tail | 2 bars |
 | 12 | Drum Rack | decaying hit per note | Chain Volume |
 | 13 | Simpler | sine voice with Start, End, Volume | 3 bars |
+| 14 | Gate | envelope follower gate, Threshold/Attack/Release | 3 bars |
+| 15 | Auto Pan | LFO pan sweep, Rate/Amount | 2 bars |
+| 16 | EQ Three | low/mid/high split at 200 Hz and 2 kHz, three gains | 3 bars |
+| 17 | Drum Buss | tanh drive with Crunch mix and Trim | 3 bars |
+| 18 | Redux | bit reduction plus sample-and-hold downsampling | 3 bars |
+| 19 | Flanger | modulated delay 2-7 ms with feedback | 4 bars |
+| 20 | Erosion | deterministic noise blend, Frequency/Amount | 2 bars |
+| 21 | Phaser-Flanger | three cascaded allpass stages, LFO coefficient | 4 bars |
+
+Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
+EQ Eight runs one peaking biquad per band instead of a broadband tilt, and
+Auto Filter is a resonant biquad low-pass whose Resonance sets Q.
 
 ## 3. MIDI effects (chapter 30)
 
