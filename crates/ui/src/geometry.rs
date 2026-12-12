@@ -44,6 +44,18 @@ pub fn layout(
     detail_open: bool,
     info_open: bool,
 ) -> Regions {
+    layout_with_mixer(size, m, browser_open, detail_open, info_open, 1.0)
+}
+
+/// Like [`layout`], with the Session mixer band scaled by `mixer_scale`.
+pub fn layout_with_mixer(
+    size: Vec2,
+    m: &Metrics,
+    browser_open: bool,
+    detail_open: bool,
+    info_open: bool,
+    mixer_scale: f32,
+) -> Regions {
     let window = Rect::from_min_size(pos2(0.0, 0.0), size.max(Vec2::new(320.0, 260.0)));
     let w = window.width();
     let h = window.height();
@@ -93,7 +105,7 @@ pub fn layout(
         pos2(work.right(), work.bottom()),
     );
 
-    let mixer_h = m.mixer.min(view.height() * 0.6);
+    let mixer_h = (m.mixer * mixer_scale.clamp(0.4, 2.5)).min(view.height() * 0.85);
     let session_mixer = Rect::from_min_max(
         pos2(view.left(), view.bottom() - mixer_h),
         pos2(view.right(), view.bottom()),
@@ -141,6 +153,16 @@ mod tests {
         assert_eq!(r.session_mixer.bottom(), r.view.bottom());
         assert_eq!(r.session_mixer.left(), r.view.left());
         assert!(r.session_mixer.height() <= r.view.height() * 0.6);
+    }
+
+    #[test]
+    fn mixer_scale_stretches_the_mixer_band() {
+        let base = layout(Vec2::new(1920.0, 1080.0), &m(), true, true, true);
+        let big = layout_with_mixer(Vec2::new(1920.0, 1080.0), &m(), true, true, true, 2.0);
+        assert!(big.session_mixer.height() > base.session_mixer.height() * 1.5);
+        assert_eq!(big.session_mixer.bottom(), big.view.bottom());
+        let small = layout_with_mixer(Vec2::new(1920.0, 1080.0), &m(), true, true, true, 0.4);
+        assert!(small.session_mixer.height() < base.session_mixer.height());
     }
 
     #[test]

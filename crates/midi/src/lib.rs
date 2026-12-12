@@ -283,7 +283,8 @@ fn param_or(params: &[f64], index: usize, fallback: f64) -> f64 {
 /// `delay` repeats, then interval; `chord` extra intervals in semitones
 /// (default +4, +7); `arpeggiator` step length, then chord intervals
 /// (default step 0.25 and 0, +4, +7, +12); `random` chance percent, then seed;
-/// `scale` root pitch class (0 = C), then scale intervals (default major).
+/// `scale` root pitch class (0 = C), then scale intervals (default major);
+/// `roundrobin` chain count (default 3), then semitones per chain (default 0).
 pub fn transform(notes: &[Note], effect: &str, params: &[f64]) -> Result<Vec<Note>, EffectError> {
     let sorted = |mut out: Vec<Note>| {
         out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
@@ -453,6 +454,24 @@ pub fn transform(notes: &[Note], effect: &str, params: &[f64]) -> Result<Vec<Not
                     .collect(),
             ))
         }
+        "roundrobin" => {
+            let chains = param_or(params, 0, 3.0).round();
+            if !(1.0..=8.0).contains(&chains) {
+                return Err(EffectError::BadParam("roundrobin chains must be 1-8"));
+            }
+            let interval = param_or(params, 1, 0.0).round() as i32;
+            let chains = chains as usize;
+            Ok(sorted(
+                notes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| Note {
+                        pitch: clamp_pitch(n.pitch as i32 + (i % chains) as i32 * interval),
+                        ..n.clone()
+                    })
+                    .collect(),
+            ))
+        }
         other => Err(EffectError::UnknownEffect(other.to_string())),
     }
 }
@@ -465,6 +484,7 @@ pub const EFFECTS: &[&str] = &[
     "length",
     "pitch",
     "random",
+    "roundrobin",
     "scale",
     "velocity",
 ];
@@ -663,6 +683,16 @@ mod tests {
         let replaced = write_with_maps(&notes(), 120.0, (4, 4), &[(0.0, 140.0)], &[]);
         assert!(replaced.windows(6).any(|w| w == t140));
         assert!(!replaced.windows(6).any(|w| w == t120));
+    }
+
+    #[test]
+    fn roundrobin_cycles_notes_through_chains() {
+        let out = transform(&notes(), "roundrobin", &[3.0, 12.0]).unwrap();
+        let pitches: Vec<u8> = out.iter().map(|n| n.pitch).collect();
+        assert_eq!(pitches, [60, 76, 91]);
+        let same = transform(&notes(), "roundrobin", &[2.0, 0.0]).unwrap();
+        assert_eq!(same, notes());
+        assert!(transform(&notes(), "roundrobin", &[9.0]).is_err());
     }
 
     #[test]

@@ -23,7 +23,7 @@ Target names the milestone that would close the gap.
 | 8 | Macros as modulators | Macros can drive modulation targets | shipped: a modulation targeted at `macro:<index>` drives mapped parameters in the render | M9 |
 | 9 | Macro buttons | Buttons for Macros | shipped: button macros snap to 0/1, draw filled when on, and expose a toggle in the accessibility tree | M9 |
 | 10 | Macro order | Reorder Macros | shipped: `macro.move` reorders a track's macros and remaps its mappings | M9 |
-| 11 | Round Robin | Cycle notes through chains | gap | M9 |
+| 11 | Round Robin | Cycle notes through chains | partial: the `roundrobin` MIDI effect cycles successive notes through chains transposed by a per-chain interval; live rack chain cycling is pending | M9 |
 | 12 | Looplet | Layers and loops one sample with four playheads | partial: four detuned playheads of the synth voice with Spread/Volume shipped; sample-backed playheads are pending | M5 |
 | 13 | Transient Shaper | Shapes attack and sustain separately | shipped: fast/slow envelope difference boosts onsets, Sustain scales the settled tail | M5 |
 | 14 | Clipper | Tames peaks or drives into soft clip | shipped: tanh soft clip bounded by Threshold with Drive | M5 |
@@ -39,7 +39,7 @@ Target names the milestone that would close the gap.
 | 24 | MIDI export timing | 480 ticks per quarter note, up from 96 | shipped: our SMF writer uses 480 PPQ | done |
 | 25 | Send sliders | Sends use sliders in the mixer | partial: send levels are drawn as bars in mixer strips and exposed as sliders in the accessibility tree; drag editing is pending | M2 |
 | 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | shipped: Settings toggles mixer sections (sends, device slots, mixer, views) | M2 |
-| 27 | Mixer resize | Smoother mixer resizing | gap | M2 |
+| 27 | Mixer resize | Smoother mixer resizing | shipped: mixer height scales 40–250% via Settings row or Ctrl+Alt+Arrow keys (project binding) | M2 |
 | 28 | Unsolo | Unsolo button on the Main track | shipped: Unsolo button on the Main strip clears every solo | M2 |
 | 29 | Phaser-Flanger | Updated interface | gap | M5 |
 | 30 | Push Custom Layouts | Push 3 combines Session, note, XYZ and mixer controls on one page | gap | M13 |

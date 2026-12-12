@@ -6,6 +6,6 @@ pub mod shell;
 pub mod shortcuts;
 
 pub use a11y::{tree as a11y_tree, Node as A11yNode, Role as A11yRole};
-pub use geometry::{layout, DetailPage, Regions, Screen};
+pub use geometry::{layout, layout_with_mixer, DetailPage, Regions, Screen};
 pub use shell::{FocusArea, Shell, TextEntry, TextPurpose};
 pub use shortcuts::Action;

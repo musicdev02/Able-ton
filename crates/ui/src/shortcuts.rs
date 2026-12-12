@@ -55,6 +55,7 @@ pub enum Action {
     BeginRename,
     BeginTempoEntry(char),
     SubmitTextEntry,
+    ResizeMixer(i8),
 }
 
 impl Action {
@@ -99,7 +100,7 @@ impl Action {
             InsertMidiClip => c::CLIP_ADD,
             ToggleTheme => c::VIEW_THEME,
             ToggleDetailView => c::VIEW_CLIP,
-            ToggleSends | ToggleDeviceSlots => c::VIEW_MIXER,
+            ToggleSends | ToggleDeviceSlots | ResizeMixer(_) => c::VIEW_MIXER,
             UnsoloAll => c::TRACK_UNSOLO,
             WaveClick(_) => c::CLIP_WARP_MARKER,
             BeginRename => c::TRACK_RENAME,
@@ -174,6 +175,8 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
     }
     if mods == ctrl_alt {
         return match key {
+            Key::ArrowUp => Some(ResizeMixer(1)),
+            Key::ArrowDown => Some(ResizeMixer(-1)),
             Key::Num3 => Some(ShowClipView),
             Key::Num4 => Some(ShowDeviceView),
             Key::M => Some(ToggleMixer),
@@ -383,6 +386,7 @@ mod tests {
             Action::BeginRename,
             Action::BeginTempoEntry('1'),
             Action::SubmitTextEntry,
+            Action::ResizeMixer(1),
         ];
         for action in actions {
             assert!(

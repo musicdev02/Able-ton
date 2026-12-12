@@ -66,6 +66,7 @@ pub struct Shell {
     pub show_sends: bool,
     pub show_device_slots: bool,
     pub focus: Option<FocusArea>,
+    pub mixer_scale: f32,
     pub text_entry: Option<TextEntry>,
     text_focus_pending: bool,
 }
@@ -100,6 +101,7 @@ impl Shell {
             show_sends: true,
             show_device_slots: true,
             focus: None,
+            mixer_scale: 1.0,
             text_entry: None,
             text_focus_pending: false,
         }
@@ -160,12 +162,13 @@ impl Shell {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(self.theme.palette.window))
             .show(ctx, |ui| {
-                let regions = geometry::layout(
+                let regions = geometry::layout_with_mixer(
                     ui.max_rect().size(),
                     &self.theme.metrics,
                     self.browser_open,
                     self.detail_open,
                     self.info_open,
+                    self.mixer_scale,
                 );
                 let hits = self.hits(&regions);
                 let mut clicked = None;
@@ -369,6 +372,11 @@ impl Shell {
                 on_off(self.show_device_slots),
                 Action::ToggleDeviceSlots,
             ),
+            (
+                "Mixer Height".to_string(),
+                format!("{:.0}%", self.mixer_scale * 100.0),
+                Action::ResizeMixer(1),
+            ),
         ]
     }
 
@@ -485,6 +493,14 @@ impl Shell {
                 (egui::Key::Space, egui::Modifiers::SHIFT),
                 (egui::Key::F9, egui::Modifiers::SHIFT),
                 (egui::Key::R, egui::Modifiers::CTRL),
+                (
+                    egui::Key::ArrowUp,
+                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
+                ),
+                (
+                    egui::Key::ArrowDown,
+                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
+                ),
             ];
             for (key, mods) in keys {
                 if i.consume_key(mods, key) {
@@ -668,6 +684,16 @@ impl Shell {
                     "Sends in Mixer: {}",
                     if self.show_sends { "On" } else { "Off" }
                 );
+            }
+            Action::ResizeMixer(dir) => {
+                // Project binding (Ctrl+Alt+arrows); the Settings row cycles upward.
+                let next = self.mixer_scale + dir as f32 * 0.15;
+                self.mixer_scale = if dir > 0 && next > 2.5 {
+                    0.4
+                } else {
+                    next.clamp(0.4, 2.5)
+                };
+                self.info_text = format!("Mixer height {:.0}%.", self.mixer_scale * 100.0);
             }
             Action::ToggleDeviceSlots => {
                 self.show_device_slots = !self.show_device_slots;
@@ -2748,6 +2774,21 @@ mod tests {
         s.apply(Action::BeginTempoEntry('9'));
         s.submit_text_entry();
         assert_eq!(s.set.state().tempo, 128.0);
+    }
+
+    #[test]
+    fn mixer_resize_steps_and_wraps() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        assert_eq!(s.mixer_scale, 1.0);
+        s.apply(Action::ResizeMixer(1));
+        assert!((s.mixer_scale - 1.15).abs() < 1e-6);
+        s.apply(Action::ResizeMixer(-1));
+        assert!((s.mixer_scale - 1.0).abs() < 1e-6);
+        s.mixer_scale = 2.5;
+        s.apply(Action::ResizeMixer(1));
+        assert_eq!(s.mixer_scale, 0.4);
+        s.apply(Action::ResizeMixer(-1));
+        assert_eq!(s.mixer_scale, 0.4);
     }
 
     #[test]
