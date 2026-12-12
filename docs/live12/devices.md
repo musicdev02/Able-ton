@@ -139,6 +139,10 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 51 | Drift | saw through a low-pass with a sub-octave sine | instrument |
 | 52 | External Instrument | MIDI channel + return gain routing device (no local sound) | 2 bars |
 | 53 | Instrument Rack | chain host for instruments; playback descends to the first instrument in the chain | chain cells |
+| 54 | Grain Delay | overlap-add grains at Pitch with deterministic Spray offsets | 4 bars |
+| 55 | Hybrid Reverb | generated-noise convolution (capped taps) blended with the algorithmic tail | 3 bars |
+| 56 | Vocoder | four-band ring modulation by internal carriers (no sidechain in this engine) | 2 bars |
+| 57 | Shifter | dual-tap crossfading delay harmonizer by Pitch semitones | 3 bars |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

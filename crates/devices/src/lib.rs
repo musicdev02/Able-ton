@@ -299,6 +299,30 @@ pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[
 
 pub const INSTRRACK_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
 
+pub const GRAINDELAY_PARAMS: &[ParamSpec] = &[
+    p("Grain", "ms", 5.0, 500.0, 100.0),
+    p("Pitch", "%", 25.0, 200.0, 100.0),
+    p("Spray", "ms", 0.0, 200.0, 20.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 50.0),
+];
+
+pub const HYBRIDREVERB_PARAMS: &[ParamSpec] = &[
+    p("Size", "s", 0.1, 2.0, 0.5),
+    p("Decay", "s", 0.1, 20.0, 2.5),
+    p("Dry/Wet", "%", 0.0, 100.0, 30.0),
+];
+
+pub const VOCODER_PARAMS: &[ParamSpec] = &[
+    p("Carrier", "Hz", 50.0, 500.0, 100.0),
+    p("Mix", "%", 0.0, 100.0, 100.0),
+];
+
+pub const SHIFTER_PARAMS: &[ParamSpec] = &[
+    p("Pitch", "st", -12.0, 12.0, 0.0),
+    p("Window", "ms", 10.0, 200.0, 50.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -626,6 +650,30 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Instruments",
         params: INSTRRACK_PARAMS,
     },
+    DeviceSpec {
+        id: "graindelay",
+        name: "Grain Delay",
+        category: "Audio Effects",
+        params: GRAINDELAY_PARAMS,
+    },
+    DeviceSpec {
+        id: "hybridreverb",
+        name: "Hybrid Reverb",
+        category: "Audio Effects",
+        params: HYBRIDREVERB_PARAMS,
+    },
+    DeviceSpec {
+        id: "vocoder",
+        name: "Vocoder",
+        category: "Audio Effects",
+        params: VOCODER_PARAMS,
+    },
+    DeviceSpec {
+        id: "shifter",
+        name: "Shifter",
+        category: "Audio Effects",
+        params: SHIFTER_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -748,6 +796,10 @@ impl Processor {
             "multibanddyn" => self.multibanddyn(left, right, frames, sample_rate),
             "pitchhack" => self.pitchhack(left, right, frames, sample_rate),
             "instrrack" => self.rack(left, right, frames, sample_rate),
+            "graindelay" => self.graindelay(left, right, frames, sample_rate),
+            "hybridreverb" => self.hybridreverb(left, right, frames, sample_rate),
+            "vocoder" => self.vocoder(left, right, frames, sample_rate),
+            "shifter" => self.shifter(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -1231,6 +1283,196 @@ impl Processor {
         }
     }
 
+    fn graindelay(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Granular delay by overlap-add over a snapshot of this block:
+        // grains of Grain ms, taken from Pitch*position (+ deterministic
+        // spray offsets), Hann-windowed at half-grain hops.
+        let sr = sample_rate as f64;
+        let grain =
+            ((((self.values[0] as f64).clamp(5.0, 500.0) / 1000.0) * sr).round() as usize).max(1);
+        let pitch = (self.values[1] / 100.0).clamp(0.25, 2.0) as f64;
+        let spray = (((self.values[2] as f64).clamp(0.0, 200.0) / 1000.0) * sr).round() as i64;
+        let mix = (self.values[3] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 || frames == 0 {
+            return;
+        }
+        let src_l: Vec<f32> = left.to_vec();
+        let src_r: Vec<f32> = right.to_vec();
+        let mut out_l = vec![0.0f32; frames];
+        let mut out_r = vec![0.0f32; frames];
+        let hop = (grain / 2).max(1);
+        let mut grain_index = 0u64;
+        let mut out_pos = 0usize;
+        while out_pos < frames {
+            let spray_off = if spray > 0 {
+                let mut h = grain_index.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                h ^= h >> 29;
+                (h % (2 * spray as u64 + 1)) as i64 - spray
+            } else {
+                0
+            };
+            let src_start = (out_pos as f64 * pitch).round() as i64 + spray_off;
+            for k in 0..grain {
+                let dst = out_pos + k;
+                if dst >= frames {
+                    break;
+                }
+                let src = src_start + k as i64;
+                if src < 0 || src as usize >= frames {
+                    continue;
+                }
+                let window = 0.5 - 0.5 * (std::f32::consts::TAU * k as f32 / grain as f32).cos();
+                out_l[dst] += src_l[src as usize] * window;
+                out_r[dst] += src_r[src as usize] * window;
+            }
+            out_pos += hop;
+            grain_index += 1;
+        }
+        for i in 0..frames {
+            left[i] = left[i] * (1.0 - mix) + out_l[i] * mix;
+            right[i] = right[i] * (1.0 - mix) + out_r[i] * mix;
+        }
+    }
+
+    fn hybridreverb(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Convolution with a generated decaying-noise impulse response
+        // (capped taps) blended with the algorithmic tail.
+        let sr = sample_rate as f64;
+        let size_sec = self.values[0].clamp(0.1, 2.0) as f64;
+        let decay_sec = self.values[1].clamp(0.1, 20.0);
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let ir_len = ((size_sec * sr) as usize).clamp(1, 22050);
+        let mut ir = Vec::with_capacity(ir_len);
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut energy = 0.0f32;
+        for n in 0..ir_len {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let noise = ((state >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0;
+            let env = (-3.0 * n as f64 / ir_len as f64).exp();
+            let v = (noise * env) as f32;
+            energy += v * v;
+            ir.push(v);
+        }
+        let norm = energy.sqrt().max(1e-6);
+        let src_l: Vec<f32> = left.to_vec();
+        let src_r: Vec<f32> = right.to_vec();
+        let mut conv_l = vec![0.0f32; frames];
+        let mut conv_r = vec![0.0f32; frames];
+        for i in 0..frames {
+            let mut acc_l = 0.0f32;
+            let mut acc_r = 0.0f32;
+            for (tap, coeff) in ir.iter().enumerate() {
+                let src = i as i64 - tap as i64;
+                if src < 0 {
+                    break;
+                }
+                acc_l += src_l[src as usize] * coeff;
+                acc_r += src_r[src as usize] * coeff;
+            }
+            conv_l[i] = acc_l / norm;
+            conv_r[i] = acc_r / norm;
+        }
+        let mut algo_l = src_l.clone();
+        let mut algo_r = src_r.clone();
+        let decay = (0.35 + decay_sec / 25.0).clamp(0.35, 0.98);
+        self.reverb_algo(&mut algo_l, &mut algo_r, frames, decay, 1.0);
+        for i in 0..frames {
+            let wet_l = (conv_l[i] + algo_l[i]) * 0.5;
+            let wet_r = (conv_r[i] + algo_r[i]) * 0.5;
+            left[i] = left[i] * (1.0 - mix) + wet_l * mix;
+            right[i] = right[i] * (1.0 - mix) + wet_r * mix;
+        }
+    }
+
+    fn vocoder(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Internal-carrier vocoder: four bands (200/800/3200 Hz splits) ring
+        // modulated by carriers at 1x/4x/16x/64x the Carrier base. No
+        // external sidechain exists in this engine, so the carrier is ours.
+        let sr = sample_rate as f32;
+        let base = self.values[0].clamp(50.0, 500.0);
+        let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let freqs = [200.0f32, 800.0, 3200.0];
+        let coeffs: Vec<f32> = freqs
+            .iter()
+            .map(|f| 1.0 - (-std::f32::consts::TAU * f / sr).exp())
+            .collect();
+        let mults = [1.0f32, 4.0, 16.0, 64.0];
+        let step = std::f32::consts::TAU * base / sr;
+        for i in 0..frames {
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let state = &mut self.filt_state[ch];
+                state[0] += coeffs[0] * (input - state[0]);
+                state[1] += coeffs[1] * (input - state[1]);
+                self.lp[ch] += coeffs[2] * (input - self.lp[ch]);
+                let bands = [
+                    state[0],
+                    state[1] - state[0],
+                    self.lp[ch] - state[1],
+                    input - self.lp[ch],
+                ];
+                let mut wet = 0.0f32;
+                for (band, mult) in bands.iter().zip(mults) {
+                    wet += band * (self.phase * mult).cos();
+                }
+                let out = input * (1.0 - mix) + wet * mix;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
+    }
+
+    fn shifter(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Classic dual-tap harmonizer: two read taps sweep a Window-sized
+        // delay range in opposite schedule, crossfaded triangularly. The
+        // tap phase advances by (1 - ratio) per window, bending pitch.
+        let semitones = self.values[0].clamp(-12.0, 12.0);
+        let ratio = 2f32.powf(semitones / 12.0);
+        let window = (((self.values[1].clamp(10.0, 200.0) / 1000.0) * sample_rate as f32).round()
+            as usize)
+            .clamp(16, 8000);
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let len = self.buffer.len();
+        let read_at = |buffer: &[f32], write: usize, delay: usize| -> (f32, f32) {
+            let idx = (write + len - delay * 2) % len;
+            (buffer[idx], buffer[(idx + 1) % len])
+        };
+        for i in 0..frames {
+            let d1 = (self.phase * window as f32).round() as usize;
+            let d2 = ((self.phase + 0.5) % 1.0 * window as f32).round() as usize;
+            let (t1l, t1r) = read_at(&self.buffer, self.write, d1.max(1));
+            let (t2l, t2r) = read_at(&self.buffer, self.write, d2.max(1));
+            let g1 = 1.0 - self.phase;
+            let g2 = self.phase;
+            self.buffer[self.write] = left[i];
+            self.buffer[(self.write + 1) % len] = right[i];
+            let wet_l = t1l * g1 + t2l * g2;
+            let wet_r = t1r * g1 + t2r * g2;
+            left[i] = left[i] * (1.0 - mix) + wet_l * mix;
+            right[i] = right[i] * (1.0 - mix) + wet_r * mix;
+            self.write = (self.write + 2) % len;
+            self.phase = (self.phase + (1.0 - ratio) / window as f32).rem_euclid(1.0);
+        }
+    }
+
     /// Our own patcher host (the clean-room Max-for-Live equivalent):
     /// a named serial node chain between input and output gain stages.
     /// Nodes are the chain devices; graph branching is a recorded gap.
@@ -1652,6 +1894,17 @@ impl Processor {
     fn reverb(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
         let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
         let decay = (0.35 + self.values[0] / 25.0).clamp(0.35, 0.98);
+        self.reverb_algo(left, right, frames, decay, mix);
+    }
+
+    fn reverb_algo(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        decay: f32,
+        mix: f32,
+    ) {
         let len = self.buffer.len();
         for i in 0..frames {
             let read_l = (self.write + len - 1103) % len;
@@ -1751,7 +2004,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 53);
+        assert_eq!(DEVICES.len(), 57);
     }
 
     #[test]
@@ -2143,6 +2396,50 @@ mod tests {
         let hacked = run("pitchhack", &[(2, 100.0)], &tone);
         assert_ne!(hacked, tone);
         assert!(hacked.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn grain_hybrid_vocoder_and_shifter_behave() {
+        let tone = sine(8000, 440.0, 44_100);
+        let grained = run(
+            "graindelay",
+            &[(0, 100.0), (1, 100.0), (2, 0.0), (3, 100.0)],
+            &tone,
+        );
+        assert!(grained.iter().all(|x| x.is_finite()));
+        assert!(rms(&grained[2000..]) > 0.05);
+        let pitched = run(
+            "graindelay",
+            &[(0, 100.0), (1, 50.0), (2, 0.0), (3, 100.0)],
+            &tone,
+        );
+        assert_ne!(pitched, grained);
+
+        // Hybrid: an impulse leaves a decaying tail well after the hit.
+        let mut impulse = vec![0.0f32; 8000];
+        impulse[0] = 0.8;
+        let hybrid = run("hybridreverb", &[(0, 0.2), (1, 2.5), (2, 100.0)], &impulse);
+        assert!(hybrid.iter().all(|x| x.is_finite()));
+        assert!(
+            rms(&hybrid[4000..]) > 0.001,
+            "tail {}",
+            rms(&hybrid[4000..])
+        );
+        let dry_hybrid = run("hybridreverb", &[(2, 0.0)], &impulse);
+        assert_eq!(dry_hybrid[4000], 0.0);
+
+        let vocoded = run("vocoder", &[(0, 100.0), (1, 100.0)], &tone);
+        assert_ne!(vocoded, tone);
+        assert!(rms(&vocoded) > 0.01 && rms(&vocoded) < rms(&tone));
+
+        // Shifter: +12 st output is still tonal but differs from dry;
+        // 0 st at mix 100 is the delayed dry signal (same RMS late).
+        let up = run("shifter", &[(0, 12.0), (2, 100.0)], &tone);
+        assert!(rms(&up[4000..]) > 0.05);
+        assert_ne!(up, tone);
+        let zero = run("shifter", &[(0, 0.0), (2, 100.0)], &tone);
+        let ratio = rms(&zero[4000..]) / rms(&tone[4000..]);
+        assert!(ratio > 0.7 && ratio < 1.4, "zero-shift ratio {ratio}");
     }
 
     #[test]
