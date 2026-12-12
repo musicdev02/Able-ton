@@ -37,6 +37,8 @@ Usage: ableton-cli <verb> [args]
                       apply a MIDI effect to a clip (arpeggiator, chord, delay,
                       length, pitch, random, scale, velocity)
   audio-info          print the default output device, or why there is none
+  audio-input-info    print the default input device, or why there is none
+  monitor-check       capture live input if present (else generated fallback) through pan + Utility
   link-check          sync two local sessions over loopback UDP and report
   push-map <note>     print the surface event for a pad note number
   ara-demo            apply an ARA-style gain edit to a generated tone and report
@@ -737,6 +739,73 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             } else {
                 fail("ARA edit did not apply as expected")
+            }
+        }
+        "audio-input-info" => match ableton_audio::device::probe_input() {
+            Ok(info) => {
+                println!(
+                    "{} · {} Hz · {} channels",
+                    info.name, info.sample_rate, info.channels
+                );
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                println!("no input device: {reason}");
+                ExitCode::SUCCESS
+            }
+        },
+        "monitor-check" => {
+            // Build an armed track panned left with Utility at -6 dB, then
+            // monitor either captured live input or the generated fallback.
+            let mut set = LiveSet::new();
+            let track = set.state().tracks[0].id;
+            let _ = set.set_track_flag(track, ableton_model::TrackFlag::Arm, true);
+            set.edit(|s| {
+                if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track) {
+                    t.pan = -1.0;
+                }
+            });
+            if let Some(state) = ableton_devices::default_state("utility") {
+                let _ = set.add_device(track, state);
+                let _ = set.set_device_param(track, 0, 0, -6.0);
+            }
+            match ableton_audio::device::InputMonitor::open() {
+                Ok(monitor) => {
+                    std::thread::sleep(std::time::Duration::from_millis(60));
+                    let frames = 22_050usize;
+                    let samples = monitor.pull(frames);
+                    let captured = samples.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+                    let mix = ableton_audio::render_set_with_input(
+                        &set,
+                        0.5,
+                        ableton_audio::SAMPLE_RATE,
+                        Some(&samples),
+                    );
+                    let peak_r = mix.right.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+                    println!(
+                        "monitor-check: live input {} captured peak {:.3}, rendered peak {:.3} (right {:.3})",
+                        monitor.info.name,
+                        captured,
+                        mix.peak(),
+                        peak_r
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(reason) => {
+                    let mix = ableton_audio::render_set_with_input(
+                        &set,
+                        0.5,
+                        ableton_audio::SAMPLE_RATE,
+                        None,
+                    );
+                    let peak_r = mix.right.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+                    println!(
+                        "monitor-check: no live input ({reason}); generated fallback rendered peak {:.3} (right {:.3})",
+                        mix.peak(),
+                        peak_r
+                    );
+                    ExitCode::SUCCESS
+                }
             }
         }
         "audio-info" => match ableton_audio::device::probe() {

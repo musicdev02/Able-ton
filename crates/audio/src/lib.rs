@@ -569,7 +569,7 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
 
 /// Render one track: lay its clips, then apply pan, automation and the device chain.
 pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
-    render_track_map(track, frames, sample_rate, tempo, &[])
+    render_track_map(track, frames, sample_rate, tempo, &[], None)
 }
 
 fn render_track_map(
@@ -578,6 +578,7 @@ fn render_track_map(
     sample_rate: u32,
     tempo: f64,
     tempo_points: &[ableton_model::TempoPoint],
+    monitor_input: Option<&[f32]>,
 ) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
@@ -587,15 +588,26 @@ fn render_track_map(
     }
     if track.clips.is_empty() {
         // Input monitoring: an armed audio track with a routed input passes
-        // its input through. Headlessly the input is a generated tone (the
-        // same stand-in the record verb uses); it still flows through pan
-        // and the device chain like any other signal.
+        // its input through pan and the device chain. With live samples
+        // (`monitor_input`) those are used directly; without them (headless)
+        // a generated tone stands in for the device input.
         if track.arm && track.kind == TrackKind::Audio && track.input != "None" {
-            let mut tone = Tone::new(440.0, sample_rate, track.volume);
-            for frame in 0..frames {
-                let sample = tone.sample();
-                mix.left[frame] = sample;
-                mix.right[frame] = sample;
+            match monitor_input {
+                Some(samples) => {
+                    for frame in 0..frames {
+                        let sample = samples.get(frame).copied().unwrap_or(0.0) * track.volume;
+                        mix.left[frame] = sample;
+                        mix.right[frame] = sample;
+                    }
+                }
+                None => {
+                    let mut tone = Tone::new(440.0, sample_rate, track.volume);
+                    for frame in 0..frames {
+                        let sample = tone.sample();
+                        mix.left[frame] = sample;
+                        mix.right[frame] = sample;
+                    }
+                }
             }
             process_track(track, &mut mix, sample_rate);
         }
@@ -1061,6 +1073,19 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
 
 /// Render the whole Set offline. Solo overrides mute. Track sends feed the return tracks.
 pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
+    render_set_with_input(set, seconds, sample_rate, None)
+}
+
+/// Like [`render_set`], but armed empty audio tracks monitor `monitor_input`
+/// (mono live samples from the input device) instead of the generated-tone
+/// fallback. `Some(&[])` means a live device that has delivered nothing yet:
+/// silence, not the fallback tone.
+pub fn render_set_with_input(
+    set: &LiveSet,
+    seconds: f64,
+    sample_rate: u32,
+    monitor_input: Option<&[f32]>,
+) -> Mixdown {
     let frames = (seconds * sample_rate as f64).round() as usize;
     let tempo = set.state().tempo;
     let tracks = &set.state().tracks;
@@ -1085,7 +1110,14 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
         if !audible {
             continue;
         }
-        let part = render_track_map(track, frames, sample_rate, tempo, &set.state().tempo_points);
+        let part = render_track_map(
+            track,
+            frames,
+            sample_rate,
+            tempo,
+            &set.state().tempo_points,
+            monitor_input,
+        );
         // Output routing "None" removes the direct path; sends below still feed returns.
         if track.output != "None" {
             for frame in 0..frames {
@@ -1961,6 +1993,47 @@ mod tests {
         let doubled = build_steps(2.0);
         assert!(peak(&doubled, 0.45, 0.65) > 0.05);
         assert_eq!(peak(&doubled, 0.95, 1.15), 0.0);
+    }
+
+    #[test]
+    fn live_input_monitors_through_pan_and_devices() {
+        use ableton_devices::default_state;
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        set.set_track_flag(track, ableton_model::TrackFlag::Arm, true)
+            .unwrap();
+        set.add_device(track, default_state("utility").unwrap())
+            .unwrap();
+        set.set_device_param(track, 0, 0, -6.0).unwrap();
+        set.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track) {
+                t.pan = -1.0;
+            }
+        });
+        // Live mono input: constant 0.5 samples.
+        let live = vec![0.5f32; 22_050];
+        let mix = render_set_with_input(&set, 0.5, 44_100, Some(&live));
+        let peak_l = mix.left.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        let peak_r = mix.right.iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        // Pan -1 sends (constant power) almost everything left, and the
+        // Utility -6 dB halves it: 0.5 * 0.85 (track vol) * ~1.0 * 0.5 ≈ 0.21.
+        assert!(peak_l > 0.15 && peak_l < 0.3, "left peak {peak_l}");
+        assert!(
+            peak_r < peak_l * 0.1,
+            "right peak {peak_r} vs left {peak_l}"
+        );
+        // No live input supplied: generated-tone fallback still monitors.
+        let fallback = render_set_with_input(&set, 0.5, 44_100, None);
+        assert!(fallback.peak() > 0.05);
+        // Live device present but nothing captured yet: silence, no fallback.
+        let empty = render_set_with_input(&set, 0.5, 44_100, Some(&[]));
+        assert_eq!(empty.peak(), 0.0);
+        // Short live input zero-pads past its end instead of wrapping.
+        let short = render_set_with_input(&set, 0.5, 44_100, Some(&live[..100]));
+        let tail_peak = short.left[10_000..]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        assert_eq!(tail_peak, 0.0);
     }
 
     #[test]

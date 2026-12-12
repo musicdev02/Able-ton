@@ -2,7 +2,7 @@
 
 Ordered. Take the top item. Never leave this list empty.
 
-1. M8 follow-up: live input monitoring through the audio device, routing menus in the UI; tempo lanes render through step clips (export shipped).
+1. M8 follow-up: record from live input into clips (monitoring shipped); routing menus (preset cycling shipped).
 2. M5 follow-up: remaining Suite instruments and effects from `docs/live12/devices.md` §1/§2 (Operator, Wavetable, Analog, Sampler, Amp, Corpus and the rest), plus more Drum Synth engines (row 3).
 3. M12 remainder: generated core-library content (row 19), Phaser-Flanger panel (row 29), step playback-rate multipliers (row 1), groove tools.
 4. M7 follow-up: per-mode warp DSP refinement beyond Beats/Re-Pitch slicing.
