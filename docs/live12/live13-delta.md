@@ -13,7 +13,7 @@ Target names the milestone that would close the gap.
 
 | # | Delta | What Live 13 does | Status | Target |
 |---|---|---|---|---|
-| 1 | Step Sequencer | Step Sequencer clips with 8 to 128 steps, per-lane step count, playback rate, direction and swing, and per-step pitch, velocity, timing, chance, length and repeat | gap | M12 |
+| 1 | Step Sequencer | Step Sequencer clips with 8 to 128 steps, per-lane step count, playback rate, direction and swing, and per-step pitch, velocity, timing, chance, length and repeat | shipped: step clips (8–128 steps, 16ths at Set tempo) with per-step pitch/velocity/gate/repeat/chance/shift, clip swing and reverse playback, a step grid in Clip View, and click-to-toggle steps; per-lane playback-rate multipliers are pending | M12 |
 | 2 | ARA 2 | ARA 2 plug-ins edit audio inside Live; Suite includes Melodyne essential | gap | M11 |
 | 3 | Drum Synth | Percussion instrument with more than 20 drum engines | gap | M5 |
 | 4 | Capture Automation | Turns recent control gestures into editable automation | gap | M9 |

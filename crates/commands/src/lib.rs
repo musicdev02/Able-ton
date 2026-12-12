@@ -30,6 +30,10 @@ pub mod id {
     pub const TRACK_ARM: &str = "track.arm";
     pub const SEND_SET: &str = "send.set";
     pub const CLIP_ADD: &str = "clip.add";
+    pub const CLIP_ADD_STEP: &str = "clip.add_step";
+    pub const STEP_SET: &str = "step.set";
+    pub const STEP_COUNT: &str = "step.count";
+    pub const STEP_PLAYBACK: &str = "step.playback";
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_WARP: &str = "clip.warp";
@@ -420,6 +424,34 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::File,
     },
     CommandSpec {
+        id: id::CLIP_ADD_STEP,
+        label: "Insert Step Clip",
+        shortcut: "",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::STEP_SET,
+        label: "Set Step",
+        shortcut: "",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::STEP_COUNT,
+        label: "Step Count",
+        shortcut: "",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::STEP_PLAYBACK,
+        label: "Step Swing/Reverse",
+        shortcut: "",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::CLIP_REMOVE,
         label: "Delete Clip",
         shortcut: "Delete",
@@ -728,6 +760,93 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let (id, name) = split_id_text(arg)?;
             let clip = set.add_clip(id, name, 4.0).map_err(err)?;
             note(format!("clip {clip}"))
+        }
+        id::CLIP_ADD_STEP => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            if parts.len() < 3 {
+                return Err("clip.add_step needs \"track name step_count\"".to_string());
+            }
+            let track: u64 = parts[0]
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let count: usize = parts[parts.len() - 1]
+                .parse()
+                .map_err(|_| "step count must be a number".to_string())?;
+            let name = parts[1..parts.len() - 1].join(" ");
+            let clip = set.add_step_clip(track, &name, count).map_err(err)?;
+            note(format!("clip {clip}"))
+        }
+        id::STEP_SET => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            if parts.len() < 5 {
+                return Err(
+                    "step.set needs \"clip index pitch velocity gate [repeat] [chance] [shift]\""
+                        .to_string(),
+                );
+            }
+            let clip: u64 = parts[0]
+                .parse()
+                .map_err(|_| "clip must be an id".to_string())?;
+            let index: usize = parts[1]
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            let pitch = if parts[2] == "-" {
+                None
+            } else {
+                Some(
+                    parts[2]
+                        .parse::<u8>()
+                        .map_err(|_| "pitch must be 0-127 or -".to_string())?,
+                )
+            };
+            let velocity: u8 = parts[3]
+                .parse()
+                .map_err(|_| "velocity must be a number".to_string())?;
+            let gate: f64 = parts[4]
+                .parse()
+                .map_err(|_| "gate must be a number".to_string())?;
+            let num = |i: usize, fallback: f64| -> Result<f64, String> {
+                match parts.get(i) {
+                    Some(p) => p
+                        .parse()
+                        .map_err(|_| "step parameter must be a number".to_string()),
+                    None => Ok(fallback),
+                }
+            };
+            let step = ableton_model::Step {
+                pitch,
+                velocity,
+                gate,
+                repeat: num(5, 1.0)? as u8,
+                chance: num(6, 1.0)?,
+                shift_beats: num(7, 0.0)?,
+            };
+            set.set_step(clip, index, step).map_err(err)?;
+            note(format!("step {index} set on clip {clip}"))
+        }
+        id::STEP_COUNT => {
+            let (clip, count) = split_id_text(arg)?;
+            let count: usize = count
+                .parse()
+                .map_err(|_| "count must be a number".to_string())?;
+            set.set_step_count(clip, count).map_err(err)?;
+            note(format!("clip {clip} has {count} steps"))
+        }
+        id::STEP_PLAYBACK => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [clip, swing, reverse] = parts.as_slice() else {
+                return Err("step.playback needs \"clip swing on|off\"".to_string());
+            };
+            let clip: u64 = clip.parse().map_err(|_| "clip must be an id".to_string())?;
+            let swing: f64 = swing
+                .parse()
+                .map_err(|_| "swing must be a number".to_string())?;
+            set.set_step_playback(clip, swing, parse_bool(reverse)?)
+                .map_err(err)?;
+            note(format!(
+                "clip {clip} swing {swing} reverse {}",
+                parse_bool(reverse)?
+            ))
         }
         id::DEVICE_ADD => {
             let (track, device) = split_id_text(arg)?;
@@ -1508,6 +1627,42 @@ mod tests {
         assert_eq!(set.state().tracks[1].macros[0].name, "Space");
         assert_eq!(set.state().tracks[1].macro_mappings[0].macro_index, 1);
         assert!(apply(&mut set, id::MACRO_MOVE, Some(&format!("{track} 0 9"))).is_err());
+    }
+
+    #[test]
+    fn step_commands_create_and_edit_steps() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let note = apply(
+            &mut set,
+            id::CLIP_ADD_STEP,
+            Some(&format!("{track} My Seq 16")),
+        )
+        .unwrap();
+        assert!(note.starts_with("clip "));
+        let clip: u64 = note.split_whitespace().nth(1).unwrap().parse().unwrap();
+        apply(
+            &mut set,
+            id::STEP_SET,
+            Some(&format!("{clip} 0 60 100 0.8")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::STEP_SET,
+            Some(&format!("{clip} 1 - 0 0.8 4 0.5 -0.25")),
+        )
+        .unwrap();
+        let clip_state = &set.state().tracks[1].clips[0];
+        assert_eq!(clip_state.steps[0].pitch, Some(60));
+        assert_eq!(clip_state.steps[1].pitch, None);
+        assert_eq!(clip_state.steps[1].repeat, 4);
+        assert_eq!(clip_state.steps[1].chance, 0.5);
+        apply(&mut set, id::STEP_COUNT, Some(&format!("{clip} 8"))).unwrap();
+        apply(&mut set, id::STEP_PLAYBACK, Some(&format!("{clip} 0.5 on"))).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].swing, 0.5);
+        assert!(apply(&mut set, id::STEP_SET, Some(&format!("{clip} 0"))).is_err());
+        assert!(apply(&mut set, id::STEP_COUNT, Some(&format!("{clip} 4"))).is_err());
     }
 
     #[test]

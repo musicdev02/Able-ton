@@ -342,6 +342,18 @@ fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> M
     mix.right.resize(frames, 0.0);
     let voice = voice_for(track);
     for clip in &track.clips {
+        if clip.kind == ClipKind::Step {
+            render_steps(
+                clip,
+                &mut mix,
+                frames,
+                sample_rate,
+                tempo,
+                track.volume,
+                voice,
+            );
+            continue;
+        }
         if clip.kind == ClipKind::Midi {
             render_notes(
                 clip,
@@ -680,6 +692,95 @@ fn render_notes(
             let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
             mix.left[out] += sample * gain_l;
             mix.right[out] += sample * gain_r;
+        }
+    }
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Render a step-sequencer clip: one step per sixteenth at the Set tempo,
+/// honouring gate, repeat, swing, reverse order and seeded chance rolls.
+fn render_steps(
+    clip: &Clip,
+    mix: &mut Mixdown,
+    frames: usize,
+    sample_rate: u32,
+    tempo: f64,
+    gain: f32,
+    voice: Voice,
+) {
+    if clip.steps.is_empty() || tempo <= 0.0 {
+        return;
+    }
+    let sr = sample_rate as f64;
+    let step_sec = 60.0 / tempo / 4.0;
+    let count = clip.steps.len();
+    let voice_gain = match voice {
+        Voice::Sine => 1.0,
+        Voice::Simpler { gain, .. } => gain,
+        Voice::Drum { gain } => gain,
+    };
+    for position in 0..count {
+        let index = if clip.step_reverse {
+            count - 1 - position
+        } else {
+            position
+        };
+        let step = &clip.steps[index];
+        let Some(pitch) = step.pitch else { continue };
+        let roll = (splitmix64(
+            clip.id
+                ^ clip.step_seed.wrapping_mul(0x2545_f491_4f6c_dd1d)
+                ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        ) >> 11) as f64
+            / (1u64 << 53) as f64;
+        if roll >= step.chance.clamp(0.0, 1.0) {
+            continue;
+        }
+        let swing_delay = if position % 2 == 1 {
+            clip.swing.clamp(0.0, 1.0) * 0.5 * step_sec
+        } else {
+            0.0
+        };
+        let start_sec =
+            clip.start + (position as f64 + step.shift_beats * 4.0) * step_sec + swing_delay;
+        let start = (start_sec.max(0.0) * sr).round() as usize;
+        let gate_sec = step_sec * step.gate.clamp(0.01, 1.0);
+        let repeats = step.repeat.clamp(1, 16) as usize;
+        let note_len = (gate_sec / repeats as f64 * sr).round() as usize;
+        let freq = 440.0 * 2f64.powf((pitch as f64 - 69.0) / 12.0);
+        let amp = 0.2 * (step.velocity as f32 / 127.0) * voice_gain * gain;
+        for repeat in 0..repeats {
+            let note_start = start + repeat * note_len.max(1);
+            for i in 0..note_len {
+                let out = note_start + i;
+                if out >= frames {
+                    return;
+                }
+                let env = match voice {
+                    Voice::Drum { .. } => (-(i as f64) / (0.12 * sr)).exp() as f32,
+                    _ => {
+                        let attack = (0.005 * sr).max(1.0);
+                        let release = (0.02 * sr).max(1.0);
+                        if (i as f64) < attack {
+                            (i as f64 / attack) as f32
+                        } else if i + release as usize >= note_len {
+                            ((note_len - i) as f64 / release).clamp(0.0, 1.0) as f32
+                        } else {
+                            1.0
+                        }
+                    }
+                };
+                let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
+                mix.left[out] += sample;
+                mix.right[out] += sample;
+            }
         }
     }
 }
@@ -1299,6 +1400,43 @@ mod tests {
         let malformed = build(Some("zz"));
         assert!((malformed - default_gain).abs() < 1e-6);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn step_clips_play_on_the_sixteenth_grid() {
+        use ableton_model::{Step, TrackKind};
+        let build = |reverse: bool, chance: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_step_clip(track, "Seq", 16).unwrap();
+            set.set_step(
+                clip,
+                15,
+                Step {
+                    pitch: Some(69),
+                    velocity: 127,
+                    gate: 0.9,
+                    repeat: 1,
+                    chance,
+                    shift_beats: 0.0,
+                },
+            )
+            .unwrap();
+            set.set_step_playback(clip, 0.0, reverse).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        // Forward: step 15 at 120 BPM starts at 15 * 0.125 s = 1.875 s.
+        let forward = build(false, 1.0);
+        assert_eq!(forward.left[44_100].abs(), 0.0);
+        assert!(forward.left[44_100 * 2 - 4000..]
+            .iter()
+            .any(|x| x.abs() > 0.05));
+        // Reverse: the last step sounds first.
+        let reversed = build(true, 1.0);
+        assert!(reversed.left[1000..8000].iter().any(|x| x.abs() > 0.05));
+        // Chance 0 never sounds.
+        let muted = build(false, 0.0);
+        assert_eq!(muted.peak(), 0.0);
     }
 
     #[test]

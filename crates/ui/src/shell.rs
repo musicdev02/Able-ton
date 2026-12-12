@@ -710,6 +710,34 @@ impl Shell {
                         let arg = format!("{clip_id} {beat} {sample}");
                         self.run_model(ableton_commands::id::CLIP_WARP_MARKER, Some(&arg));
                     }
+                    Some((clip_id, ClipKind::Step, _, _)) => {
+                        let (count, current) = self
+                            .set
+                            .state()
+                            .tracks
+                            .iter()
+                            .flat_map(|t| t.clips.iter())
+                            .find(|c| c.id == clip_id)
+                            .map(|c| {
+                                let idx = ((fraction.clamp(0.0, 1.0) * c.steps.len() as f32)
+                                    as usize)
+                                    .min(c.steps.len().saturating_sub(1));
+                                (c.steps.len(), c.steps.get(idx).and_then(|s| s.pitch))
+                            })
+                            .unwrap_or((0, None));
+                        if count == 0 {
+                            self.info_text = "This step clip has no steps.".to_string();
+                        } else {
+                            let idx =
+                                ((fraction.clamp(0.0, 1.0) * count as f32) as usize).min(count - 1);
+                            let arg = if current.is_some() {
+                                format!("{clip_id} {idx} - 0 0.8")
+                            } else {
+                                format!("{clip_id} {idx} 60 100 0.8")
+                            };
+                            self.run_model(ableton_commands::id::STEP_SET, Some(&arg));
+                        }
+                    }
                     Some((_, ClipKind::Midi, _, _)) => {
                         self.info_text =
                             "Warp markers apply to audio clips. Select an audio clip.".to_string()
@@ -859,7 +887,7 @@ impl Shell {
                     .tracks
                     .get(t as usize)
                     .and_then(|track| track.clips.get(s as usize))
-                    .map(|clip| clip.kind == ClipKind::Audio)
+                    .map(|clip| clip.kind == ClipKind::Audio || clip.kind == ClipKind::Step)
             });
             if is_audio == Some(true) {
                 out.push(Hit {
@@ -1835,6 +1863,54 @@ impl Shell {
                             );
                             p.rect_filled(rect, 1.0, c.accent);
                         }
+                    } else if clip.kind == ClipKind::Step {
+                        let count = clip.steps.len().max(1);
+                        let cell_w = wave.width() / count as f32;
+                        for beat in (0..count).step_by(4) {
+                            let x = wave.left() + beat as f32 * cell_w;
+                            p.line_segment(
+                                [Pos2::new(x, wave.top()), Pos2::new(x, wave.bottom())],
+                                Stroke::new(1.0_f32, c.line),
+                            );
+                        }
+                        for (index, step) in clip.steps.iter().enumerate() {
+                            let x = wave.left() + index as f32 * cell_w;
+                            let column = Rect::from_min_size(
+                                Pos2::new(x, wave.top()),
+                                Vec2::new(cell_w.max(2.0), wave.height()),
+                            );
+                            match step.pitch {
+                                Some(pitch) => {
+                                    let clamped = pitch.clamp(36, 96);
+                                    let row = (96 - clamped) as f32 / 60.0;
+                                    let cell = Rect::from_min_size(
+                                        Pos2::new(x + 0.5, wave.top() + row * wave.height()),
+                                        Vec2::new((cell_w - 1.0).max(2.0), 8.0),
+                                    );
+                                    p.rect_filled(cell.shrink(0.5), 1.0, c.accent);
+                                }
+                                None => {
+                                    p.rect_filled(
+                                        column.shrink2(Vec2::new(0.5, 4.0)),
+                                        1.0,
+                                        c.recessed,
+                                    );
+                                }
+                            }
+                        }
+                        if clip.step_reverse || clip.swing > 0.0 {
+                            p.text(
+                                wave.left_top() + Vec2::new(6.0, 10.0),
+                                Align2::LEFT_TOP,
+                                format!(
+                                    "swing {:.0}%{}",
+                                    clip.swing * 100.0,
+                                    if clip.step_reverse { " · reverse" } else { "" }
+                                ),
+                                FontId::proportional(m.font_small),
+                                c.text_dim,
+                            );
+                        }
                     } else {
                         p.text(
                             wave.center(),
@@ -2485,6 +2561,19 @@ mod tests {
         s.apply(Action::WaveClick(0.5));
         assert!(s.set.state().tracks[1].clips[0].warp_markers.is_empty());
         assert!(s.info_text.contains("audio clips"));
+    }
+
+    #[test]
+    fn wave_click_toggles_a_step() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::AddMidiTrack);
+        let track = s.set.state().tracks[1].id;
+        s.set.add_step_clip(track, "Seq", 16).unwrap();
+        s.apply(Action::SelectSlot { track: 1, scene: 0 });
+        s.apply(Action::WaveClick(0.03));
+        assert_eq!(s.set.state().tracks[1].clips[0].steps[0].pitch, Some(60));
+        s.apply(Action::WaveClick(0.03));
+        assert_eq!(s.set.state().tracks[1].clips[0].steps[0].pitch, None);
     }
 
     #[test]

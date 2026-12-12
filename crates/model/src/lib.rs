@@ -41,6 +41,51 @@ impl TrackKind {
 pub enum ClipKind {
     Audio,
     Midi,
+    /// A step-sequencer clip: one step per sixteenth at the Set tempo.
+    Step,
+}
+
+/// One step-sequencer step. A `None` pitch is a rest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub pitch: Option<u8>,
+    pub velocity: u8,
+    /// Fraction of the step length that sounds, 0..1.
+    pub gate: f64,
+    /// Retrigger the pitch this many times inside the gate, 1..16.
+    #[serde(default = "default_repeat")]
+    pub repeat: u8,
+    /// Probability the step sounds on a pass, 0..1 (deterministic per seed).
+    #[serde(default = "default_chance")]
+    pub chance: f64,
+    /// Timing offset in beats (negative pulls the step earlier).
+    #[serde(default)]
+    pub shift_beats: f64,
+}
+
+fn default_repeat() -> u8 {
+    1
+}
+
+fn default_chance() -> f64 {
+    1.0
+}
+
+fn default_seed() -> u64 {
+    1
+}
+
+impl Default for Step {
+    fn default() -> Self {
+        Self {
+            pitch: None,
+            velocity: 0,
+            gate: 0.8,
+            repeat: 1,
+            chance: 1.0,
+            shift_beats: 0.0,
+        }
+    }
 }
 
 /// How a warped clip stretches its audio.
@@ -129,6 +174,18 @@ pub struct Clip {
     /// Markers stay sorted by beat. An empty list uses the tempo ratio.
     #[serde(default)]
     pub warp_markers: Vec<WarpMarker>,
+    /// Steps of a step-sequencer clip, in order. Empty for other clip kinds.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    /// Seed for deterministic per-step chance rolls.
+    #[serde(default = "default_seed")]
+    pub step_seed: u64,
+    /// Swing amount 0..1: odd steps are delayed by up to half a step.
+    #[serde(default)]
+    pub swing: f64,
+    /// Play steps in reverse order.
+    #[serde(default)]
+    pub step_reverse: bool,
 }
 
 fn default_bpm() -> f64 {
@@ -390,6 +447,8 @@ pub enum ModelError {
     WarpMarkerNotFound(usize),
     TooManyMacros,
     BadCurve,
+    BadStepCount,
+    NotAStepClip(u64),
 }
 
 impl std::fmt::Display for ModelError {
@@ -411,6 +470,8 @@ impl std::fmt::Display for ModelError {
             Self::WarpMarkerNotFound(index) => write!(f, "warp marker {index} not found"),
             Self::TooManyMacros => write!(f, "a track holds at most 32 macros"),
             Self::BadCurve => write!(f, "mapping curve must be a positive number"),
+            Self::BadStepCount => write!(f, "a step clip holds 8 to 128 steps"),
+            Self::NotAStepClip(id) => write!(f, "clip {id} is not a step-sequencer clip"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -555,11 +616,135 @@ impl LiveSet {
                     original_bpm: 120.0,
                     warp_mode: WarpMode::Beats,
                     warp_markers: Vec::new(),
+                    steps: Vec::new(),
+                    step_seed: 1,
+                    swing: 0.0,
+                    step_reverse: false,
                 });
             }
             id
         });
         Ok(id)
+    }
+
+    /// Add a step-sequencer clip on a MIDI track with a rest step per step.
+    pub fn add_step_clip(
+        &mut self,
+        track_id: u64,
+        name: &str,
+        step_count: usize,
+    ) -> Result<u64, ModelError> {
+        if !(8..=128).contains(&step_count) {
+            return Err(ModelError::BadStepCount);
+        }
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if track.kind != TrackKind::Midi {
+            return Err(ModelError::TrackCannotHoldClips(track.kind));
+        }
+        let color = track.color;
+        let id = self.edit(|s| {
+            let id = s.next_id();
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.clips.push(Clip {
+                    id,
+                    name: name.to_string(),
+                    kind: ClipKind::Step,
+                    start: 0.0,
+                    length: step_count as f64 * 0.25,
+                    color,
+                    source: None,
+                    notes: Vec::new(),
+                    warp: false,
+                    original_bpm: 120.0,
+                    warp_mode: WarpMode::Beats,
+                    warp_markers: Vec::new(),
+                    steps: vec![Step::default(); step_count],
+                    step_seed: 1,
+                    swing: 0.0,
+                    step_reverse: false,
+                });
+            }
+            id
+        });
+        Ok(id)
+    }
+
+    fn step_clip_mut(&self, clip_id: u64) -> Result<(), ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if clip.kind != ClipKind::Step {
+            return Err(ModelError::NotAStepClip(clip_id));
+        }
+        Ok(())
+    }
+
+    /// Resize a step clip to 8..=128 steps, padding with rests or truncating.
+    pub fn set_step_count(&mut self, clip_id: u64, count: usize) -> Result<(), ModelError> {
+        if !(8..=128).contains(&count) {
+            return Err(ModelError::BadStepCount);
+        }
+        self.step_clip_mut(clip_id)?;
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.steps.resize(count, Step::default());
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Set one step, growing the step list with rests when needed.
+    pub fn set_step(&mut self, clip_id: u64, index: usize, step: Step) -> Result<(), ModelError> {
+        self.step_clip_mut(clip_id)?;
+        let step = Step {
+            pitch: step.pitch.map(|p| p.min(127)),
+            velocity: step.velocity.min(127),
+            gate: step.gate.clamp(0.0, 1.0),
+            repeat: step.repeat.clamp(1, 16),
+            chance: step.chance.clamp(0.0, 1.0),
+            shift_beats: step.shift_beats,
+        };
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    if index >= clip.steps.len() {
+                        clip.steps.resize(index + 1, Step::default());
+                    }
+                    clip.steps[index] = step.clone();
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Set a step clip's swing (0..1) and reverse playback flag.
+    pub fn set_step_playback(
+        &mut self,
+        clip_id: u64,
+        swing: f64,
+        reverse: bool,
+    ) -> Result<(), ModelError> {
+        self.step_clip_mut(clip_id)?;
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.swing = swing.clamp(0.0, 1.0);
+                    clip.step_reverse = reverse;
+                }
+            }
+        });
+        Ok(())
     }
 
     /// Add an automation point. Points stay sorted by time.
@@ -1854,6 +2039,56 @@ mod tests {
         assert!(set.move_macro(track, 99, 0).is_err());
         set.set_macro(track, 2, 1.0).unwrap();
         assert_eq!(set.state().tracks[1].devices[0].values[0], 0.0);
+    }
+
+    #[test]
+    fn step_clips_are_created_sized_and_edited() {
+        let mut set = LiveSet::new();
+        let audio = set.state().tracks[0].id;
+        assert_eq!(
+            set.add_step_clip(audio, "S", 16),
+            Err(ModelError::TrackCannotHoldClips(TrackKind::Audio))
+        );
+        let midi = set.add_track(TrackKind::Midi);
+        assert_eq!(
+            set.add_step_clip(midi, "S", 7),
+            Err(ModelError::BadStepCount)
+        );
+        assert_eq!(
+            set.add_step_clip(midi, "S", 129),
+            Err(ModelError::BadStepCount)
+        );
+        let clip = set.add_step_clip(midi, "Seq", 16).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].steps.len(), 16);
+        set.set_step(
+            clip,
+            2,
+            Step {
+                pitch: Some(64),
+                velocity: 100,
+                gate: 0.5,
+                repeat: 2,
+                chance: 0.5,
+                shift_beats: 0.25,
+            },
+        )
+        .unwrap();
+        let step = &set.state().tracks[1].clips[0].steps[2];
+        assert_eq!(step.pitch, Some(64));
+        assert_eq!(step.repeat, 2);
+        set.set_step_count(clip, 8).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].steps.len(), 8);
+        set.set_step_count(clip, 128).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].steps.len(), 128);
+        set.set_step_playback(clip, 2.0, true).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].swing, 1.0);
+        assert!(set.state().tracks[1].clips[0].step_reverse);
+        let midi_clip = set.add_clip(midi, "Notes", 4.0).unwrap();
+        assert_eq!(
+            set.set_step(midi_clip, 0, Step::default()),
+            Err(ModelError::NotAStepClip(midi_clip))
+        );
+        assert!(set.undo());
     }
 
     #[test]

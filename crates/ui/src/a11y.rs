@@ -327,6 +327,25 @@ pub fn tree(shell: &Shell) -> Node {
                     );
                 }
                 detail = detail.child(notes);
+                if clip.kind == ableton_model::ClipKind::Step {
+                    let mut steps = Node::new(Role::List, "Steps");
+                    for (index, step) in clip.steps.iter().enumerate() {
+                        let value = match step.pitch {
+                            Some(pitch) => format!(
+                                "pitch {pitch} velocity {} gate {:.0}% repeat {} chance {:.0}%",
+                                step.velocity,
+                                step.gate * 100.0,
+                                step.repeat,
+                                step.chance * 100.0
+                            ),
+                            None => "rest".to_string(),
+                        };
+                        steps = steps.child(
+                            Node::new(Role::ListItem, format!("Step {}", index + 1)).value(value),
+                        );
+                    }
+                    detail = detail.child(steps);
+                }
             } else {
                 detail = detail.child(Node::new(Role::Text, "Clip").value("No clip selected"));
             }

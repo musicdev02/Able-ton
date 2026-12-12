@@ -126,6 +126,10 @@ impl Imported {
                     original_bpm: tempo,
                     warp_mode: crate::WarpMode::Beats,
                     warp_markers: Vec::new(),
+                    steps: Vec::new(),
+                    step_seed: 1,
+                    swing: 0.0,
+                    step_reverse: false,
                 });
                 next += 1;
             }
