@@ -19,6 +19,7 @@ pub mod id {
     pub const TRACK_MUTE: &str = "track.mute";
     pub const TRACK_SOLO: &str = "track.solo";
     pub const TRACK_ARM: &str = "track.arm";
+    pub const SEND_SET: &str = "send.set";
     pub const CLIP_ADD: &str = "clip.add";
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
@@ -176,6 +177,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: id::TRACK_ARM,
         label: "Arm Recording",
         shortcut: "C",
+        section: "Mixer",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SEND_SET,
+        label: "Send Level",
+        shortcut: "",
         section: "Mixer",
         scope: Scope::Model,
     },
@@ -480,6 +488,23 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let on = parse_bool(value)?;
             set.set_track_flag(id, flag, on).map_err(err)?;
             note(format!("track {id} flag set"))
+        }
+        id::SEND_SET => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, ret, level] = parts.as_slice() else {
+                return Err("expected: track return level".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let ret: usize = ret
+                .parse()
+                .map_err(|_| "return must be an index".to_string())?;
+            let level: f32 = level
+                .parse()
+                .map_err(|_| "level must be a number".to_string())?;
+            set.set_send(track, ret, level).map_err(err)?;
+            note(format!("send {ret} = {level}"))
         }
         id::CLIP_ADD => {
             let (id, name) = split_id_text(arg)?;
@@ -956,6 +981,20 @@ mod tests {
         .unwrap();
         assert_eq!(set.state().tracks[1].automation[0].points.len(), 2);
         assert!(apply(&mut set, id::AUTOMATION_ADD, Some("x")).is_err());
+    }
+
+    #[test]
+    fn send_command_sets_a_return_level() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        assert!(apply(&mut set, id::SEND_SET, Some(&format!("{track} 0 0.5"))).is_err());
+        set.add_track(TrackKind::Return);
+        assert_eq!(
+            apply(&mut set, id::SEND_SET, Some(&format!("{track} 0 0.5"))).unwrap(),
+            "send 0 = 0.5"
+        );
+        assert_eq!(set.state().tracks[0].sends, [0.5]);
+        assert!(apply(&mut set, id::SEND_SET, Some("x")).is_err());
     }
 
     #[test]

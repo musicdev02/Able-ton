@@ -10,7 +10,7 @@ use std::path::Path;
 pub mod device;
 
 use ableton_devices::Processor;
-use ableton_model::{Clip, ClipKind, LiveSet, Track};
+use ableton_model::{Clip, ClipKind, LiveSet, Track, TrackKind};
 
 /// Default sample rate.
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -228,17 +228,12 @@ pub fn read_wav(path: &Path) -> io::Result<Mixdown> {
     Ok(mix)
 }
 
-/// Render one track: lay its clips on the timeline, apply gain and pan, then the device chain.
-pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
+/// Lay the clips of a track on the timeline with track gain. No pan, automation or devices.
+fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
     mix.right.resize(frames, 0.0);
-    if track.mute || track.clips.is_empty() {
-        return mix;
-    }
     let voice = voice_for(track);
-    let volume_lane = track.automation.iter().find(|l| l.target == "volume");
-    let pan_lane = track.automation.iter().find(|l| l.target == "pan");
     for clip in &track.clips {
         if clip.kind == ClipKind::Midi {
             render_notes(
@@ -277,8 +272,16 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
             mix.right[out] += clip_audio.right[src] * track.volume;
         }
     }
+    mix
+}
+
+/// Apply pan, volume automation and the device chain to a stereo mix.
+pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
+    let frames = mix.frames();
+    let volume_lane = track.automation.iter().find(|l| l.target == "volume");
+    let pan_lane = track.automation.iter().find(|l| l.target == "pan");
     match pan_lane {
-        Some(lane) => apply_pan_automation(&mut mix, lane, sample_rate),
+        Some(lane) => apply_pan_automation(mix, lane, sample_rate),
         None => {
             let (gl, gr) = pan_gains(track.pan);
             for (l, r) in mix.left.iter_mut().zip(mix.right.iter_mut()) {
@@ -288,7 +291,7 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
         }
     }
     if let Some(lane) = volume_lane {
-        apply_volume_automation(&mut mix, lane, sample_rate);
+        apply_volume_automation(mix, lane, sample_rate);
     }
     for (index, device) in track.devices.iter().enumerate() {
         let Some(mut processor) = Processor::new(device) else {
@@ -339,6 +342,18 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
             start = end;
         }
     }
+}
+
+/// Render one track: lay its clips, then apply pan, automation and the device chain.
+pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
+    let mut mix = Mixdown::with_capacity(sample_rate, frames);
+    mix.left.resize(frames, 0.0);
+    mix.right.resize(frames, 0.0);
+    if track.mute || track.clips.is_empty() {
+        return mix;
+    }
+    mix = render_clips(track, frames, sample_rate, tempo);
+    process_track(track, &mut mix, sample_rate);
     mix
 }
 
@@ -477,22 +492,65 @@ fn render_notes(
     }
 }
 
-/// Render the whole Set offline. Solo overrides mute.
+/// Render the whole Set offline. Solo overrides mute. Track sends feed the return tracks.
 pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
     let frames = (seconds * sample_rate as f64).round() as usize;
-    let any_solo = set.state().tracks.iter().any(|t| t.solo);
+    let tempo = set.state().tempo;
+    let tracks = &set.state().tracks;
+    let returns: Vec<&Track> = tracks
+        .iter()
+        .filter(|track| track.kind == TrackKind::Return)
+        .collect();
+    let any_solo = tracks.iter().any(|t| t.solo);
     let mut out = Mixdown::with_capacity(sample_rate, frames);
     out.left.resize(frames, 0.0);
     out.right.resize(frames, 0.0);
-    for track in &set.state().tracks {
+    let mut buses: Vec<Mixdown> = (0..returns.len())
+        .map(|_| {
+            let mut bus = Mixdown::with_capacity(sample_rate, frames);
+            bus.left.resize(frames, 0.0);
+            bus.right.resize(frames, 0.0);
+            bus
+        })
+        .collect();
+    for track in tracks.iter().filter(|t| t.kind != TrackKind::Return) {
         let audible = track.solo || (!any_solo && !track.mute);
         if !audible {
             continue;
         }
-        let part = render_track(track, frames, sample_rate, set.state().tempo);
+        let part = render_track(track, frames, sample_rate, tempo);
         for frame in 0..frames {
             out.left[frame] += part.left[frame];
             out.right[frame] += part.right[frame];
+        }
+        for (index, send) in track.sends.iter().enumerate().take(returns.len()) {
+            if *send <= 0.0 {
+                continue;
+            }
+            let level = send * returns[index].volume;
+            for frame in 0..frames {
+                buses[index].left[frame] += part.left[frame] * level;
+                buses[index].right[frame] += part.right[frame] * level;
+            }
+        }
+    }
+    for (index, ret) in returns.iter().enumerate() {
+        let audible = ret.solo || (!any_solo && !ret.mute);
+        if !audible {
+            continue;
+        }
+        let mut bus = buses[index].clone();
+        if !ret.clips.is_empty() {
+            let own = render_clips(ret, frames, sample_rate, tempo);
+            for frame in 0..frames {
+                bus.left[frame] += own.left[frame];
+                bus.right[frame] += own.right[frame];
+            }
+        }
+        process_track(ret, &mut bus, sample_rate);
+        for frame in 0..frames {
+            out.left[frame] += bus.left[frame];
+            out.right[frame] += bus.right[frame];
         }
     }
     out
@@ -891,6 +949,34 @@ mod tests {
         assert_eq!(&bytes[8..12], b"WAVE");
         assert_eq!(bytes.len(), 44 + 100 * 4);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_send_feeds_the_return_track() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 1.0).unwrap();
+        set.add_note(
+            clip,
+            ableton_model::Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        let ret = set.add_track(TrackKind::Return);
+        set.add_device(ret, ableton_devices::default_state("utility").unwrap())
+            .unwrap();
+        let dry = render_set(&set, 0.5, 44_100).peak();
+        set.set_send(track, 0, 1.0).unwrap();
+        let wet = render_set(&set, 0.5, 44_100).peak();
+        assert!(wet > dry * 1.5, "dry {dry}, wet {wet}");
+        set.set_track_flag(ret, ableton_model::TrackFlag::Mute, true)
+            .unwrap();
+        let muted = render_set(&set, 0.5, 44_100).peak();
+        assert!((muted - dry).abs() < 1e-6, "dry {dry}, muted {muted}");
     }
 
     #[test]

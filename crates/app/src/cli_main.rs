@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ableton_commands as cmd;
-use ableton_model::{LiveSet, TrackKind};
+use ableton_model::{LiveSet, TrackFlag, TrackKind};
 
 const USAGE: &str = "\
 Usage: ableton-cli <verb> [args]
@@ -24,6 +24,8 @@ Usage: ableton-cli <verb> [args]
                       offline render of a reference tone and print peak/RMS
   export <file.ablt> <out.wav> [seconds]
                       offline render of the whole Set through its devices
+  record <file.ablt> <track> [seconds] [freq]
+                      record a generated tone onto an audio track
   midi-import <file.ablt> <track-id> <in.mid>
                       add a MIDI clip with the notes of the file
   midi-export <file.ablt> <clip-id> <out.mid>
@@ -176,6 +178,69 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => fail(&err.to_string()),
+            }
+        }
+        "record" => {
+            let (Some(set_path), Some(track)) = (args.next(), args.next()) else {
+                return usage();
+            };
+            let track: u64 = match track.parse() {
+                Ok(id) => id,
+                Err(_) => return fail("track id must be a number"),
+            };
+            let seconds: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            let freq: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(440.0);
+            let mut set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            match set
+                .state()
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .map(|t| t.kind)
+            {
+                Some(TrackKind::Audio) => {}
+                Some(_) => return fail("record needs an audio track"),
+                None => return fail(&format!("track {track} not found")),
+            }
+            let frames = (seconds * ableton_audio::SAMPLE_RATE as f64).round() as usize;
+            let (mix, _) = ableton_audio::render_tone(
+                freq,
+                frames,
+                ableton_audio::SAMPLE_RATE,
+                0.5,
+                ableton_audio::BLOCK,
+            );
+            let source = PathBuf::from(&set_path).with_file_name(format!(
+                "{}-track{track}.wav",
+                PathBuf::from(&set_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("record")
+            ));
+            if let Err(err) = ableton_audio::write_wav(&source, &mix) {
+                return fail(&err.to_string());
+            }
+            let clip = match set.add_clip(track, "Recording", seconds) {
+                Ok(clip) => clip,
+                Err(err) => return fail(&err.to_string()),
+            };
+            if let Err(err) = set.set_clip_source(clip, Some(source.to_string_lossy().to_string()))
+            {
+                return fail(&err.to_string());
+            }
+            let _ = set.set_track_flag(track, TrackFlag::Arm, true);
+            match write_set(PathBuf::from(&set_path), &set) {
+                Ok(()) => {
+                    println!(
+                        "recorded {seconds:.2} s at {freq} Hz to track {track}: {}",
+                        source.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err),
             }
         }
         "midi-import" => {

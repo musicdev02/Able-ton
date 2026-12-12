@@ -29,7 +29,7 @@ view shows a piano roll for MIDI clips, and `ableton-cli` can build, edit, rende
 | M5 Devices | partial (13 specs with DSP) |
 | M6 MIDI | partial (notes, piano roll, SMF) |
 | M7 Warping | partial (tempo warp) |
-| M8 Arrangement | partial (draw, export; no recording) |
+| M8 Arrangement | partial (4-track headless record, sends/returns, export) |
 | M9 Racks and automation | partial |
 | M10 Library | partial (index and search) |
 | M11 Plugins | partial (CLAP host, stub plugin only) |

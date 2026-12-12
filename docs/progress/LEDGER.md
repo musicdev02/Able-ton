@@ -34,4 +34,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M13 start: read-only `.als` reader (gzip + XML), `import` verb, window display | 108 tests; a 3-track `.als` imports 2 clips and 3 devices; the window shows 128 BPM, Drums/Bass/A Reverb, Break/Hook and `read-only`; a write to `.als` is refused | M12 delta |
 | 2026-12-12 | observer | M12 Live 13 delta catalog pinned to beta 13.0b30 | 33 rows with sources; 1 shipped (480 PPQ MIDI export), 32 gaps with target milestones | M11 CLAP host |
 | 2026-12-12 | implementer | M11 start: CLAP 1.2 host, MIT stub plugin, state save/load, worker crash isolation | 111 tests; the stub halves a 0.5 tone to peak 0.250; state restores 4 bytes; the crash worker dies and the host survives; CLI scan and render write a 1 s WAV | M13 Push/Link |
+| 2026-12-12 | implementer | M8 start: sends and return buses, headless record of generated input | 114 tests; a send raises the export from 0.120 to 0.192 peak; four recorded tracks export a 0.5 s WAV at peak 1.070 | M7 markers |
 

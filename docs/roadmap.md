@@ -12,7 +12,7 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | M5 | Devices, part 1 | 12 device panels match catalogs; state round-trips | partial: 13 specs with DSP, panel draws; the rest of the Suite list is open |
 | M6 | MIDI | MIDI file round-trip with no data loss | partial: notes, piano roll, SMF read/write; tools and quantize pending |
 | M7 | Warping | warped click stays within 5 ms over 3 minutes | partial: tempo warp by resampling; a 3-click test lands within 5 ms; no warp markers or modes yet |
-| M8 | Record, route, export | headless 4-track record and export | partial: export done, recording pending |
+| M8 | Record, route, export | headless 4-track record and export | partial: 4-track headless record of generated input and export; sends feed return tracks; no live input, punch/loop record or routing menus |
 | M9 | Racks, macros, modulation, automation | automation writes and plays back | partial: automation renders, macros map device parameters, a rack runs a nested chain, a sine modulator moves a parameter; no MIDI-effect racks or drum-pad view |
 | M10 | Library and content | 1000+ items indexed under a second | partial: index and search, 1000 items in 0.04 s, shown in the Browser; no packs or tags yet |
 | M11 | Plugins, ARA, patcher host | host a MIT CLAP plugin; crash isolation | partial: CLAP 1.2 host loads the in-repo MIT stub, processes stereo, saves state and isolates a crash in a worker; no third-party plugin binary, no UI device, no ARA |

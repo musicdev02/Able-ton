@@ -142,6 +142,9 @@ pub struct Track {
     pub color: u8,
     pub volume: f32,
     pub pan: f32,
+    /// Send levels to the return tracks, in return-track order. 0 is off, 1 is unity.
+    #[serde(default)]
+    pub sends: Vec<f32>,
     pub mute: bool,
     pub solo: bool,
     pub arm: bool,
@@ -167,6 +170,7 @@ impl Track {
             color,
             volume: 0.85,
             pan: 0.0,
+            sends: Vec::new(),
             mute: false,
             solo: false,
             arm: false,
@@ -252,6 +256,7 @@ pub enum ModelError {
     BadTime,
     MacroNotFound(usize),
     NotARack(usize),
+    ReturnNotFound(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -266,6 +271,7 @@ impl std::fmt::Display for ModelError {
             Self::BadTime => write!(f, "time must not be negative"),
             Self::MacroNotFound(index) => write!(f, "macro {index} not found"),
             Self::NotARack(index) => write!(f, "device {index} is not a rack"),
+            Self::ReturnNotFound(index) => write!(f, "return track {index} not found"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -443,6 +449,37 @@ impl LiveSet {
                 };
                 lane.points.push(AutomationPoint { time, value });
                 lane.points.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+        });
+        Ok(())
+    }
+
+    /// Set the send level from a track to one return track.
+    pub fn set_send(
+        &mut self,
+        track_id: u64,
+        return_index: usize,
+        level: f32,
+    ) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+            return Err(ModelError::TrackNotFound(track_id));
+        }
+        let returns = self
+            .state
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Return)
+            .count();
+        if return_index >= returns {
+            return Err(ModelError::ReturnNotFound(return_index));
+        }
+        let level = level.clamp(0.0, 1.0);
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                if track.sends.len() < returns {
+                    track.sends.resize(returns, 0.0);
+                }
+                track.sends[return_index] = level;
             }
         });
         Ok(())
@@ -1002,6 +1039,22 @@ mod tests {
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn a_send_reaches_only_an_existing_return() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        assert_eq!(
+            set.set_send(track, 0, 0.5),
+            Err(ModelError::ReturnNotFound(0))
+        );
+        set.add_track(TrackKind::Return);
+        set.set_send(track, 0, 0.5).unwrap();
+        assert_eq!(set.state().tracks[0].sends, [0.5]);
+        set.set_send(track, 0, 2.0).unwrap();
+        assert_eq!(set.state().tracks[0].sends, [1.0]);
+        assert!(set.set_send(track, 1, 0.5).is_err());
     }
 
     #[test]
