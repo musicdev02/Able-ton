@@ -37,4 +37,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M8 start: sends and return buses, headless record of generated input | 114 tests; a send raises the export from 0.120 to 0.192 peak; four recorded tracks export a 0.5 s WAV at peak 1.070 | M7 markers |
 | 2026-12-12 | implementer | M7 warp modes and markers | 117 tests; six modes stored; markers map beat 2 to source frame 22050; Clip panel shows the mode; screenshot checked | M14 polish |
 | 2026-12-12 | implementer | M8/M2 model: loop brace, punch range, routing, grouping, unsolo, warp-marker move/remove, note replace | model+commands tests green (31 model); `Ctrl+L` loop and `Ctrl+G` group rows from shortcuts catalog; old `.ablt` JSON still loads via serde defaults | M14 settings + keyboard path |
+| 2026-12-12 | implementer | M14 settings dialog, arrow/PageUp/Delete/F-key/Alt-digit keyboard path, clickable mixer M/S/R, sends + device slots in strips, Unsolo button, Browser load, loop wrap in transport | 29 ui tests green; every new action maps to a registered command; mixer flag edits undo through the model | M8 punch/loop record + routing |
 

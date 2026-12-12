@@ -37,6 +37,9 @@ pub struct Shell {
     pub library_query: String,
     pub dirty: bool,
     pub transport: Transport,
+    pub settings_open: bool,
+    pub show_sends: bool,
+    pub show_device_slots: bool,
 }
 
 impl Shell {
@@ -65,6 +68,9 @@ impl Shell {
             library_query: String::new(),
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
+            settings_open: false,
+            show_sends: true,
+            show_device_slots: true,
         }
     }
 
@@ -94,6 +100,15 @@ impl Shell {
         }
         let frames = (dt * ableton_audio::SAMPLE_RATE as f64).round() as usize;
         self.transport.advance(frames);
+        let brace = self.set.state().loop_brace;
+        if brace.enabled && brace.length_beats > 0.0 && self.tempo > 0.0 {
+            let sr = ableton_audio::SAMPLE_RATE as f64;
+            let start = (brace.start_beats * 60.0 / self.tempo * sr) as u64;
+            let len = (brace.length_beats * 60.0 / self.tempo * sr) as u64;
+            if len > 0 && self.transport.position >= start + len {
+                self.transport.position = start + (self.transport.position - start) % len;
+            }
+        }
         let (bar, beat, sixteenth, tick) = self
             .transport
             .musical(self.tempo, self.set.state().signature);
@@ -184,6 +199,111 @@ impl Shell {
         }
 
         self.draw_status_bar(p, r.status_bar);
+
+        if self.settings_open {
+            self.draw_settings(p, r.window);
+        }
+    }
+
+    pub fn settings_rows(&self) -> Vec<(String, String, Action)> {
+        let on_off = |on: bool| if on { "On" } else { "Off" }.to_string();
+        vec![
+            (
+                "Theme".to_string(),
+                self.theme.kind.name().to_string(),
+                Action::ToggleTheme,
+            ),
+            (
+                "Browser".to_string(),
+                on_off(self.browser_open),
+                Action::ToggleBrowser,
+            ),
+            (
+                "Detail View".to_string(),
+                on_off(self.detail_open),
+                Action::ToggleDetailView,
+            ),
+            (
+                "Mixer".to_string(),
+                on_off(self.mixer_open),
+                Action::ToggleMixer,
+            ),
+            (
+                "Info View".to_string(),
+                on_off(self.info_open),
+                Action::ToggleInfoView,
+            ),
+            (
+                "Metronome".to_string(),
+                on_off(self.metronome),
+                Action::ToggleMetronome,
+            ),
+            (
+                "Loop Brace".to_string(),
+                format!(
+                    "{} {} + {} beats",
+                    on_off(self.set.state().loop_brace.enabled),
+                    self.set.state().loop_brace.start_beats,
+                    self.set.state().loop_brace.length_beats
+                ),
+                Action::ToggleLoop,
+            ),
+            (
+                "Sends in Mixer".to_string(),
+                on_off(self.show_sends),
+                Action::ToggleSends,
+            ),
+            (
+                "Device Slots in Mixer".to_string(),
+                on_off(self.show_device_slots),
+                Action::ToggleDeviceSlots,
+            ),
+        ]
+    }
+
+    fn draw_settings(&self, p: &Painter, window: Rect) {
+        let c = &self.theme.palette;
+        let m = &self.theme.metrics;
+        let (panel, rows, close) = settings_rects(window, self.settings_rows().len());
+        p.rect_filled(panel, 4.0, c.panel);
+        p.rect_stroke(
+            panel,
+            4.0,
+            Stroke::new(1.0_f32, c.line_strong),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            panel.left_top() + Vec2::new(14.0, 16.0),
+            Align2::LEFT_CENTER,
+            "Settings",
+            FontId::proportional(m.font_label + 2.0),
+            c.text,
+        );
+        for (rect, (label, value, _)) in rows.iter().zip(self.settings_rows().iter()) {
+            p.rect_filled(*rect, 2.0, c.panel_alt);
+            p.text(
+                rect.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(m.font_body),
+                c.text,
+            );
+            p.text(
+                rect.right_center() - Vec2::new(8.0, 0.0),
+                Align2::RIGHT_CENTER,
+                value,
+                FontId::proportional(m.font_body),
+                c.text_dim,
+            );
+        }
+        p.rect_filled(close, 2.0, c.accent);
+        p.text(
+            close.center(),
+            Align2::CENTER_CENTER,
+            "Close (Esc)",
+            FontId::proportional(m.font_body),
+            c.window,
+        );
     }
 
     /// Read the bindings in `docs/live12/shortcuts.md` and apply the first match.
@@ -213,6 +333,41 @@ impl Shell {
                 (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::ALT),
                 (egui::Key::Z, egui::Modifiers::CTRL),
                 (egui::Key::Y, egui::Modifiers::CTRL),
+                (egui::Key::ArrowUp, egui::Modifiers::NONE),
+                (egui::Key::ArrowDown, egui::Modifiers::NONE),
+                (egui::Key::ArrowLeft, egui::Modifiers::NONE),
+                (egui::Key::ArrowRight, egui::Modifiers::NONE),
+                (egui::Key::PageUp, egui::Modifiers::NONE),
+                (egui::Key::PageDown, egui::Modifiers::NONE),
+                (egui::Key::Delete, egui::Modifiers::NONE),
+                (egui::Key::Escape, egui::Modifiers::NONE),
+                (egui::Key::Home, egui::Modifiers::NONE),
+                (egui::Key::F12, egui::Modifiers::NONE),
+                (egui::Key::S, egui::Modifiers::NONE),
+                (egui::Key::C, egui::Modifiers::NONE),
+                (egui::Key::F1, egui::Modifiers::NONE),
+                (egui::Key::F2, egui::Modifiers::NONE),
+                (egui::Key::F3, egui::Modifiers::NONE),
+                (egui::Key::F4, egui::Modifiers::NONE),
+                (egui::Key::F5, egui::Modifiers::NONE),
+                (egui::Key::F6, egui::Modifiers::NONE),
+                (egui::Key::F7, egui::Modifiers::NONE),
+                (egui::Key::F8, egui::Modifiers::NONE),
+                (egui::Key::Num0, egui::Modifiers::ALT),
+                (egui::Key::Num1, egui::Modifiers::ALT),
+                (egui::Key::Num2, egui::Modifiers::ALT),
+                (egui::Key::Num3, egui::Modifiers::ALT),
+                (egui::Key::Num4, egui::Modifiers::ALT),
+                (egui::Key::Num5, egui::Modifiers::ALT),
+                (egui::Key::Num6, egui::Modifiers::ALT),
+                (egui::Key::Num7, egui::Modifiers::ALT),
+                (egui::Key::Num8, egui::Modifiers::ALT),
+                (egui::Key::L, egui::Modifiers::CTRL),
+                (egui::Key::G, egui::Modifiers::CTRL),
+                (egui::Key::G, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+                (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+                (egui::Key::Space, egui::Modifiers::SHIFT),
+                (egui::Key::F9, egui::Modifiers::SHIFT),
             ];
             for (key, mods) in keys {
                 if i.consume_key(mods, key) {
@@ -223,6 +378,103 @@ impl Shell {
         });
         if let Some(action) = pressed {
             self.apply(action);
+        }
+    }
+
+    /// Run a model command and refresh the status line and tempo from the Set.
+    fn run_model(&mut self, command: &str, arg: Option<&str>) -> bool {
+        match ableton_commands::apply(&mut self.set, command, arg) {
+            Ok(note) => {
+                self.info_text = note;
+                self.dirty = true;
+                self.tempo = self.set.state().tempo;
+                self.status = format!(
+                    "Able-ton 0.1.0 · {} · {} tracks *",
+                    self.set.state().name,
+                    self.set.state().tracks.len()
+                );
+                true
+            }
+            Err(err) => {
+                self.info_text = err;
+                false
+            }
+        }
+    }
+
+    fn toggle_track_flag(&mut self, index: usize, flag: u8) {
+        let Some(track) = self.set.state().tracks.get(index) else {
+            self.info_text = "No such track.".to_string();
+            return;
+        };
+        let (command, current) = match flag {
+            1 => (ableton_commands::id::TRACK_SOLO, track.solo),
+            2 => (ableton_commands::id::TRACK_ARM, track.arm),
+            _ => (ableton_commands::id::TRACK_MUTE, track.mute),
+        };
+        let arg = format!("{} {}", track.id, if current { "off" } else { "on" });
+        self.run_model(command, Some(&arg));
+    }
+
+    fn load_library_item(&mut self, index: usize) {
+        use ableton_model::library::ItemKind;
+        let Some(item) = self.library.get(index).cloned() else {
+            self.info_text = "That library item is no longer available.".to_string();
+            return;
+        };
+        let want_midi = item.kind == ItemKind::Midi;
+        let target = self
+            .set
+            .state()
+            .tracks
+            .iter()
+            .enumerate()
+            .find(|(i, t)| {
+                (*i == self.selected_track && t.kind.can_hold_clips())
+                    || (want_midi && t.kind == ableton_model::TrackKind::Midi)
+                    || (!want_midi && t.kind == ableton_model::TrackKind::Audio)
+            })
+            .or_else(|| {
+                self.set
+                    .state()
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .find(|(_, t)| t.kind.can_hold_clips())
+            });
+        let Some((track_index, track)) = target else {
+            self.info_text = format!("No track can hold {}.", item.name);
+            return;
+        };
+        let track_id = track.id;
+        let name = item.name.clone();
+        let path = item.path.to_string_lossy().to_string();
+        let arg = format!("{track_id} {name}");
+        if !self.run_model(ableton_commands::id::CLIP_ADD, Some(&arg)) {
+            return;
+        }
+        let clip_id = self
+            .set
+            .state()
+            .tracks
+            .get(track_index)
+            .and_then(|t| t.clips.last())
+            .map(|c| c.id);
+        if let Some(clip_id) = clip_id {
+            if item.kind == ItemKind::Audio {
+                let source_arg = format!("{clip_id} {path}");
+                self.run_model(ableton_commands::id::CLIP_SOURCE, Some(&source_arg));
+            }
+            let scene = self
+                .set
+                .state()
+                .tracks
+                .get(track_index)
+                .map(|t| t.clips.len().saturating_sub(1) as u16)
+                .unwrap_or(0);
+            self.selected = Some((track_index as u16, scene));
+            self.selected_track = track_index;
+            self.info_text = format!("Loaded {} on track {}.", name, track_index + 1);
         }
     }
 
@@ -260,8 +512,170 @@ impl Shell {
             Action::ToggleRecord => self.recording = !self.recording,
             Action::ToggleMetronome => self.metronome = !self.metronome,
             Action::OpenSettings => {
-                self.info_text = "Settings are not built yet (M14).".to_string();
+                self.settings_open = true;
+                self.info_text = "Settings. Esc closes.".to_string();
             }
+            Action::CloseDialog => {
+                self.settings_open = false;
+                self.info_text = "Dialog closed.".to_string();
+            }
+            Action::ToggleTheme => {
+                self.theme = ableton_theme::Theme::new(self.theme.kind.toggled());
+                self.info_text = format!("Theme: {}", self.theme.kind.name());
+            }
+            Action::ToggleDetailView => self.detail_open = !self.detail_open,
+            Action::ToggleSends => {
+                self.show_sends = !self.show_sends;
+                self.info_text = format!(
+                    "Sends in Mixer: {}",
+                    if self.show_sends { "On" } else { "Off" }
+                );
+            }
+            Action::ToggleDeviceSlots => {
+                self.show_device_slots = !self.show_device_slots;
+                self.info_text = format!(
+                    "Device Slots in Mixer: {}",
+                    if self.show_device_slots { "On" } else { "Off" }
+                );
+            }
+            Action::MoveSelection { track, scene } => {
+                if self.set.state().tracks.is_empty() {
+                    self.info_text = "No tracks to select.".to_string();
+                    return;
+                }
+                let (t, s) = self.selected.unwrap_or((self.selected_track as u16, 0));
+                let max_track = self.set.state().tracks.len() as i16 - 1;
+                let nt = (t as i16 + track).clamp(0, max_track) as u16;
+                let ns = (s as i16 + scene).clamp(0, 63) as u16;
+                self.selected = Some((nt, ns));
+                self.selected_track = nt as usize;
+                self.info_text = format!(
+                    "Track {} clip slot {} selected. Enter launches.",
+                    nt + 1,
+                    ns + 1
+                );
+            }
+            Action::PageScenes(pages) => {
+                let (_, s) = self.selected.unwrap_or((self.selected_track as u16, 0));
+                let ns = (s as i16 + pages * 8).clamp(0, 63) as u16;
+                let track = self.selected_track as u16;
+                self.selected = Some((track, ns));
+                self.info_text = format!("Scene {} selected.", ns + 1);
+            }
+            Action::DeleteSelected => {
+                let clip_id = self.selected.and_then(|(t, s)| {
+                    self.set
+                        .state()
+                        .tracks
+                        .get(t as usize)
+                        .and_then(|track| track.clips.get(s as usize))
+                        .map(|clip| clip.id)
+                });
+                match clip_id {
+                    Some(id) => {
+                        let arg = id.to_string();
+                        if self.run_model(ableton_commands::id::CLIP_REMOVE, Some(&arg)) {
+                            if let Some(sel) = self.selected {
+                                if self.launched == Some(sel) {
+                                    self.launched = None;
+                                }
+                            }
+                        }
+                    }
+                    None => self.info_text = "No clip in the selected slot to delete.".to_string(),
+                }
+            }
+            Action::ToggleLoop => {
+                let brace = self.set.state().loop_brace;
+                let arg = format!(
+                    "{} {} {}",
+                    if brace.enabled { "off" } else { "on" },
+                    brace.start_beats,
+                    brace.length_beats
+                );
+                self.run_model(ableton_commands::id::SET_LOOP, Some(&arg));
+            }
+            Action::SoloSelected => {
+                let index = self.selected_track;
+                self.toggle_track_flag(index, 1);
+            }
+            Action::ArmSelected => {
+                let index = self.selected_track;
+                self.toggle_track_flag(index, 2);
+            }
+            Action::ActivateTrack(track) => self.toggle_track_flag(track as usize, 0),
+            Action::SetTrackFlag { track, flag } => self.toggle_track_flag(track as usize, flag),
+            Action::UnsoloAll => {
+                self.run_model(ableton_commands::id::TRACK_UNSOLO, None);
+            }
+            Action::TransportHome => {
+                self.transport.position = 0;
+                self.time = [1, 1, 1, 0];
+                self.info_text = "Insert marker at the beginning.".to_string();
+            }
+            Action::FocusRegion(region) => match region {
+                0 => self.info_text = "Focus: Control Bar.".to_string(),
+                1 => {
+                    self.screen = Screen::Session;
+                    self.info_text = "Focus: Session View.".to_string();
+                }
+                2 => {
+                    self.screen = Screen::Arrangement;
+                    self.info_text = "Focus: Arrangement View.".to_string();
+                }
+                3 => {
+                    self.detail_page = DetailPage::Clip;
+                    self.detail_open = true;
+                    self.info_text = "Focus: Clip View.".to_string();
+                }
+                4 => {
+                    self.detail_page = DetailPage::Device;
+                    self.detail_open = true;
+                    self.info_text = "Focus: Device View.".to_string();
+                }
+                5 => {
+                    self.browser_open = true;
+                    self.info_text = "Focus: Browser.".to_string();
+                }
+                6 => self.info_text = "Groove Pool is not available in this build.".to_string(),
+                7 => self.info_text = "Learn View is not available in this build.".to_string(),
+                _ => {
+                    self.detail_page = DetailPage::Clip;
+                    self.detail_open = true;
+                    self.info_text = "Focus: Selected Clip panel.".to_string();
+                }
+            },
+            Action::GroupSelected => match self.set.state().tracks.get(self.selected_track) {
+                Some(track) => {
+                    let arg = track.id.to_string();
+                    self.run_model(ableton_commands::id::TRACK_GROUP, Some(&arg));
+                }
+                None => self.info_text = "No track selected to group.".to_string(),
+            },
+            Action::UngroupSelected => match self.set.state().tracks.get(self.selected_track) {
+                Some(track) => {
+                    let arg = track.id.to_string();
+                    self.run_model(ableton_commands::id::TRACK_UNGROUP, Some(&arg));
+                }
+                None => self.info_text = "No track selected to ungroup.".to_string(),
+            },
+            Action::InsertMidiClip => match self.set.state().tracks.get(self.selected_track) {
+                Some(track) => {
+                    let arg = format!("{} MIDI Clip", track.id);
+                    if self.run_model(ableton_commands::id::CLIP_ADD, Some(&arg)) {
+                        let scene = self
+                            .set
+                            .state()
+                            .tracks
+                            .get(self.selected_track)
+                            .map(|t| t.clips.len().saturating_sub(1) as u16)
+                            .unwrap_or(0);
+                        self.selected = Some((self.selected_track as u16, scene));
+                    }
+                }
+                None => self.info_text = "No track selected for a MIDI clip.".to_string(),
+            },
+            Action::LoadLibraryItem(index) => self.load_library_item(index),
             Action::ShowScreen(screen) => self.screen = screen,
             Action::SetDetailPage(page) => {
                 self.detail_page = page;
@@ -305,33 +719,11 @@ impl Shell {
             }
             Action::AddAudioTrack | Action::AddMidiTrack | Action::AddReturnTrack => {
                 let command = action.id();
-                match ableton_commands::apply(&mut self.set, command, None) {
-                    Ok(note) => {
-                        self.info_text = note;
-                        self.dirty = true;
-                        self.status = format!(
-                            "Able-ton 0.1.0 · {} · {} tracks{}",
-                            self.set.state().name,
-                            self.set.state().tracks.len(),
-                            if self.dirty { " *" } else { "" }
-                        );
-                    }
-                    Err(err) => self.info_text = err,
-                }
+                self.run_model(command, None);
             }
             Action::Undo | Action::Redo => {
                 let command = action.id();
-                match ableton_commands::apply(&mut self.set, command, None) {
-                    Ok(note) => {
-                        self.info_text = note;
-                        self.status = format!(
-                            "Able-ton 0.1.0 · {} · {} tracks",
-                            self.set.state().name,
-                            self.set.state().tracks.len()
-                        );
-                    }
-                    Err(err) => self.info_text = err,
-                }
+                self.run_model(command, None);
             }
         }
     }
@@ -371,6 +763,67 @@ impl Shell {
                     },
                 });
             }
+            if self.mixer_open {
+                let track_w = self.theme.metrics.track_width.max(44.0);
+                for col in 0..track_count.min(grid.columns) {
+                    let x0 = r.view.left() + col as f32 * track_w;
+                    let strip = Rect::from_min_max(
+                        Pos2::new(x0, grid.scenes_bottom),
+                        Pos2::new(x0 + track_w, r.view.bottom()),
+                    );
+                    let inner = strip.shrink2(Vec2::new(5.0, 6.0));
+                    let buttons_y = inner.bottom() - 20.0;
+                    for flag in 0..3u8 {
+                        out.push(Hit {
+                            rect: Rect::from_min_size(
+                                Pos2::new(inner.left() + flag as f32 * 18.0, buttons_y),
+                                Vec2::new(15.0, 14.0),
+                            ),
+                            action: Action::SetTrackFlag {
+                                track: col as u16,
+                                flag,
+                            },
+                        });
+                    }
+                    let _ = inner;
+                }
+                let main_rect = grid.main.shrink2(Vec2::new(4.0, 0.0));
+                let main_inner = main_rect.shrink2(Vec2::new(5.0, 6.0));
+                out.push(Hit {
+                    rect: Rect::from_min_size(
+                        Pos2::new(main_inner.left(), main_inner.bottom() - 3.0),
+                        Vec2::new(52.0, 13.0),
+                    ),
+                    action: Action::UnsoloAll,
+                });
+            }
+        }
+
+        if self.browser_open {
+            for (index, rect) in library_row_rects(r.browser, self.library.len())
+                .into_iter()
+                .enumerate()
+            {
+                out.push(Hit {
+                    rect,
+                    action: Action::LoadLibraryItem(index),
+                });
+            }
+        }
+
+        if self.settings_open {
+            let rows = self.settings_rows();
+            let (_, rects, close) = settings_rects(r.window, rows.len());
+            for (rect, (_, _, action)) in rects.into_iter().zip(rows.iter()) {
+                out.push(Hit {
+                    rect,
+                    action: *action,
+                });
+            }
+            out.push(Hit {
+                rect: close,
+                action: Action::CloseDialog,
+            });
         }
         out
     }
@@ -679,19 +1132,19 @@ impl Shell {
                 FontId::proportional(m.font_small),
                 c.text_dim,
             );
-            y += 18.0;
-            for item in self.library.iter().take(12) {
-                if y + 16.0 > area.bottom() {
-                    break;
-                }
+            for (item, rect) in self
+                .library
+                .iter()
+                .take(12)
+                .zip(library_row_rects(area, self.library.len()).iter())
+            {
                 p.text(
-                    Pos2::new(x + 4.0, y + 6.0),
+                    rect.left_center() + Vec2::new(4.0, 0.0),
                     Align2::LEFT_CENTER,
                     format!("{}  {}", item.kind.label(), item.name),
                     FontId::proportional(m.font_small),
                     c.text,
                 );
-                y += 17.0;
             }
         }
     }
@@ -806,6 +1259,10 @@ impl Shell {
                         solo: track.solo,
                         arm: track.arm,
                         main: false,
+                        sends: track.sends.clone(),
+                        devices: track.devices.iter().map(|d| d.name.clone()).collect(),
+                        show_sends: self.show_sends,
+                        show_device_slots: self.show_device_slots,
                     },
                 );
             }
@@ -863,12 +1320,16 @@ impl Shell {
                 strip.shrink2(Vec2::new(4.0, 0.0)),
                 c.text_dim,
                 ChannelView {
-                    volume: 0.85,
-                    pan: 0.0,
+                    volume: self.set.state().main.volume,
+                    pan: self.set.state().main.pan,
                     mute: false,
                     solo: false,
                     arm: false,
                     main: true,
+                    sends: Vec::new(),
+                    devices: Vec::new(),
+                    show_sends: self.show_sends,
+                    show_device_slots: self.show_device_slots,
                 },
             );
         }
@@ -931,8 +1392,67 @@ impl Shell {
             );
         }
 
+        let mut extra_y = buttons_y + 17.0;
+        if view.show_sends {
+            for (index, send) in view.sends.iter().take(2).enumerate() {
+                let label = if index == 0 { "A" } else { "B" };
+                p.text(
+                    Pos2::new(inner.left(), extra_y + 3.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    FontId::proportional(8.0),
+                    c.text_dim,
+                );
+                let bar = Rect::from_min_size(
+                    Pos2::new(inner.left() + 9.0, extra_y),
+                    Vec2::new((inner.width() - 12.0).max(6.0), 5.0),
+                );
+                p.rect_filled(bar, 1.0, c.recessed);
+                p.rect_filled(
+                    Rect::from_min_size(
+                        bar.min,
+                        Vec2::new(bar.width() * send.clamp(0.0, 1.0), bar.height()),
+                    ),
+                    1.0,
+                    c.accent,
+                );
+                extra_y += 8.0;
+            }
+        }
+        if view.show_device_slots && !view.devices.is_empty() {
+            let joined = view.devices.join(", ");
+            let max_chars = ((inner.width() / 5.5) as usize).max(4);
+            let shown: String = joined.chars().take(max_chars).collect();
+            p.text(
+                Pos2::new(inner.left(), extra_y + 3.0),
+                Align2::LEFT_CENTER,
+                shown,
+                FontId::proportional(8.0),
+                c.text_dim,
+            );
+        }
+        if view.main {
+            let button = Rect::from_min_size(
+                Pos2::new(inner.left(), inner.bottom() - 3.0),
+                Vec2::new(52.0, 13.0),
+            );
+            p.rect_filled(button, 2.0, c.panel_alt);
+            p.text(
+                button.center(),
+                Align2::CENTER_CENTER,
+                "Unsolo",
+                FontId::proportional(8.0),
+                c.text_dim,
+            );
+        }
+
+        let label_x = if view.main {
+            inner.left() + 56.0
+        } else {
+            inner.left()
+        };
         p.text(
-            Pos2::new(inner.left(), inner.bottom() - 4.0),
+            Pos2::new(label_x, inner.bottom() - 4.0),
             Align2::LEFT_BOTTOM,
             if view.main { "Main" } else { "A" },
             FontId::proportional(9.0),
@@ -1452,7 +1972,7 @@ struct Hit {
 }
 
 /// What one mixer strip shows.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct ChannelView {
     volume: f32,
     pan: f32,
@@ -1460,6 +1980,10 @@ struct ChannelView {
     solo: bool,
     arm: bool,
     main: bool,
+    sends: Vec<f32>,
+    devices: Vec<String>,
+    show_sends: bool,
+    show_device_slots: bool,
 }
 
 /// Session grid geometry, shared by the painter and the hit map.
@@ -1526,6 +2050,49 @@ fn view_selector_rects(bar: Rect) -> [Rect; 2] {
             Vec2::new(half, seg.height()),
         ),
     ]
+}
+
+/// Settings panel rect, its row rects and its Close rect. Shared by paint and hits.
+pub fn settings_rects(window: Rect, row_count: usize) -> (Rect, Vec<Rect>, Rect) {
+    let w = (window.width() - 20.0).clamp(280.0, 460.0);
+    let h = (70.0 + row_count as f32 * 30.0 + 8.0 + 30.0).min((window.height() - 20.0).max(200.0));
+    let panel = Rect::from_center_size(window.center(), Vec2::new(w, h));
+    let mut rows = Vec::new();
+    let mut y = panel.top() + 34.0;
+    for _ in 0..row_count {
+        rows.push(Rect::from_min_size(
+            Pos2::new(panel.left() + 10.0, y),
+            Vec2::new(panel.width() - 20.0, 24.0),
+        ));
+        y += 30.0;
+    }
+    let close = Rect::from_min_size(
+        Pos2::new(panel.left() + 10.0, panel.bottom() - 32.0),
+        Vec2::new(panel.width() - 20.0, 24.0),
+    );
+    (panel, rows, close)
+}
+
+/// Rects of the User Library rows in the Browser, shared by paint and hits.
+fn library_row_rects(area: Rect, count: usize) -> Vec<Rect> {
+    let mut y = area.top() + 12.0 + 22.0 + 30.0 + 16.0 * 19.0;
+    let mut out = Vec::new();
+    if count == 0 {
+        return out;
+    }
+    y += 6.0 + 18.0;
+    for _ in 0..count.min(12) {
+        let rect = Rect::from_min_size(
+            Pos2::new(area.left() + 12.0, y),
+            Vec2::new(area.width() - 24.0, 15.0),
+        );
+        if rect.bottom() > area.bottom() {
+            break;
+        }
+        out.push(rect);
+        y += 17.0;
+    }
+    out
 }
 
 /// The Clip and Device tabs of the detail view.
@@ -1706,6 +2273,101 @@ mod tests {
         s.apply(Action::Undo);
         assert_eq!(s.set.state().tracks.len(), 1);
         assert_eq!(s.last_command, Some(ableton_commands::id::EDIT_UNDO));
+    }
+
+    #[test]
+    fn settings_open_theme_and_close() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        assert!(!s.settings_open);
+        s.apply(Action::OpenSettings);
+        assert!(s.settings_open);
+        assert!(s
+            .settings_rows()
+            .iter()
+            .any(|(label, _, _)| label == "Theme"));
+        s.apply(Action::ToggleTheme);
+        assert_eq!(s.theme.kind, ThemeKind::Light);
+        s.apply(Action::ToggleSends);
+        assert!(!s.show_sends);
+        s.apply(Action::CloseDialog);
+        assert!(!s.settings_open);
+    }
+
+    #[test]
+    fn arrow_selection_moves_and_clamps() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::AddMidiTrack);
+        s.apply(Action::MoveSelection { track: 1, scene: 2 });
+        assert_eq!(s.selected, Some((1, 2)));
+        s.apply(Action::MoveSelection {
+            track: 9,
+            scene: 99,
+        });
+        assert_eq!(s.selected, Some((1, 63)));
+        s.apply(Action::MoveSelection {
+            track: -9,
+            scene: -99,
+        });
+        assert_eq!(s.selected, Some((0, 0)));
+        s.apply(Action::PageScenes(1));
+        assert_eq!(s.selected, Some((0, 8)));
+    }
+
+    #[test]
+    fn delete_selected_removes_the_clip_and_undoes() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.apply(Action::SelectSlot { track: 0, scene: 0 });
+        s.apply(Action::DeleteSelected);
+        assert!(s.set.state().tracks[0].clips.is_empty());
+        s.apply(Action::Undo);
+        assert_eq!(s.set.state().tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn loop_toggle_wraps_the_transport() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::ToggleLoop);
+        assert!(s.set.state().loop_brace.enabled);
+        s.apply(Action::TogglePlay);
+        s.transport.position = 0;
+        // 16 beats at 120 BPM is 8 seconds; advancing 10 s wraps to 2 s.
+        s.advance(10.0);
+        let seconds = s.transport.seconds();
+        assert!(seconds < 8.0 && seconds > 1.0, "wrapped to {seconds}");
+        s.apply(Action::ToggleLoop);
+        assert!(!s.set.state().loop_brace.enabled);
+    }
+
+    #[test]
+    fn solo_arm_and_activate_keys_toggle_flags() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::SoloSelected);
+        assert!(s.set.state().tracks[0].solo);
+        s.apply(Action::ArmSelected);
+        assert!(s.set.state().tracks[0].arm);
+        s.apply(Action::ActivateTrack(0));
+        assert!(s.set.state().tracks[0].mute);
+        s.apply(Action::UnsoloAll);
+        assert!(!s.set.state().tracks[0].solo);
+    }
+
+    #[test]
+    fn loading_a_library_audio_item_creates_a_clip_with_its_source() {
+        let dir = std::env::temp_dir().join("ableton-ui-load");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("kick.wav");
+        std::fs::write(&path, b"x").unwrap();
+        let items = ableton_model::library::index(&dir);
+        let mut s = Shell::new(ThemeKind::Dark).with_library(items);
+        s.apply(Action::LoadLibraryItem(0));
+        let track = &s.set.state().tracks[0];
+        assert_eq!(track.clips.len(), 1);
+        assert_eq!(
+            track.clips[0].source.as_deref(),
+            Some(path.to_string_lossy().as_ref())
+        );
     }
 
     #[test]

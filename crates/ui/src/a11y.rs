@@ -147,7 +147,7 @@ pub fn tree(shell: &Shell) -> Node {
     let mut bar = Node::new(Role::Group, "Control Bar")
         .child(Node::new(Role::Button, "Session").selected(shell.screen == Screen::Session))
         .child(Node::new(Role::Button, "Arrangement").selected(shell.screen == Screen::Arrangement))
-        .child(Node::new(Role::Slider, "Tempo").value(format!("{:.2} BPM", shell.tempo)))
+        .child(Node::new(Role::Slider, "Tempo").value(format!("{:.2} BPM", state.tempo)))
         .child(Node::new(Role::Text, "Time Signature").value("4/4"))
         .child(Node::new(Role::Text, "Scale").value("Off"))
         .child(Node::new(Role::Text, "Position").value(format!(
@@ -158,10 +158,19 @@ pub fn tree(shell: &Shell) -> Node {
         .child(Node::new(Role::Button, "Stop"))
         .child(Node::new(Role::Toggle, "Record").pressed(shell.recording))
         .child(Node::new(Role::Toggle, "Metronome").pressed(shell.metronome))
-        .child(Node::new(Role::Toggle, "Loop"))
+        .child(Node::new(Role::Toggle, "Loop").pressed(state.loop_brace.enabled))
         .child(Node::new(Role::Text, "CPU").value("5%"));
     bar = bar.child(Node::new(Role::Text, "Status").value(shell.status.clone()));
     root = root.child(bar);
+
+    if shell.settings_open {
+        let mut settings = Node::new(Role::Group, "Settings");
+        for (label, value, _) in shell.settings_rows() {
+            settings = settings.child(Node::new(Role::Toggle, label).value(value));
+        }
+        settings = settings.child(Node::new(Role::Button, "Close"));
+        root = root.child(settings);
+    }
 
     if shell.browser_open {
         let mut browser =
@@ -238,7 +247,8 @@ pub fn tree(shell: &Shell) -> Node {
         session = session.child(
             Node::new(Role::Group, "Main track")
                 .child(Node::new(Role::Slider, "Main volume").value(db(state.main.volume)))
-                .child(Node::new(Role::Slider, "Main pan").value(format!("{:.2}", state.main.pan))),
+                .child(Node::new(Role::Slider, "Main pan").value(format!("{:.2}", state.main.pan)))
+                .child(Node::new(Role::Button, "Unsolo")),
         );
         root = root.child(session);
     }
@@ -246,14 +256,35 @@ pub fn tree(shell: &Shell) -> Node {
     if shell.mixer_open {
         let mut mixer = Node::new(Role::Group, "Mixer");
         for track in &state.tracks {
-            mixer = mixer.child(
-                Node::new(Role::Group, format!("Mixer {}", track.name))
-                    .child(Node::new(Role::Slider, "Volume").value(db(track.volume)))
-                    .child(Node::new(Role::Slider, "Pan").value(format!("{:.2}", track.pan)))
-                    .child(Node::new(Role::Toggle, "Mute").pressed(track.mute))
-                    .child(Node::new(Role::Toggle, "Solo").pressed(track.solo))
-                    .child(Node::new(Role::Toggle, "Arm").pressed(track.arm)),
-            );
+            let mut strip = Node::new(Role::Group, format!("Mixer {}", track.name))
+                .child(Node::new(Role::Slider, "Volume").value(db(track.volume)))
+                .child(Node::new(Role::Slider, "Pan").value(format!("{:.2}", track.pan)))
+                .child(Node::new(Role::Toggle, "Mute").pressed(track.mute))
+                .child(Node::new(Role::Toggle, "Solo").pressed(track.solo))
+                .child(Node::new(Role::Toggle, "Arm").pressed(track.arm))
+                .child(Node::new(Role::Text, "Input").value(track.input.clone()))
+                .child(Node::new(Role::Text, "Output").value(track.output.clone()));
+            if shell.show_sends {
+                for (index, send) in track.sends.iter().enumerate() {
+                    let label = if index == 0 { "Send A" } else { "Send B" };
+                    strip = strip.child(
+                        Node::new(Role::Slider, label)
+                            .value(format!("{:.0}%", send.clamp(0.0, 1.0) * 100.0)),
+                    );
+                }
+            }
+            if shell.show_device_slots {
+                let mut slots = Node::new(Role::List, "Device Slots");
+                for device in &track.devices {
+                    slots =
+                        slots.child(
+                            Node::new(Role::ListItem, device.name.clone())
+                                .value(if device.bypass { "bypassed" } else { "on" }),
+                        );
+                }
+                strip = strip.child(slots);
+            }
+            mixer = mixer.child(strip);
         }
         root = root.child(mixer);
     }

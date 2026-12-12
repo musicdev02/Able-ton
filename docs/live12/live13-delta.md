@@ -17,7 +17,7 @@ Target names the milestone that would close the gap.
 | 2 | ARA 2 | ARA 2 plug-ins edit audio inside Live; Suite includes Melodyne essential | gap | M11 |
 | 3 | Drum Synth | Percussion instrument with more than 20 drum engines | gap | M5 |
 | 4 | Capture Automation | Turns recent control gestures into editable automation | gap | M9 |
-| 5 | Contextual Browsing | Load devices and swap presets from the device chain and the mixer | gap | M10 |
+| 5 | Contextual Browsing | Load devices and swap presets from the device chain and the mixer | partial: Browser rows load audio/MIDI files onto a suitable track; loading from the device chain is pending | M10 |
 | 6 | Rack Macros | Up to 32 Macros per Rack | partial: a track holds any macro count, no 32 cap in the UI | M9 |
 | 7 | Mapping curves | Custom curve for each macro mapping | gap | M9 |
 | 8 | Macros as modulators | Macros can drive modulation targets | gap | M9 |
@@ -30,17 +30,17 @@ Target names the milestone that would close the gap.
 | 15 | Envelope Clips | Automate and modulate effects on return tracks | gap | M9 |
 | 16 | Multiband Rack | New Rack type that splits by band | gap | M9 |
 | 17 | Mid-Side Rack | New Rack type that splits mid and side | gap | M9 |
-| 18 | Device Slots | Shows each track's devices in the mixer | gap | M2 |
+| 18 | Device Slots | Shows each track's devices in the mixer | shipped: mixer strips list device names when Device Slots are on in Settings | M2 |
 | 19 | Core Library updates | New Drum Racks, instrument presets, Audio Effect Racks, samples and MIDI clips | gap | M10 |
 | 20 | Softube Pack | Classic Dynamics & EQ Pack by Softube in Suite | gap: third-party content, no licence to ship | none |
 | 21 | Link Arrangement Sync | Synchronizes arrangement playback positions over Link | gap | M13 |
 | 22 | Tempo automation export | Exports tempo automation | gap | M8 |
 | 23 | Signature export | Exports time signature changes | gap | M8 |
 | 24 | MIDI export timing | 480 ticks per quarter note, up from 96 | shipped: our SMF writer uses 480 PPQ | done |
-| 25 | Send sliders | Sends use sliders in the mixer | gap | M2 |
-| 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | gap | M2 |
+| 25 | Send sliders | Sends use sliders in the mixer | partial: send levels are drawn as bars in mixer strips and exposed as sliders in the accessibility tree; drag editing is pending | M2 |
+| 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | shipped: Settings toggles mixer sections (sends, device slots, mixer, views) | M2 |
 | 27 | Mixer resize | Smoother mixer resizing | gap | M2 |
-| 28 | Unsolo | Unsolo button on the Main track | gap | M2 |
+| 28 | Unsolo | Unsolo button on the Main track | shipped: Unsolo button on the Main strip clears every solo | M2 |
 | 29 | Phaser-Flanger | Updated interface | gap | M5 |
 | 30 | Push Custom Layouts | Push 3 combines Session, note, XYZ and mixer controls on one page | gap | M13 |
 | 31 | Push Step Sequencer | Step editing on Push 3 with Expressive Step Editing; Push 2 gets the layout without it | gap | M13 |

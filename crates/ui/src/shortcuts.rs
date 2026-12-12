@@ -31,6 +31,26 @@ pub enum Action {
     AddReturnTrack,
     Undo,
     Redo,
+    MoveSelection { track: i16, scene: i16 },
+    PageScenes(i16),
+    DeleteSelected,
+    ToggleLoop,
+    CloseDialog,
+    SoloSelected,
+    ArmSelected,
+    ActivateTrack(u16),
+    TransportHome,
+    FocusRegion(u8),
+    GroupSelected,
+    UngroupSelected,
+    InsertMidiClip,
+    ToggleTheme,
+    ToggleDetailView,
+    ToggleSends,
+    ToggleDeviceSlots,
+    SetTrackFlag { track: u16, flag: u8 },
+    UnsoloAll,
+    LoadLibraryItem(usize),
 }
 
 impl Action {
@@ -62,6 +82,22 @@ impl Action {
             AddReturnTrack => c::TRACK_ADD_RETURN,
             Undo => c::EDIT_UNDO,
             Redo => c::EDIT_REDO,
+            MoveSelection { .. } | PageScenes(_) | FocusRegion(_) => c::SLOT_SELECT,
+            DeleteSelected => c::CLIP_REMOVE,
+            ToggleLoop => c::SET_LOOP,
+            CloseDialog => c::VIEW_SETTINGS,
+            SoloSelected | SetTrackFlag { flag: 1, .. } => c::TRACK_SOLO,
+            ArmSelected | SetTrackFlag { flag: 2, .. } => c::TRACK_ARM,
+            ActivateTrack(_) | SetTrackFlag { .. } => c::TRACK_MUTE,
+            TransportHome => c::TRANSPORT_STOP,
+            GroupSelected => c::TRACK_GROUP,
+            UngroupSelected => c::TRACK_UNGROUP,
+            InsertMidiClip => c::CLIP_ADD,
+            ToggleTheme => c::VIEW_THEME,
+            ToggleDetailView => c::VIEW_CLIP,
+            ToggleSends | ToggleDeviceSlots => c::VIEW_MIXER,
+            UnsoloAll => c::TRACK_UNSOLO,
+            LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
 }
@@ -77,6 +113,32 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::Space => Some(TogglePlay),
             Key::F9 => Some(ToggleRecord),
             Key::O => Some(ToggleMetronome),
+            Key::ArrowUp => Some(MoveSelection {
+                track: 0,
+                scene: -1,
+            }),
+            Key::ArrowDown => Some(MoveSelection { track: 0, scene: 1 }),
+            Key::ArrowLeft => Some(MoveSelection {
+                track: -1,
+                scene: 0,
+            }),
+            Key::ArrowRight => Some(MoveSelection { track: 1, scene: 0 }),
+            Key::PageDown => Some(PageScenes(1)),
+            Key::PageUp => Some(PageScenes(-1)),
+            Key::Delete => Some(DeleteSelected),
+            Key::Escape => Some(CloseDialog),
+            Key::Home => Some(TransportHome),
+            Key::F12 => Some(ToggleDetailPage),
+            Key::F1 => Some(ActivateTrack(0)),
+            Key::F2 => Some(ActivateTrack(1)),
+            Key::F3 => Some(ActivateTrack(2)),
+            Key::F4 => Some(ActivateTrack(3)),
+            Key::F5 => Some(ActivateTrack(4)),
+            Key::F6 => Some(ActivateTrack(5)),
+            Key::F7 => Some(ActivateTrack(6)),
+            Key::F8 => Some(ActivateTrack(7)),
+            Key::S => Some(SoloSelected),
+            Key::C => Some(ArmSelected),
             _ => None,
         };
     }
@@ -84,6 +146,22 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
         return match key {
             Key::Tab => Some(ToggleDetailPage),
             Key::Questionmark => Some(ToggleInfoView),
+            Key::Space => Some(TogglePlay),
+            Key::F9 => Some(ToggleRecord),
+            _ => None,
+        };
+    }
+    if mods == Modifiers::ALT {
+        return match key {
+            Key::Num0 => Some(FocusRegion(0)),
+            Key::Num1 => Some(FocusRegion(1)),
+            Key::Num2 => Some(FocusRegion(2)),
+            Key::Num3 => Some(FocusRegion(3)),
+            Key::Num4 => Some(FocusRegion(4)),
+            Key::Num5 => Some(FocusRegion(5)),
+            Key::Num6 => Some(FocusRegion(6)),
+            Key::Num7 => Some(FocusRegion(7)),
+            Key::Num8 => Some(FocusRegion(8)),
             _ => None,
         };
     }
@@ -103,11 +181,18 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::Z => Some(Undo),
             Key::Y => Some(Redo),
             Key::Comma => Some(OpenSettings),
+            Key::L => Some(ToggleLoop),
+            Key::G => Some(GroupSelected),
             _ => None,
         };
     }
-    if mods == (Modifiers::CTRL | Modifiers::SHIFT) && key == Key::T {
-        return Some(AddMidiTrack);
+    if mods == (Modifiers::CTRL | Modifiers::SHIFT) {
+        return match key {
+            Key::T => Some(AddMidiTrack),
+            Key::G => Some(UngroupSelected),
+            Key::M => Some(InsertMidiClip),
+            _ => None,
+        };
     }
     None
 }
@@ -179,6 +264,62 @@ mod tests {
     }
 
     #[test]
+    fn navigation_and_focus_keys_map() {
+        assert_eq!(
+            action_for(Key::ArrowDown, Modifiers::NONE),
+            Some(Action::MoveSelection { track: 0, scene: 1 })
+        );
+        assert_eq!(
+            action_for(Key::PageDown, Modifiers::NONE),
+            Some(Action::PageScenes(1))
+        );
+        assert_eq!(
+            action_for(Key::Delete, Modifiers::NONE),
+            Some(Action::DeleteSelected)
+        );
+        assert_eq!(
+            action_for(Key::Escape, Modifiers::NONE),
+            Some(Action::CloseDialog)
+        );
+        assert_eq!(
+            action_for(Key::F3, Modifiers::NONE),
+            Some(Action::ActivateTrack(2))
+        );
+        assert_eq!(
+            action_for(Key::S, Modifiers::NONE),
+            Some(Action::SoloSelected)
+        );
+        assert_eq!(
+            action_for(Key::C, Modifiers::NONE),
+            Some(Action::ArmSelected)
+        );
+        assert_eq!(
+            action_for(Key::Num2, Modifiers::ALT),
+            Some(Action::FocusRegion(2))
+        );
+        assert_eq!(
+            action_for(Key::L, Modifiers::CTRL),
+            Some(Action::ToggleLoop)
+        );
+        assert_eq!(
+            action_for(Key::G, Modifiers::CTRL),
+            Some(Action::GroupSelected)
+        );
+        assert_eq!(
+            action_for(Key::G, Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::UngroupSelected)
+        );
+        assert_eq!(
+            action_for(Key::M, Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::InsertMidiClip)
+        );
+        assert_eq!(
+            action_for(Key::F12, Modifiers::NONE),
+            Some(Action::ToggleDetailPage)
+        );
+    }
+
+    #[test]
     fn every_action_maps_to_a_registered_command() {
         let actions = [
             Action::ToggleView,
@@ -204,6 +345,28 @@ mod tests {
             Action::AddReturnTrack,
             Action::Undo,
             Action::Redo,
+            Action::MoveSelection { track: 0, scene: 1 },
+            Action::PageScenes(1),
+            Action::DeleteSelected,
+            Action::ToggleLoop,
+            Action::CloseDialog,
+            Action::SoloSelected,
+            Action::ArmSelected,
+            Action::ActivateTrack(0),
+            Action::TransportHome,
+            Action::FocusRegion(1),
+            Action::GroupSelected,
+            Action::UngroupSelected,
+            Action::InsertMidiClip,
+            Action::ToggleTheme,
+            Action::ToggleDetailView,
+            Action::ToggleSends,
+            Action::ToggleDeviceSlots,
+            Action::SetTrackFlag { track: 0, flag: 0 },
+            Action::SetTrackFlag { track: 0, flag: 1 },
+            Action::SetTrackFlag { track: 0, flag: 2 },
+            Action::UnsoloAll,
+            Action::LoadLibraryItem(0),
         ];
         for action in actions {
             assert!(
