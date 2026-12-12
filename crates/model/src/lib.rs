@@ -105,6 +105,16 @@ pub struct AutomationLane {
     pub points: Vec<AutomationPoint>,
 }
 
+/// One modulator: a sine that moves a device parameter between min and max.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Modulation {
+    pub target: String,
+    pub rate_hz: f64,
+    pub depth: f32,
+    pub min: f32,
+    pub max: f32,
+}
+
 /// One macro knob on a track. Value runs from 0 to 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Macro {
@@ -143,6 +153,8 @@ pub struct Track {
     pub macros: Vec<Macro>,
     #[serde(default)]
     pub macro_mappings: Vec<MacroMapping>,
+    #[serde(default)]
+    pub modulation: Vec<Modulation>,
 }
 
 impl Track {
@@ -162,6 +174,7 @@ impl Track {
             automation: Vec::new(),
             macros: Vec::new(),
             macro_mappings: Vec::new(),
+            modulation: Vec::new(),
         }
     }
 }
@@ -429,6 +442,33 @@ impl LiveSet {
                 };
                 lane.points.push(AutomationPoint { time, value });
                 lane.points.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+        });
+        Ok(())
+    }
+
+    /// Add a sine modulator for a device parameter.
+    pub fn add_modulation(
+        &mut self,
+        track_id: u64,
+        target: &str,
+        rate_hz: f64,
+        depth: f32,
+        min: f32,
+        max: f32,
+    ) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+            return Err(ModelError::TrackNotFound(track_id));
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.modulation.push(Modulation {
+                    target: target.to_string(),
+                    rate_hz: rate_hz.clamp(0.01, 50.0),
+                    depth: depth.clamp(0.0, 1.0),
+                    min,
+                    max,
+                });
             }
         });
         Ok(())
@@ -961,6 +1001,20 @@ mod tests {
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn a_modulator_is_stored_on_the_track() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        set.add_modulation(track, "device:0:0", 2.0, 1.0, -35.0, 0.0)
+            .unwrap();
+        let modulation = &set.state().tracks[1].modulation[0];
+        assert_eq!(modulation.rate_hz, 2.0);
+        assert_eq!(modulation.max, 0.0);
+        assert!(set
+            .add_modulation(999, "volume", 1.0, 1.0, 0.0, 1.0)
+            .is_err());
     }
 
     #[test]

@@ -302,7 +302,17 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
                 rest.parse::<usize>().ok().map(|param| (param, lane))
             })
             .collect();
-        if lanes.is_empty() {
+        let modulation: Vec<(usize, &ableton_model::Modulation)> = track
+            .modulation
+            .iter()
+            .filter_map(|modulation| {
+                let rest = modulation
+                    .target
+                    .strip_prefix(&format!("device:{index}:"))?;
+                rest.parse::<usize>().ok().map(|param| (param, modulation))
+            })
+            .collect();
+        if lanes.is_empty() && modulation.is_empty() {
             processor.process(&mut mix.left, &mut mix.right, sample_rate);
             continue;
         }
@@ -312,6 +322,14 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
             let t = start as f64 / sample_rate as f64;
             for (param, lane) in &lanes {
                 processor.set_value(*param, value_at(lane, t));
+            }
+            for (param, modulation) in &modulation {
+                let wave = (TAU * modulation.rate_hz * t).sin() as f32;
+                let amount = (0.5 + 0.5 * wave * modulation.depth).clamp(0.0, 1.0);
+                processor.set_value(
+                    *param,
+                    modulation.min + (modulation.max - modulation.min) * amount,
+                );
             }
             processor.process(
                 &mut mix.left[start..end],
@@ -537,6 +555,36 @@ pub fn write_wav(path: &Path, mix: &Mixdown) -> io::Result<()> {
 mod tests {
     use super::*;
     use ableton_model::TrackKind;
+
+    #[test]
+    fn a_sine_modulator_moves_a_device_parameter() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hold", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        set.add_device(track, default_state("utility").unwrap())
+            .unwrap();
+        set.add_modulation(track, "device:0:0", 2.0, 1.0, -35.0, 0.0)
+            .unwrap();
+        let mix = render_set(&set, 1.0, 44_100);
+        let peak = |range: std::ops::Range<usize>| {
+            mix.left[range].iter().fold(0.0f32, |a, x| a.max(x.abs()))
+        };
+        let loud = peak(5_000..7_000);
+        let quiet = peak(16_000..18_000);
+        assert!(loud > quiet * 10.0, "loud {loud}, quiet {quiet}");
+    }
 
     #[test]
     fn pan_and_device_automation_move_the_signal() {

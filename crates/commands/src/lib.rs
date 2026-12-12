@@ -25,6 +25,7 @@ pub mod id {
     pub const CLIP_WARP: &str = "clip.warp";
     pub const AUTOMATION_ADD: &str = "automation.add";
     pub const RACK_DEVICE_ADD: &str = "rack.device.add";
+    pub const MODULATION_ADD: &str = "modulation.add";
     pub const MACRO_ADD: &str = "macro.add";
     pub const MACRO_MAP: &str = "macro.map";
     pub const MACRO_SET: &str = "macro.set";
@@ -183,6 +184,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Insert Clip",
         shortcut: "",
         section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MODULATION_ADD,
+        label: "Add Modulator",
+        shortcut: "",
+        section: "Racks",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -573,6 +581,30 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_note(clip, index).map_err(err)?;
             note(format!("note {index} removed"))
         }
+        id::MODULATION_ADD => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, target, rate, depth, min, max] = parts.as_slice() else {
+                return Err("expected: track target rate depth min max".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let rate: f64 = rate
+                .parse()
+                .map_err(|_| "rate must be a number".to_string())?;
+            let depth: f32 = depth
+                .parse()
+                .map_err(|_| "depth must be a number".to_string())?;
+            let min: f32 = min
+                .parse()
+                .map_err(|_| "min must be a number".to_string())?;
+            let max: f32 = max
+                .parse()
+                .map_err(|_| "max must be a number".to_string())?;
+            set.add_modulation(track, target, rate, depth, min, max)
+                .map_err(err)?;
+            note(format!("modulator on {target} at {rate} Hz"))
+        }
         id::RACK_DEVICE_ADD => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
             let [track, rack, device] = parts.as_slice() else {
@@ -851,6 +883,20 @@ mod tests {
         apply(&mut set, id::NOTE_REMOVE, Some(&format!("{clip} 0"))).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
         assert!(apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60"))).is_err());
+    }
+
+    #[test]
+    fn modulation_command_adds_a_lfo() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        apply(
+            &mut set,
+            id::MODULATION_ADD,
+            Some(&format!("{track} device:0:0 2 1 -35 0")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[1].modulation.len(), 1);
+        assert!(apply(&mut set, id::MODULATION_ADD, Some("x")).is_err());
     }
 
     #[test]
