@@ -25,6 +25,7 @@ dependencies = [
  "ableton-audio",
  "ableton-clap-host",
  "ableton-commands",
+ "ableton-devices",
  "ableton-midi",
  "ableton-model",
  "ableton-theme",

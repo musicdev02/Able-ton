@@ -169,6 +169,51 @@ pub fn render_tone(
     (mix, stats)
 }
 
+/// Keep only the punch range [punch_in, punch_out) in seconds; zero everything outside it.
+pub fn apply_punch(mix: &mut Mixdown, punch_in: f64, punch_out: f64, sample_rate: u32) {
+    if punch_out <= punch_in {
+        return;
+    }
+    let sr = sample_rate as f64;
+    let start = ((punch_in.max(0.0)) * sr).round() as usize;
+    let end = ((punch_out.max(0.0)) * sr).round() as usize;
+    for frame in 0..mix.frames() {
+        if frame < start || frame >= end {
+            mix.left[frame] = 0.0;
+            mix.right[frame] = 0.0;
+        }
+    }
+}
+
+/// Loop-record helper: tile the source segment starting at `loop_start` seconds, `loop_length`
+/// seconds long, `repeats` times. Recording stops at the end of the source segment.
+pub fn loop_record(
+    source: &Mixdown,
+    loop_start: f64,
+    loop_length: f64,
+    repeats: usize,
+    sample_rate: u32,
+) -> Mixdown {
+    let sr = sample_rate as f64;
+    let start = ((loop_start.max(0.0)) * sr).round() as usize;
+    let seg_len = ((loop_length.max(0.0)) * sr).round() as usize;
+    let mut out = Mixdown::with_capacity(sample_rate, seg_len.saturating_mul(repeats));
+    if seg_len == 0 || start >= source.frames() {
+        return out;
+    }
+    for _ in 0..repeats {
+        for i in 0..seg_len {
+            let src = start + i;
+            if src >= source.frames() {
+                return out;
+            }
+            out.left.push(source.left[src]);
+            out.right.push(source.right[src]);
+        }
+    }
+    out
+}
+
 /// Read a WAV file. Supports 16-bit PCM and 32-bit float, mono or stereo.
 pub fn read_wav(path: &Path) -> io::Result<Mixdown> {
     let bytes = std::fs::read(path)?;
@@ -228,8 +273,9 @@ pub fn read_wav(path: &Path) -> io::Result<Mixdown> {
     Ok(mix)
 }
 
-/// Map an output frame to a source frame for a warped clip. Markers win over the tempo ratio.
-fn warped_source_frame(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) -> usize {
+/// Map an output frame to a fractional source frame for a warped clip. Markers win over the
+/// tempo ratio.
+fn warped_source_position(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) -> f64 {
     let beat = frame as f64 / sample_rate as f64 * tempo / 60.0;
     let markers = &clip.warp_markers;
     if markers.is_empty() {
@@ -238,10 +284,10 @@ fn warped_source_frame(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) 
         } else {
             1.0
         };
-        return (frame as f64 * ratio).round() as usize;
+        return frame as f64 * ratio;
     }
     if markers.len() == 1 || beat <= markers[0].beat {
-        return markers[0].sample.max(0.0).round() as usize;
+        return markers[0].sample.max(0.0);
     }
     for pair in markers.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -252,7 +298,7 @@ fn warped_source_frame(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) 
             } else {
                 0.0
             };
-            return (a.sample + (b.sample - a.sample) * t).max(0.0).round() as usize;
+            return (a.sample + (b.sample - a.sample) * t).max(0.0);
         }
     }
     let last = markers.last().expect("markers are not empty");
@@ -263,7 +309,30 @@ fn warped_source_frame(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) 
     } else {
         0.0
     };
-    (last.sample + (beat - last.beat) * slope).max(0.0).round() as usize
+    (last.sample + (beat - last.beat) * slope).max(0.0)
+}
+
+/// Map an output frame to a source frame for a warped clip. Markers win over the tempo ratio.
+fn warped_source_frame(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) -> usize {
+    warped_source_position(frame, sample_rate, tempo, clip).round() as usize
+}
+
+/// Linear-interpolated stereo sample at a fractional source frame.
+fn sample_at(mix: &Mixdown, position: f64) -> (f32, f32) {
+    let frames = mix.frames();
+    if frames == 0 || position < 0.0 {
+        return (0.0, 0.0);
+    }
+    let base = position.floor() as usize;
+    if base >= frames {
+        return (0.0, 0.0);
+    }
+    let frac = (position - base as f64) as f32;
+    let next = (base + 1).min(frames - 1);
+    (
+        mix.left[base] * (1.0 - frac) + mix.left[next] * frac,
+        mix.right[base] * (1.0 - frac) + mix.right[next] * frac,
+    )
 }
 
 /// Lay the clips of a track on the timeline with track gain. No pan, automation or devices.
@@ -292,20 +361,37 @@ fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> M
         let offset = (clip.start.max(0.0) * sample_rate as f64).round() as usize;
         let limit = (clip.length.max(0.0) * sample_rate as f64).round() as usize;
         for frame in 0..limit {
-            let src = if clip.warp {
-                warped_source_frame(frame, sample_rate, tempo, clip)
-            } else {
-                frame
-            };
-            if src >= clip_audio.frames() {
-                break;
-            }
             let out = offset + frame;
             if out >= frames {
                 break;
             }
-            mix.left[out] += clip_audio.left[src] * track.volume;
-            mix.right[out] += clip_audio.right[src] * track.volume;
+            let (l, r) = if clip.warp {
+                match clip.warp_mode {
+                    // Beats and Re-Pitch read whole source frames; the other modes
+                    // interpolate, which keeps pitched material smoother.
+                    ableton_model::WarpMode::Beats | ableton_model::WarpMode::RePitch => {
+                        let src = warped_source_frame(frame, sample_rate, tempo, clip);
+                        if src >= clip_audio.frames() {
+                            break;
+                        }
+                        (clip_audio.left[src], clip_audio.right[src])
+                    }
+                    _ => {
+                        let pos = warped_source_position(frame, sample_rate, tempo, clip);
+                        if pos >= clip_audio.frames() as f64 {
+                            break;
+                        }
+                        sample_at(&clip_audio, pos)
+                    }
+                }
+            } else {
+                if frame >= clip_audio.frames() {
+                    break;
+                }
+                (clip_audio.left[frame], clip_audio.right[frame])
+            };
+            mix.left[out] += l * track.volume;
+            mix.right[out] += r * track.volume;
         }
     }
     mix
@@ -555,9 +641,12 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
             continue;
         }
         let part = render_track(track, frames, sample_rate, tempo);
-        for frame in 0..frames {
-            out.left[frame] += part.left[frame];
-            out.right[frame] += part.right[frame];
+        // Output routing "None" removes the direct path; sends below still feed returns.
+        if track.output != "None" {
+            for frame in 0..frames {
+                out.left[frame] += part.left[frame];
+                out.right[frame] += part.right[frame];
+            }
         }
         for (index, send) in track.sends.iter().enumerate().take(returns.len()) {
             if *send <= 0.0 {
@@ -584,9 +673,11 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
             }
         }
         process_track(ret, &mut bus, sample_rate);
-        for frame in 0..frames {
-            out.left[frame] += bus.left[frame];
-            out.right[frame] += bus.right[frame];
+        if ret.output != "None" {
+            for frame in 0..frames {
+                out.left[frame] += bus.left[frame];
+                out.right[frame] += bus.right[frame];
+            }
         }
     }
     out
@@ -998,6 +1089,53 @@ mod tests {
         assert_eq!(warped_source_frame(0, 44_100, 120.0, clip), 0);
         assert_eq!(warped_source_frame(44_100, 44_100, 120.0, clip), 22_050);
         assert_eq!(warped_source_frame(88_200, 44_100, 120.0, clip), 44_100);
+    }
+
+    #[test]
+    fn punch_keeps_only_its_range() {
+        let (mut mix, _) = render_tone(440.0, 44_100, SAMPLE_RATE, 0.5, BLOCK);
+        apply_punch(&mut mix, 0.25, 0.5, SAMPLE_RATE);
+        assert_eq!(mix.left[0], 0.0);
+        assert!(mix.left[20_000].abs() > 0.1);
+        assert_eq!(mix.left[30_000], 0.0);
+    }
+
+    #[test]
+    fn loop_record_tiles_the_segment() {
+        let (source, _) = render_tone(440.0, 44_100, SAMPLE_RATE, 0.5, BLOCK);
+        let tiled = loop_record(&source, 0.0, 0.25, 3, SAMPLE_RATE);
+        assert_eq!(tiled.frames(), 33_075);
+        assert_eq!(tiled.left[0], source.left[0]);
+        assert_eq!(tiled.left[11_025], source.left[0]);
+        assert!(tiled.peak() > 0.4);
+        let empty = loop_record(&source, 5.0, 0.25, 3, SAMPLE_RATE);
+        assert_eq!(empty.frames(), 0);
+    }
+
+    #[test]
+    fn output_routing_none_removes_the_direct_path() {
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 1.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        assert!(render_set(&set, 0.5, 44_100).peak() > 0.05);
+        set.set_routing(track, "All-Ins", "None").unwrap();
+        assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+        // A send to a return still sounds while the direct output is None.
+        let ret = set.add_track(TrackKind::Return);
+        set.set_send(track, 0, 1.0).unwrap();
+        assert!(render_set(&set, 0.5, 44_100).peak() > 0.03);
+        let _ = ret;
     }
 
     #[test]

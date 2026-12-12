@@ -132,22 +132,39 @@ fn layers(root: &Path) -> ExitCode {
     if app.contains("ableton-app") && ui.contains("ableton-app") {
         problems.push("app and ui are tangled".to_string());
     }
+    for (name, forbidden) in [
+        (
+            "model",
+            &["ableton-ui", "eframe", "egui", "ableton-audio"][..],
+        ),
+        ("audio", &["ableton-ui", "eframe", "egui"][..]),
+        ("commands", &["eframe", "egui"][..]),
+        (
+            "midi",
+            &["ableton-ui", "eframe", "egui", "ableton-audio"][..],
+        ),
+        (
+            "devices",
+            &["ableton-ui", "eframe", "egui", "ableton-audio"][..],
+        ),
+    ] {
+        let manifest = read(root.join(format!("crates/{name}/Cargo.toml")));
+        for bad in forbidden {
+            if manifest.contains(bad) {
+                problems.push(format!("{name} must not depend on {bad}"));
+            }
+        }
+    }
 
-    for problem in problems {
+    for problem in &problems {
         eprintln!("layers: {problem}");
     }
-    if problems_empty(root) {
+    if problems.is_empty() {
         println!("layers: ok");
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
-}
-
-fn problems_empty(root: &Path) -> bool {
-    // Re-run the checks quietly: simplest is to trust the collected list above.
-    let _ = root;
-    true
 }
 
 fn read(path: PathBuf) -> String {

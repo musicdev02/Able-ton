@@ -15,17 +15,20 @@ Usage: ableton-cli <verb> [args]
                       print the Set as JSON (an .als file is read only)
   import <in.als> <out.ablt>
                       read an Ableton Live Set and write our own format
-  exec <file.ablt> <command> [arg]
-                      run one command and save the Set
+  exec <file.ablt> <command> [args...]
+                      run one command and save the Set (args are joined with spaces)
                       example: exec song.ablt track.add_audio
                       example: exec song.ablt set.tempo 96
+                      example: exec song.ablt device.param 1 0 0 -6
   check               verify the command registry is complete
+  demo <file.ablt>    write a demo song: drums loop, MIDI bass, pad, return reverb
   render <out.wav> [seconds] [freq]
                       offline render of a reference tone and print peak/RMS
   export <file.ablt> <out.wav> [seconds]
                       offline render of the whole Set through its devices
-  record <file.ablt> <track> [seconds] [freq]
-                      record a generated tone onto an audio track
+  record <file.ablt> <track> [seconds] [freq] [punch_in punch_out]
+                      record a generated tone onto an audio track; the punch
+                      pair keeps only that range and sets the Set punch points
   midi-import <file.ablt> <track-id> <in.mid>
                       add a MIDI clip with the notes of the file
   midi-export <file.ablt> <clip-id> <out.mid>
@@ -35,6 +38,8 @@ Usage: ableton-cli <verb> [args]
                       list audio, MIDI and Set files under a folder
   plugin-scan <file.clap>
                       list the CLAP plugins in a library
+  plugin-scan-folder <dir>
+                      scan every plugin library file under a folder
   plugin-render <file.clap> <plugin-id> <out.wav> [seconds]
                       run a 440 Hz tone through one CLAP plugin
 ";
@@ -105,7 +110,12 @@ fn main() -> ExitCode {
             let (Some(path), Some(command)) = (args.next(), args.next()) else {
                 return usage();
             };
-            let arg = args.next();
+            let rest: Vec<String> = args.collect();
+            let arg = if rest.is_empty() {
+                None
+            } else {
+                Some(rest.join(" "))
+            };
             let mut set = match load(&path) {
                 Ok(set) => set,
                 Err(err) => return fail(&err),
@@ -188,8 +198,22 @@ fn main() -> ExitCode {
                 Ok(id) => id,
                 Err(_) => return fail("track id must be a number"),
             };
-            let seconds: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
-            let freq: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(440.0);
+            let rest: Vec<String> = args.collect();
+            let num = |i: usize, fallback: f64| {
+                rest.get(i)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(fallback)
+            };
+            let seconds: f64 = num(0, 1.0);
+            let freq: f64 = num(1, 440.0);
+            let punch: Option<(f64, f64)> = if rest.len() >= 4 {
+                match (rest[2].parse::<f64>(), rest[3].parse::<f64>()) {
+                    (Ok(i), Ok(o)) => Some((i, o)),
+                    _ => return fail("punch in/out must be numbers"),
+                }
+            } else {
+                None
+            };
             let mut set = match load(&set_path) {
                 Ok(set) => set,
                 Err(err) => return fail(&err),
@@ -206,13 +230,32 @@ fn main() -> ExitCode {
                 None => return fail(&format!("track {track} not found")),
             }
             let frames = (seconds * ableton_audio::SAMPLE_RATE as f64).round() as usize;
-            let (mix, _) = ableton_audio::render_tone(
+            let (mut mix, _) = ableton_audio::render_tone(
                 freq,
                 frames,
                 ableton_audio::SAMPLE_RATE,
                 0.5,
                 ableton_audio::BLOCK,
             );
+            if let Some((punch_in, punch_out)) = punch {
+                if let Err(err) = set.set_punch(Some(punch_in), Some(punch_out)) {
+                    return fail(&err.to_string());
+                }
+                // Slice the punched range out: the clip sits at punch_in on the
+                // timeline and plays this segment from its own start.
+                let sr = ableton_audio::SAMPLE_RATE as f64;
+                let start = ((punch_in.max(0.0)) * sr).round() as usize;
+                let end = ((punch_out.max(0.0)) * sr).round() as usize;
+                let mut sliced = ableton_audio::Mixdown::with_capacity(
+                    ableton_audio::SAMPLE_RATE,
+                    end.saturating_sub(start),
+                );
+                for frame in start..end.min(mix.frames()) {
+                    sliced.left.push(mix.left[frame]);
+                    sliced.right.push(mix.right[frame]);
+                }
+                mix = sliced;
+            }
             let source = PathBuf::from(&set_path).with_file_name(format!(
                 "{}-track{track}.wav",
                 PathBuf::from(&set_path)
@@ -223,10 +266,16 @@ fn main() -> ExitCode {
             if let Err(err) = ableton_audio::write_wav(&source, &mix) {
                 return fail(&err.to_string());
             }
-            let clip = match set.add_clip(track, "Recording", seconds) {
+            let clip_len = punch.map(|(i, o)| (o - i).max(0.0)).unwrap_or(seconds);
+            let clip = match set.add_clip(track, "Recording", clip_len) {
                 Ok(clip) => clip,
                 Err(err) => return fail(&err.to_string()),
             };
+            if let Some((punch_in, _)) = punch {
+                if let Err(err) = set.set_clip_start(clip, punch_in) {
+                    return fail(&err.to_string());
+                }
+            }
             if let Err(err) = set.set_clip_source(clip, Some(source.to_string_lossy().to_string()))
             {
                 return fail(&err.to_string());
@@ -388,6 +437,57 @@ fn main() -> ExitCode {
                 Err(err) => fail(&err.to_string()),
             }
         }
+        "demo" => {
+            let Some(path) = args.next() else {
+                return usage();
+            };
+            match build_demo(PathBuf::from(&path)) {
+                Ok(summary) => {
+                    println!("{path}: {summary}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err),
+            }
+        }
+        "plugin-scan-folder" => {
+            let Some(dir) = args.next() else {
+                return usage();
+            };
+            let root = std::path::Path::new(&dir);
+            if !root.is_dir() {
+                return fail(&format!("{dir} is not a folder"));
+            }
+            let items = ableton_model::library::index(root);
+            let mut scanned = 0usize;
+            let mut found = 0usize;
+            for item in &items {
+                let lower = item.name.to_ascii_lowercase();
+                if !(lower.ends_with(".clap")
+                    || lower.ends_with(".so")
+                    || lower.ends_with(".dll")
+                    || lower.ends_with(".dylib"))
+                {
+                    continue;
+                }
+                scanned += 1;
+                match ableton_clap_host::HostedPlugin::scan(&item.path) {
+                    Ok(list) => {
+                        for plugin in &list {
+                            println!(
+                                "{}\t{}\t{}\t{}",
+                                plugin.id, plugin.name, plugin.vendor, plugin.version
+                            );
+                            found += 1;
+                        }
+                    }
+                    Err(err) => {
+                        println!("skip {}\t{err}", item.path.display());
+                    }
+                }
+            }
+            println!("-- {found} plugin(s) in {scanned} file(s) under {dir}");
+            ExitCode::SUCCESS
+        }
         "audio-info" => match ableton_audio::device::probe() {
             Ok(info) => {
                 println!(
@@ -420,6 +520,132 @@ fn usage() -> ExitCode {
 fn fail(err: &str) -> ExitCode {
     eprintln!("ableton-cli: {err}");
     ExitCode::FAILURE
+}
+
+/// Build the demo song: a generated drums loop, a MIDI bass line, a pad tone,
+/// a return reverb send, a volume fade and a 4-bar loop brace. All audio is
+/// synthesised here; no samples ship with the project.
+fn build_demo(path: PathBuf) -> Result<String, String> {
+    use ableton_model::{Note, TrackKind};
+    let sr = ableton_audio::SAMPLE_RATE;
+    let tempo = 124.0;
+    let beat = 60.0 / tempo;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    // Drums loop: decaying kick sine on every beat, short tick offbeat.
+    let loop_seconds = beat * 4.0;
+    let frames = (loop_seconds * sr as f64).round() as usize;
+    let mut drums = ableton_audio::Mixdown::with_capacity(sr, frames);
+    drums.left.resize(frames, 0.0);
+    drums.right.resize(frames, 0.0);
+    for b in 0..8 {
+        let at = ((b as f64 * beat / 2.0) * sr as f64).round() as usize;
+        let kick = b % 2 == 0;
+        let len = if kick {
+            (0.12 * sr as f64) as usize
+        } else {
+            (0.03 * sr as f64) as usize
+        };
+        let freq = if kick { 150.0 } else { 6000.0 };
+        let amp = if kick { 0.8 } else { 0.3 };
+        for i in 0..len {
+            let idx = at + i;
+            if idx >= frames {
+                break;
+            }
+            let decay = (-(i as f64) / (0.04 * sr as f64)).exp() as f32;
+            let sample = (2.0 * std::f64::consts::PI * freq * i as f64 / sr as f64).sin() as f32
+                * amp
+                * decay;
+            drums.left[idx] += sample;
+            drums.right[idx] += sample;
+        }
+    }
+    let drums_path = dir.join("demo-drums.wav");
+    ableton_audio::write_wav(&drums_path, &drums).map_err(|e| e.to_string())?;
+
+    let (pad, _) = ableton_audio::render_tone(
+        220.0,
+        (loop_seconds * sr as f64).round() as usize,
+        sr,
+        0.35,
+        ableton_audio::BLOCK,
+    );
+    let pad_path = dir.join("demo-pad.wav");
+    ableton_audio::write_wav(&pad_path, &pad).map_err(|e| e.to_string())?;
+
+    let mut set = LiveSet::new();
+    set.set_tempo(tempo).map_err(|e| e.to_string())?;
+    set.edit(|s| s.name = "Demo Song".to_string());
+    set.set_loop(true, 0.0, 16.0).map_err(|e| e.to_string())?;
+
+    let drums_track = set.state().tracks[0].id;
+    set.rename_track(drums_track, "Drums")
+        .map_err(|e| e.to_string())?;
+    let drums_clip = set
+        .add_clip(drums_track, "Drums Loop", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(drums_clip, Some(drums_path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    set.set_clip_warp(drums_clip, tempo)
+        .map_err(|e| e.to_string())?;
+    if let Some(state) = ableton_devices::default_state("utility") {
+        set.add_device(drums_track, state)
+            .map_err(|e| e.to_string())?;
+        set.set_device_param(drums_track, 0, 0, -3.0)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let bass = set.add_track(TrackKind::Midi);
+    set.rename_track(bass, "Bass").map_err(|e| e.to_string())?;
+    let bass_clip = set
+        .add_clip(bass, "Bass Line", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (step, pitch) in [36u8, 36, 39, 41, 36, 36, 43, 41].iter().enumerate() {
+        set.add_note(
+            bass_clip,
+            Note {
+                pitch: *pitch,
+                start: step as f64 * beat / 2.0,
+                duration: beat * 0.45,
+                velocity: 100,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let pad_track = set.add_track(TrackKind::Audio);
+    set.rename_track(pad_track, "Pad")
+        .map_err(|e| e.to_string())?;
+    let pad_clip = set
+        .add_clip(pad_track, "Pad Tone", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(pad_clip, Some(pad_path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    set.add_automation_point(pad_track, "volume", 0.0, 0.0)
+        .map_err(|e| e.to_string())?;
+    set.add_automation_point(pad_track, "volume", loop_seconds, -12.0)
+        .map_err(|e| e.to_string())?;
+
+    let ret = set.add_track(TrackKind::Return);
+    set.rename_track(ret, "Reverb").map_err(|e| e.to_string())?;
+    if let Some(state) = ableton_devices::default_state("reverb") {
+        set.add_device(ret, state).map_err(|e| e.to_string())?;
+    }
+    set.set_send(pad_track, 0, 0.3).map_err(|e| e.to_string())?;
+
+    write_set(path.clone(), &set)?;
+    Ok(format!(
+        "demo song, {} tracks, written to {} (drums {}, pad {})",
+        set.state().tracks.len(),
+        path.display(),
+        drums_path.display(),
+        pad_path.display()
+    ))
 }
 
 fn load(path: &str) -> Result<LiveSet, String> {
