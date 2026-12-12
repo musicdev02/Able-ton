@@ -127,6 +127,12 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 39 | Channel EQ | three-band gain split at 200 Hz / 2 kHz (same split as EQ Three) | 3 bars |
 | 40 | Frequency Shifter | ring modulation by a Frequency carrier, blended by Mix | 2 bars |
 | 41 | Tuner | meter device (passthrough audio; pitch display pending) | Reference bar |
+| 42 | Looper | records Length seconds, then loops it back mixed over the dry signal | 2 bars |
+| 43 | Vinyl Distortion | wear low-pass, hiss and deterministic crackle pops by Amount | 2 bars |
+| 44 | Dynamic Tube | asymmetric biased tanh tube curve by Drive/Tube | 2 bars |
+| 45 | Filter Delay | three-band feedback delays with per-band times (snapshot v1) | 5 bars |
+| 46 | Multiband Dynamics | per-band peak compression over the 200 Hz / 2 kHz split (snapshot v1) | 3 bars |
+| 47 | Pitch Hack | delay read time sawtooths with Depth, bending pitch | 3 bars |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

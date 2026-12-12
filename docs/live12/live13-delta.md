@@ -41,7 +41,7 @@ Target names the milestone that would close the gap.
 | 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | shipped: Settings toggles mixer sections (sends, device slots, mixer, views) | M2 |
 | 27 | Mixer resize | Smoother mixer resizing | shipped: mixer height scales 40–250% via Settings row or Ctrl+Alt+Arrow keys (project binding) | M2 |
 | 28 | Unsolo | Unsolo button on the Main track | shipped: Unsolo button on the Main strip clears every solo | M2 |
-| 29 | Phaser-Flanger | Updated interface | gap | M5 |
+| 29 | Phaser-Flanger | Updated interface | partial: the device ships with LFO allpass DSP; its panel is the generic parameter-bars layout, not the Live 13 interface | M5 |
 | 30 | Push Custom Layouts | Push 3 combines Session, note, XYZ and mixer controls on one page | gap | M13 |
 | 31 | Push Step Sequencer | Step editing on Push 3 with Expressive Step Editing; Push 2 gets the layout without it | gap | M13 |
 | 32 | Push Performance Mixer | Push 3 plays the mixer as an instrument | gap | M13 |

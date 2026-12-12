@@ -240,6 +240,41 @@ pub const FREQSHIFTER_PARAMS: &[ParamSpec] = &[
 
 pub const TUNER_PARAMS: &[ParamSpec] = &[p("Reference", "Hz", 415.0, 466.0, 440.0)];
 
+pub const LOOPER_PARAMS: &[ParamSpec] = &[
+    p("Length", "s", 0.1, 1.0, 0.5),
+    p("Mix", "%", 0.0, 100.0, 100.0),
+];
+
+pub const VINYL_PARAMS: &[ParamSpec] = &[
+    p("Amount", "%", 0.0, 100.0, 50.0),
+    p("Wear", "%", 0.0, 100.0, 50.0),
+];
+
+pub const DYNAMICTUBE_PARAMS: &[ParamSpec] = &[
+    p("Drive", "dB", 0.0, 36.0, 12.0),
+    p("Tube", "%", 0.0, 100.0, 50.0),
+];
+
+pub const FILTERDELAY_PARAMS: &[ParamSpec] = &[
+    p("Low Time", "ms", 1.0, 2000.0, 375.0),
+    p("Mid Time", "ms", 1.0, 2000.0, 500.0),
+    p("High Time", "ms", 1.0, 2000.0, 250.0),
+    p("Feedback", "%", 0.0, 95.0, 35.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 50.0),
+];
+
+pub const MULTIBANDDYN_PARAMS: &[ParamSpec] = &[
+    p("Threshold", "dB", -60.0, 0.0, -18.0),
+    p("Ratio", ":1", 1.0, 20.0, 4.0),
+    p("Makeup", "dB", 0.0, 24.0, 0.0),
+];
+
+pub const PITCHHACK_PARAMS: &[ParamSpec] = &[
+    p("Time", "ms", 10.0, 2000.0, 250.0),
+    p("Depth", "%", 0.0, 100.0, 50.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -495,6 +530,42 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Audio Effects",
         params: TUNER_PARAMS,
     },
+    DeviceSpec {
+        id: "looper",
+        name: "Looper",
+        category: "Audio Effects",
+        params: LOOPER_PARAMS,
+    },
+    DeviceSpec {
+        id: "vinyl",
+        name: "Vinyl Distortion",
+        category: "Audio Effects",
+        params: VINYL_PARAMS,
+    },
+    DeviceSpec {
+        id: "dynamictube",
+        name: "Dynamic Tube",
+        category: "Audio Effects",
+        params: DYNAMICTUBE_PARAMS,
+    },
+    DeviceSpec {
+        id: "filterdelay",
+        name: "Filter Delay",
+        category: "Audio Effects",
+        params: FILTERDELAY_PARAMS,
+    },
+    DeviceSpec {
+        id: "multibanddyn",
+        name: "Multiband Dynamics",
+        category: "Audio Effects",
+        params: MULTIBANDDYN_PARAMS,
+    },
+    DeviceSpec {
+        id: "pitchhack",
+        name: "Pitch Hack",
+        category: "Audio Effects",
+        params: PITCHHACK_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -610,6 +681,12 @@ impl Processor {
             "channeleq" => self.eq3(left, right, frames, sample_rate),
             "freqshifter" => self.freqshifter(left, right, frames, sample_rate),
             "tuner" => {}
+            "looper" => self.looper(left, right, frames, sample_rate),
+            "vinyl" => self.vinyl(left, right, frames),
+            "dynamictube" => self.dynamictube(left, right, frames),
+            "filterdelay" => self.filterdelay(left, right, frames, sample_rate),
+            "multibanddyn" => self.multibanddyn(left, right, frames, sample_rate),
+            "pitchhack" => self.pitchhack(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -879,6 +956,217 @@ impl Processor {
             left[i] = left[i] * (1.0 - mix) + left[i] * carrier * mix;
             right[i] = right[i] * (1.0 - mix) + right[i] * carrier * mix;
             self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
+    }
+
+    fn looper(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Record Length seconds from the input, then play that loop back
+        // mixed under/over the dry signal. State persists across blocks:
+        // phase counts total frames processed, buffer holds the loop.
+        let loop_len = (((self.values[0].clamp(0.1, 1.0)) * sample_rate as f32).round() as usize)
+            .clamp(1, 48_000);
+        let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let len = self.buffer.len();
+        for i in 0..frames {
+            let processed = self.phase as usize;
+            if processed < loop_len {
+                let w = (processed * 2) % len;
+                self.buffer[w] = left[i];
+                self.buffer[(w + 1) % len] = right[i];
+            } else {
+                let seq = (processed - loop_len) % loop_len;
+                let r = (seq * 2) % len;
+                let held_l = self.buffer[r];
+                let held_r = self.buffer[(r + 1) % len];
+                left[i] = left[i] * (1.0 - mix) + held_l * mix;
+                right[i] = right[i] * (1.0 - mix) + held_r * mix;
+            }
+            self.phase += 1.0;
+        }
+    }
+
+    fn vinyl(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        // Low-pass wear, hiss, and sparse deterministic crackle pops.
+        let amount = (self.values[0] / 100.0).clamp(0.0, 1.0);
+        let wear = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let cutoff = 8000.0 - wear * 6500.0;
+        let a = 1.0 - (-std::f32::consts::TAU * cutoff / 44_100.0).exp();
+        for i in 0..frames {
+            self.phase += 1.0;
+            let n = self.phase as u64;
+            let mut h = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h ^= h >> 29;
+            let noise = ((h >> 11) as f32 / (1u64 << 53) as f32) * 2.0 - 1.0;
+            let crackle = if h % 997 < 7 { noise * amount } else { 0.0 };
+            for (ch, lp) in self.lp.iter_mut().enumerate() {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                *lp += a * (input - *lp);
+                let out = *lp + noise * amount * 0.08 + crackle;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn dynamictube(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        // Asymmetric tube curve: tanh with a bias offset, DC removed.
+        let drive = db_to_gain(self.values[0]);
+        let tube = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let bias = tube * 0.6;
+        let norm = 1.0 / drive.sqrt().max(1.0);
+        let offset = bias.tanh();
+        for i in 0..frames {
+            for slot in [&mut left[i], &mut right[i]] {
+                *slot = ((*slot * drive + bias).tanh() - offset) * norm * (1.0 + tube);
+            }
+        }
+    }
+
+    fn filterdelay(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Three-band feedback delays computed from a snapshot of this block
+        // (v1: taps do not carry feedback across process calls).
+        let sr = sample_rate as f32;
+        let times = [
+            self.values[0].clamp(1.0, 2000.0),
+            self.values[1].clamp(1.0, 2000.0),
+            self.values[2].clamp(1.0, 2000.0),
+        ];
+        let feedback = (self.values[3] / 100.0).clamp(0.0, 0.95);
+        let mix = (self.values[4] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+        let mut bands_l: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut bands_r: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut lp_low = [0.0f32; 2];
+        let mut lp_high = [0.0f32; 2];
+        for i in 0..frames {
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                lp_low[ch] += a_low * (input - lp_low[ch]);
+                lp_high[ch] += a_high * (input - lp_high[ch]);
+                let band = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
+                for b in 0..3 {
+                    if ch == 0 {
+                        bands_l[b][i] = band[b];
+                    } else {
+                        bands_r[b][i] = band[b];
+                    }
+                }
+            }
+        }
+        let delayed = |band: &[f32], i: usize, delay: usize| -> f32 {
+            if i >= delay && delay > 0 {
+                band[i - delay] * feedback
+            } else {
+                0.0
+            }
+        };
+        for i in 0..frames {
+            let mut out_l = 0.0f32;
+            let mut out_r = 0.0f32;
+            for b in 0..3 {
+                let d = (((times[b] / 1000.0) * sr).round() as usize).max(1);
+                out_l += bands_l[b][i] + delayed(&bands_l[b], i, d);
+                out_r += bands_r[b][i] + delayed(&bands_r[b], i, d);
+            }
+            left[i] = left[i] * (1.0 - mix) + out_l * mix;
+            right[i] = right[i] * (1.0 - mix) + out_r * mix;
+        }
+    }
+
+    fn multibanddyn(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Per-band peak compression over snapshot bands (v1 within-call).
+        let sr = sample_rate as f32;
+        let threshold = db_to_gain(self.values[0]);
+        let ratio = self.values[1].max(1.0);
+        let makeup = db_to_gain(self.values[2]);
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+        let mut bands_l: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut bands_r: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut lp_low = [0.0f32; 2];
+        let mut lp_high = [0.0f32; 2];
+        for i in 0..frames {
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                lp_low[ch] += a_low * (input - lp_low[ch]);
+                lp_high[ch] += a_high * (input - lp_high[ch]);
+                let band = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
+                for b in 0..3 {
+                    if ch == 0 {
+                        bands_l[b][i] = band[b];
+                    } else {
+                        bands_r[b][i] = band[b];
+                    }
+                }
+            }
+        }
+        for b in 0..3 {
+            let mut env = 0.0f32;
+            let attack = (-1.0 / (sr * 0.01).max(1.0)).exp();
+            let release = (-1.0 / (sr * 0.12).max(1.0)).exp();
+            for i in 0..frames {
+                let level = bands_l[b][i].abs().max(bands_r[b][i].abs());
+                let coeff = if level > env { attack } else { release };
+                env = coeff * env + (1.0 - coeff) * level;
+                let gain = if env > threshold && env > 0.0 {
+                    (threshold + (env - threshold) / ratio) / env * makeup
+                } else {
+                    makeup
+                };
+                bands_l[b][i] *= gain;
+                bands_r[b][i] *= gain;
+            }
+        }
+        for i in 0..frames {
+            left[i] = bands_l[0][i] + bands_l[1][i] + bands_l[2][i];
+            right[i] = bands_r[0][i] + bands_r[1][i] + bands_r[2][i];
+        }
+    }
+
+    fn pitchhack(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // A delay whose read time sawtooths between Time and Time*(1+Depth),
+        // bending pitch as the read pointer sweeps the buffer.
+        let base = (((self.values[0].clamp(10.0, 2000.0) / 1000.0) * sample_rate as f32).round()
+            as usize)
+            .clamp(1, 4000);
+        let depth = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let len = self.buffer.len();
+        let sweep = (base as f32 * depth).max(1.0);
+        for i in 0..frames {
+            let frac = self.phase / std::f32::consts::TAU;
+            let delay = (base as f32 + sweep * frac).round() as usize;
+            let read = (self.write + len - delay * 2) % len;
+            let dl = self.buffer[read];
+            let dr = self.buffer[(read + 1) % len];
+            self.buffer[self.write] = left[i];
+            self.buffer[(self.write + 1) % len] = right[i];
+            left[i] = left[i] * (1.0 - mix) + dl * mix;
+            right[i] = right[i] * (1.0 - mix) + dr * mix;
+            self.write = (self.write + 2) % len;
+            self.phase = (self.phase + 0.01) % std::f32::consts::TAU;
         }
     }
 
@@ -1402,7 +1690,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 41);
+        assert_eq!(DEVICES.len(), 47);
     }
 
     #[test]
@@ -1748,6 +2036,52 @@ mod tests {
         assert!(rms(&shifted) > 0.01 && rms(&shifted) < rms(&tone) * 0.9);
         // Tuner is a meter: passthrough.
         assert_eq!(run("tuner", &[], &tone), tone);
+    }
+
+    #[test]
+    fn looper_vinyl_tube_filterdelay_multibanddyn_pitchhack_behave() {
+        // Looper across two process calls: first pass records, second repeats.
+        let mut impulse = vec![0.0f32; 44_100];
+        impulse[0] = 0.8;
+        let mut state = default_state("looper").unwrap();
+        state.values = vec![0.1, 100.0];
+        let mut p = Processor::new(&state).unwrap();
+        let mut l1 = impulse[..22050].to_vec();
+        let mut r1 = l1.clone();
+        p.process(&mut l1, &mut r1, 44_100);
+        let mut l2 = vec![0.0f32; 22050];
+        let mut r2 = l2.clone();
+        p.process(&mut l2, &mut r2, 44_100);
+        // Loop is 0.1 s (4410 frames): repeats inside the second call.
+        assert!(l2[4410].abs() > 0.5, "loop repeat at {}", l2[4410]);
+
+        let tone = sine(8000, 440.0, 44_100);
+        let vinyl = run("vinyl", &[(0, 80.0), (1, 80.0)], &tone);
+        assert!(vinyl.iter().all(|x| x.is_finite()));
+        assert_ne!(vinyl, tone);
+        let tube = run("dynamictube", &[(0, 24.0), (1, 80.0)], &tone);
+        assert!(tube.iter().all(|x| x.is_finite() && x.abs() <= 1.2));
+        assert_ne!(tube, tone);
+        // Filter Delay: impulse echoes near the mid time (500 ms default set here).
+        let echoed = run(
+            "filterdelay",
+            &[(0, 100.0), (1, 100.0), (2, 100.0), (3, 80.0), (4, 100.0)],
+            &impulse,
+        );
+        assert!(echoed[4410].abs() > 0.1, "filter echo at {}", echoed[4410]);
+        // Multiband Dynamics compresses a loud band more than a quiet one.
+        let loud = sine(20_000, 440.0, 44_100);
+        let quiet = sine(20_000, 440.0, 44_100)
+            .iter()
+            .map(|x| x * 0.05)
+            .collect::<Vec<_>>();
+        let loud_out = run("multibanddyn", &[(0, -20.0), (1, 8.0)], &loud);
+        let quiet_out = run("multibanddyn", &[(0, -20.0), (1, 8.0)], &quiet);
+        assert!(rms(&loud_out) / rms(&loud) < rms(&quiet_out) / rms(&quiet));
+        // Pitch Hack bends the signal away from dry at full mix.
+        let hacked = run("pitchhack", &[(2, 100.0)], &tone);
+        assert_ne!(hacked, tone);
+        assert!(hacked.iter().all(|x| x.is_finite()));
     }
 
     #[test]
