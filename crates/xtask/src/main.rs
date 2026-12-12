@@ -147,6 +147,8 @@ fn layers(root: &Path) -> ExitCode {
             "devices",
             &["ableton-ui", "eframe", "egui", "ableton-audio"][..],
         ),
+        ("link", &["ableton-ui", "eframe", "egui"][..]),
+        ("push", &["ableton-ui", "eframe", "egui"][..]),
     ] {
         let manifest = read(root.join(format!("crates/{name}/Cargo.toml")));
         for bad in forbidden {

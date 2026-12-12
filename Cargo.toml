@@ -12,6 +12,8 @@ members = [
     "crates/clap-host",
     "crates/clap-stub",
     "crates/clap-worker",
+    "crates/link",
+    "crates/push",
     "crates/app",
     "crates/xtask",
 ]
@@ -32,6 +34,8 @@ ableton-devices = { path = "crates/devices" }
 ableton-midi = { path = "crates/midi" }
 ableton-clap-abi = { path = "crates/clap-abi" }
 ableton-clap-host = { path = "crates/clap-host" }
+ableton-link = { path = "crates/link" }
+ableton-push = { path = "crates/push" }
 cpal = "0.15"
 libloading = "0.8"
 flate2 = "1"

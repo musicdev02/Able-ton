@@ -26,8 +26,10 @@ dependencies = [
  "ableton-clap-host",
  "ableton-commands",
  "ableton-devices",
+ "ableton-link",
  "ableton-midi",
  "ableton-model",
+ "ableton-push",
  "ableton-theme",
  "ableton-ui",
  "eframe",
@@ -88,6 +90,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ableton-link"
+version = "0.1.0"
+
+[[package]]
 name = "ableton-midi"
 version = "0.1.0"
 dependencies = [
@@ -102,6 +108,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "ableton-push"
+version = "0.1.0"
 
 [[package]]
 name = "ableton-theme"

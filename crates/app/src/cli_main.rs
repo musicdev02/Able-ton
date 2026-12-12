@@ -37,6 +37,8 @@ Usage: ableton-cli <verb> [args]
                       apply a MIDI effect to a clip (arpeggiator, chord, delay,
                       length, pitch, random, scale, velocity)
   audio-info          print the default output device, or why there is none
+  link-check          sync two local sessions over loopback UDP and report
+  push-map <note>     print the surface event for a pad note number
   library <dir> [query]
                       list audio, MIDI and Set files under a folder
   plugin-scan <file.clap>
@@ -566,6 +568,56 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(err) => fail(&err),
+            }
+        }
+        "link-check" => {
+            let mut a = match ableton_link::Session::bind("127.0.0.1:0") {
+                Ok(s) => s,
+                Err(err) => return fail(&err.to_string()),
+            };
+            let mut b = match ableton_link::Session::bind("127.0.0.1:0") {
+                Ok(s) => s,
+                Err(err) => return fail(&err.to_string()),
+            };
+            a.set_tempo(140.0);
+            b.set_tempo(90.0);
+            let Some(b_addr) = b.local_addr() else {
+                return fail("no loopback address");
+            };
+            let sent = std::time::Instant::now();
+            if let Err(err) = a.send_beat(b_addr, 32.0, true) {
+                return fail(&err.to_string());
+            }
+            match b.recv_beat(std::time::Duration::from_millis(500)) {
+                Some((packet, received)) => {
+                    let transit_ms = received.duration_since(sent).as_secs_f64() * 1000.0;
+                    let extrapolated = ableton_link::beat_at(
+                        &packet,
+                        received,
+                        received + std::time::Duration::from_millis(500),
+                    );
+                    println!(
+                        "link-check: tempo {:.0} (adopted {:.0}), beat {:.1} -> {:.3} after 0.5 s, transit {:.3} ms",
+                        packet.tempo, b.tempo, packet.beat, extrapolated, transit_ms
+                    );
+                    ExitCode::SUCCESS
+                }
+                None => fail("no sync packet received on loopback"),
+            }
+        }
+        "push-map" => {
+            let Some(note) = args.next().and_then(|s| s.parse::<u8>().ok()) else {
+                return usage();
+            };
+            match ableton_push::decode_midi(&[0x90, note, 100]) {
+                Some(event) => {
+                    println!("note {note}: {event:?} -> {}", event.command_id());
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    println!("note {note}: no surface mapping");
+                    ExitCode::SUCCESS
+                }
             }
         }
         "audio-info" => match ableton_audio::device::probe() {
