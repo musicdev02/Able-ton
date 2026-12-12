@@ -17,6 +17,8 @@ Usage: ableton-cli <verb> [args]
                       example: exec song.ablt track.add_audio
                       example: exec song.ablt set.tempo 96
   check               verify the command registry is complete
+  render <out.wav> [seconds] [freq]
+                      offline render of a reference tone and print peak/RMS
 ";
 
 fn main() -> ExitCode {
@@ -68,6 +70,35 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => fail(&err),
+            }
+        }
+        "render" => {
+            let Some(path) = args.next() else {
+                return usage();
+            };
+            let seconds: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(3.0);
+            let freq: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1000.0);
+            let frames = (seconds * ableton_audio::SAMPLE_RATE as f64).round() as usize;
+            let (mix, stats) = ableton_audio::render_tone(
+                freq,
+                frames,
+                ableton_audio::SAMPLE_RATE,
+                0.5,
+                ableton_audio::BLOCK,
+            );
+            match ableton_audio::write_wav(&PathBuf::from(&path), &mix) {
+                Ok(()) => {
+                    println!(
+                        "{path}: {:.2} s, {freq} Hz, peak {:.3}, rms {:.3}, blocks {}, underruns {}",
+                        seconds,
+                        mix.peak(),
+                        mix.rms(),
+                        stats.blocks,
+                        stats.underruns
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err.to_string()),
             }
         }
         "check" => {
