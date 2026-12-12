@@ -786,6 +786,16 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             cutoff: value(0).clamp(100.0, 12000.0),
             gain: db_gain(value(1)),
         }),
+        // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
+        "impulse" => {
+            let start = value(0).clamp(0.0, 100.0);
+            let end = (start + value(1).clamp(1.0, 100.0)).clamp(start + 1.0, 100.0);
+            Some(Voice::Simpler {
+                start,
+                end,
+                gain: db_gain(value(2)),
+            })
+        }
         // Instrument Rack: descend into its chain for the first instrument.
         "instrrack" => device.chain.iter().find_map(voice_from_device),
         _ => None,
@@ -2260,6 +2270,40 @@ mod tests {
         let plain = build("operator", &[(1, 0.0)]);
         assert_ne!(racked.left, plain.left);
         assert!(racked.peak() > 0.05);
+    }
+
+    #[test]
+    fn impulse_plays_its_slice_like_simpler() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |device: &str, values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state(device).unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let impulse = build("impulse", &[]);
+        let simpler = build("simpler", &[]);
+        assert!(impulse.peak() > 0.05);
+        // Same slice defaults (0..100%) -> same voice rendering.
+        assert_eq!(impulse.left, simpler.left);
+        let shortened = build("impulse", &[(1, 25.0)]);
+        assert_ne!(shortened.left, impulse.left);
     }
 
     #[test]

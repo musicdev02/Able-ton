@@ -86,7 +86,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | # | Device | DSP | Panel |
 |---|---|---|---|
 | 1 | Audio Effect Rack | runs its chain, then Volume | chain cells |
-| 2 | Utility | gain and pan | Gain, Pan, Width bars |
+| 2 | Utility | gain, pan, mid/side width, DC offset, right-channel phase invert | Gain, Pan, Width, DC, Phase bars |
 | 3 | EQ Eight | one peaking biquad per band (Q=1), cascaded | 8 gain bars |
 | 4 | Compressor | peak detector, attack, release, makeup | 5 bars |
 | 5 | Glue Compressor | same detector with its own defaults | 3 bars |
@@ -143,6 +143,13 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 55 | Hybrid Reverb | generated-noise convolution (capped taps) blended with the algorithmic tail | 3 bars |
 | 56 | Vocoder | four-band ring modulation by internal carriers (no sidechain in this engine) | 2 bars |
 | 57 | Shifter | dual-tap crossfading delay harmonizer by Pitch semitones | 3 bars |
+| 58 | Pedal | cubic soft clip into a Tone low-pass with Level trim | 3 bars |
+| 59 | Resonators | bank of four feedback combs at f/2f/3f/4f (snapshot v1) | 3 bars |
+| 60 | Spectral Blur | three bands delayed by increasing Blur amounts (smear v1) | 2 bars |
+| 61 | Spectral Resonator | feedback comb tuned to Frequency transposed by Pitch | 4 bars |
+| 62 | Spectrum | analyser meter (passthrough audio) | Tilt bar |
+| 63 | External Audio Effect | outboard-loop staging gains (transparent headlessly) | 2 bars |
+| 64 | Impulse | one-shot slice voice over Start..Start+Length, like Simpler | instrument |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

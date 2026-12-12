@@ -60,6 +60,8 @@ pub const UTILITY_PARAMS: &[ParamSpec] = &[
     p("Gain", "dB", -35.0, 35.0, 0.0),
     p("Pan", "", -1.0, 1.0, 0.0),
     p("Width", "%", 0.0, 200.0, 100.0),
+    p("DC", "%", -100.0, 100.0, 0.0),
+    p("Phase", "", 0.0, 1.0, 0.0),
 ];
 
 pub const SATURATOR_PARAMS: &[ParamSpec] = &[
@@ -321,6 +323,43 @@ pub const SHIFTER_PARAMS: &[ParamSpec] = &[
     p("Pitch", "st", -12.0, 12.0, 0.0),
     p("Window", "ms", 10.0, 200.0, 50.0),
     p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+];
+
+pub const PEDAL_PARAMS: &[ParamSpec] = &[
+    p("Drive", "dB", 0.0, 36.0, 18.0),
+    p("Tone", "Hz", 500.0, 12000.0, 4000.0),
+    p("Level", "dB", -24.0, 12.0, 0.0),
+];
+
+pub const RESONATORS_PARAMS: &[ParamSpec] = &[
+    p("Frequency", "Hz", 50.0, 2000.0, 220.0),
+    p("Decay", "%", 0.0, 95.0, 60.0),
+    p("Mix", "%", 0.0, 100.0, 50.0),
+];
+
+pub const SPECTRALBLUR_PARAMS: &[ParamSpec] = &[
+    p("Blur", "ms", 1.0, 500.0, 100.0),
+    p("Mix", "%", 0.0, 100.0, 50.0),
+];
+
+pub const SPECTRALRESONATOR_PARAMS: &[ParamSpec] = &[
+    p("Frequency", "Hz", 50.0, 2000.0, 220.0),
+    p("Pitch", "st", -12.0, 12.0, 0.0),
+    p("Decay", "%", 0.0, 95.0, 60.0),
+    p("Mix", "%", 0.0, 100.0, 50.0),
+];
+
+pub const SPECTRUM_PARAMS: &[ParamSpec] = &[p("Tilt", "dB", -12.0, 12.0, 0.0)];
+
+pub const EXTERNALAUDIO_PARAMS: &[ParamSpec] = &[
+    p("Input Gain", "dB", -35.0, 6.0, 0.0),
+    p("Output Gain", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const IMPULSE_PARAMS: &[ParamSpec] = &[
+    p("Start", "%", 0.0, 100.0, 0.0),
+    p("Length", "%", 1.0, 100.0, 100.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
 ];
 
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
@@ -674,6 +713,48 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Audio Effects",
         params: SHIFTER_PARAMS,
     },
+    DeviceSpec {
+        id: "pedal",
+        name: "Pedal",
+        category: "Audio Effects",
+        params: PEDAL_PARAMS,
+    },
+    DeviceSpec {
+        id: "resonators",
+        name: "Resonators",
+        category: "Audio Effects",
+        params: RESONATORS_PARAMS,
+    },
+    DeviceSpec {
+        id: "spectralblur",
+        name: "Spectral Blur",
+        category: "Audio Effects",
+        params: SPECTRALBLUR_PARAMS,
+    },
+    DeviceSpec {
+        id: "spectralresonator",
+        name: "Spectral Resonator",
+        category: "Audio Effects",
+        params: SPECTRALRESONATOR_PARAMS,
+    },
+    DeviceSpec {
+        id: "spectrum",
+        name: "Spectrum",
+        category: "Audio Effects",
+        params: SPECTRUM_PARAMS,
+    },
+    DeviceSpec {
+        id: "externalaudio",
+        name: "External Audio Effect",
+        category: "Audio Effects",
+        params: EXTERNALAUDIO_PARAMS,
+    },
+    DeviceSpec {
+        id: "impulse",
+        name: "Impulse",
+        category: "Instruments",
+        params: IMPULSE_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -800,6 +881,12 @@ impl Processor {
             "hybridreverb" => self.hybridreverb(left, right, frames, sample_rate),
             "vocoder" => self.vocoder(left, right, frames, sample_rate),
             "shifter" => self.shifter(left, right, frames, sample_rate),
+            "pedal" => self.pedal(left, right, frames, sample_rate),
+            "resonators" => self.resonators(left, right, frames, sample_rate),
+            "spectralblur" => self.spectralblur(left, right, frames, sample_rate),
+            "spectralresonator" => self.spectralresonator(left, right, frames, sample_rate),
+            "spectrum" => {}
+            "externalaudio" => self.externalaudio(left, right, frames),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -1473,6 +1560,159 @@ impl Processor {
         }
     }
 
+    fn pedal(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Cubic soft clip (pedal-style) into a tone low-pass, then Level.
+        let drive = db_to_gain(self.values[0]);
+        let tone = self.values[1].clamp(100.0, sample_rate as f32 * 0.45);
+        let a = 1.0 - (-std::f32::consts::TAU * tone / sample_rate as f32).exp();
+        let level = db_to_gain(self.values[2]);
+        for i in 0..frames {
+            for (ch, lp) in self.lp.iter_mut().enumerate() {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let x = (input * drive).clamp(-1.5, 1.5);
+                let clipped = 1.5 * (x - x * x * x / 3.0);
+                *lp += a * (clipped - *lp);
+                let out = *lp * level;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn resonators(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Bank of feedback combs at f, 2f, 3f, 4f over a snapshot (v1
+        // within-call feedback, like Filter Delay).
+        let freq = self.values[0].clamp(50.0, 2000.0);
+        let feedback = (self.values[1] / 100.0).clamp(0.0, 0.95);
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let sr = sample_rate as f64;
+        let mut delays = Vec::new();
+        let mut lines: Vec<Vec<f32>> = Vec::new();
+        for k in 1..=4usize {
+            let d = ((sr / (freq as f64 * k as f64)).round() as usize).max(1);
+            delays.push(d);
+            lines.push(vec![0.0f32; d]);
+        }
+        for i in 0..frames {
+            let mid = (left[i] + right[i]) * 0.5;
+            let mut wet = 0.0f32;
+            for (line, delay) in lines.iter_mut().zip(delays.iter()) {
+                let idx = i % *delay;
+                let y = mid + line[idx] * feedback;
+                line[idx] = y;
+                wet += y;
+            }
+            wet *= 0.25;
+            left[i] = left[i] * (1.0 - mix) + wet * mix;
+            right[i] = right[i] * (1.0 - mix) + wet * mix;
+        }
+    }
+
+    fn spectralblur(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Spectral smear v1: three bands delayed by increasing amounts
+        // (Blur/2, Blur, Blur*3/2), so transients spread across time.
+        let blur = (((self.values[0].clamp(1.0, 500.0) / 1000.0) * sample_rate as f32).round()
+            as usize)
+            .max(1);
+        let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let sr = sample_rate as f32;
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+        let src_l: Vec<f32> = left.to_vec();
+        let src_r: Vec<f32> = right.to_vec();
+        let mut bands_l: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut bands_r: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut lp_low = [0.0f32; 2];
+        let mut lp_high = [0.0f32; 2];
+        for i in 0..frames {
+            for ch in 0..2 {
+                let input = if ch == 0 { src_l[i] } else { src_r[i] };
+                lp_low[ch] += a_low * (input - lp_low[ch]);
+                lp_high[ch] += a_high * (input - lp_high[ch]);
+                let band = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
+                for b in 0..3 {
+                    if ch == 0 {
+                        bands_l[b][i] = band[b];
+                    } else {
+                        bands_r[b][i] = band[b];
+                    }
+                }
+            }
+        }
+        for i in 0..frames {
+            let mut wet_l = 0.0f32;
+            let mut wet_r = 0.0f32;
+            for b in 0..3 {
+                let d = blur * (b + 1) / 2;
+                if i >= d {
+                    wet_l += bands_l[b][i - d];
+                    wet_r += bands_r[b][i - d];
+                }
+            }
+            left[i] = left[i] * (1.0 - mix) + wet_l * mix;
+            right[i] = right[i] * (1.0 - mix) + wet_r * mix;
+        }
+    }
+
+    fn spectralresonator(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Resonant comb tuned to Frequency transposed by Pitch semitones;
+        // output is the ringing tail blended by Mix.
+        let st = self.values[1].clamp(-12.0, 12.0);
+        let freq = (self.values[0].clamp(50.0, 2000.0) as f64 * 2f64.powf(st as f64 / 12.0))
+            .clamp(20.0, 4000.0);
+        let decay = (self.values[2] / 100.0).clamp(0.0, 0.95);
+        let mix = (self.values[3] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let period = ((sample_rate as f64 / freq).round() as usize).clamp(1, 2000);
+        let len = self.buffer.len();
+        for i in 0..frames {
+            let read = (self.write + len - period * 2) % len;
+            let dl = self.buffer[read];
+            let dr = self.buffer[(read + 1) % len];
+            self.buffer[self.write] = left[i] * 0.5 + dl * decay;
+            self.buffer[(self.write + 1) % len] = right[i] * 0.5 + dr * decay;
+            left[i] = left[i] * (1.0 - mix) + dl * mix;
+            right[i] = right[i] * (1.0 - mix) + dr * mix;
+            self.write = (self.write + 2) % len;
+        }
+    }
+
+    fn externalaudio(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        // Outboard loop stand-in: input/output staging gains. In a real
+        // session the signal leaves and returns through the interface;
+        // headlessly the loop is transparent between the two gains.
+        let in_gain = db_to_gain(self.values[0]);
+        let out_gain = db_to_gain(self.values[1]);
+        let gain = in_gain * out_gain;
+        for i in 0..frames {
+            left[i] *= gain;
+            right[i] *= gain;
+        }
+    }
+
     /// Our own patcher host (the clean-room Max-for-Live equivalent):
     /// a named serial node chain between input and output gain stages.
     /// Nodes are the chain devices; graph branching is a recorded gap.
@@ -1501,12 +1741,19 @@ impl Processor {
         } else {
             (1.0 - pan, 1.0)
         };
+        // DC offset stage and right-channel phase invert (catalog row:
+        // Utility is gain, pan, mono/width, DC and phase).
+        let dc = self.values.get(3).copied().unwrap_or(0.0) / 100.0 * 0.25;
+        let invert = self.values.get(4).copied().unwrap_or(0.0) > 0.5;
         for i in 0..frames {
             // Mid/side width before gain and pan: 100% is unchanged, 0% is mono.
             let mid = (left[i] + right[i]) * 0.5;
             let side = (left[i] - right[i]) * 0.5 * width;
-            left[i] = (mid + side) * gain * gl;
-            right[i] = (mid - side) * gain * gr;
+            left[i] = (mid + side + dc) * gain * gl;
+            right[i] = (mid - side + dc) * gain * gr;
+            if invert {
+                right[i] = -right[i];
+            }
         }
     }
 
@@ -2004,7 +2251,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 57);
+        assert_eq!(DEVICES.len(), 64);
     }
 
     #[test]
@@ -2440,6 +2687,71 @@ mod tests {
         let zero = run("shifter", &[(0, 0.0), (2, 100.0)], &tone);
         let ratio = rms(&zero[4000..]) / rms(&tone[4000..]);
         assert!(ratio > 0.7 && ratio < 1.4, "zero-shift ratio {ratio}");
+    }
+
+    #[test]
+    fn pedal_resonators_blur_spectral_and_external_behave() {
+        let tone = sine(8000, 440.0, 44_100);
+        // Pedal: cubic clip bounds loud input, level trims it back down.
+        let loud = sine(8000, 220.0, 44_100)
+            .iter()
+            .map(|x| x * 1.8)
+            .collect::<Vec<_>>();
+        let pedaled = run("pedal", &[(0, 24.0), (2, -6.0)], &loud);
+        assert!(pedaled.iter().all(|x| x.is_finite()));
+        assert!(
+            pedaled.iter().all(|x| x.abs() <= 0.8),
+            "peak {}",
+            pedaled.iter().fold(0.0f32, |a, x| a.max(x.abs()))
+        );
+        // Resonators: burst at the base frequency rings in the tail.
+        let mut burst = vec![0.0f32; 22_050];
+        for (i, x) in burst.iter_mut().take(2205).enumerate() {
+            *x = (std::f32::consts::TAU * 220.0 * i as f32 / 44_100.0).sin() * 0.8;
+        }
+        let ringing = run("resonators", &[(0, 220.0), (1, 90.0), (2, 100.0)], &burst);
+        assert!(
+            rms(&ringing[11_025..]) > 0.001,
+            "tail {}",
+            rms(&ringing[11_025..])
+        );
+        // Spectral Blur: impulse energy appears at the band delays, smeared.
+        let mut impulse = vec![0.0f32; 22_050];
+        impulse[0] = 0.8;
+        let blurred = run("spectralblur", &[(0, 100.0), (1, 100.0)], &impulse);
+        assert!(blurred.iter().all(|x| x.is_finite()));
+        assert!(
+            rms(&blurred[2000..8000]) > 0.001,
+            "smeared {}",
+            rms(&blurred[2000..8000])
+        );
+        // Spectral Resonator rings at its tuned pitch.
+        let spec = run(
+            "spectralresonator",
+            &[(0, 220.0), (1, 0.0), (2, 90.0), (3, 100.0)],
+            &burst,
+        );
+        assert!(
+            rms(&spec[11_025..]) > 0.003,
+            "spec tail {}",
+            rms(&spec[11_025..])
+        );
+        // Spectrum is a meter: passthrough.
+        assert_eq!(run("spectrum", &[(0, 6.0)], &tone), tone);
+        // External Audio Effect staging gains multiply through.
+        let staged = run("externalaudio", &[(0, -6.0), (1, -6.0)], &tone);
+        let ratio = rms(&staged) / rms(&tone);
+        assert!((ratio - 0.25).abs() < 0.02, "staging ratio {ratio}");
+        // Utility DC offset and phase invert (catalog row completion).
+        let mut state = default_state("utility").unwrap();
+        state.values = vec![0.0, 0.0, 100.0, 100.0, 1.0];
+        let mut p = Processor::new(&state).unwrap();
+        let mut l = vec![0.0f32; 100];
+        let mut r = vec![0.0f32; 100];
+        p.process(&mut l, &mut r, 44_100);
+        // DC +0.25 on the left; right is inverted after the offset: -0.25.
+        assert!((l[50] - 0.25).abs() < 1e-6, "{}", l[50]);
+        assert!((r[50] + 0.25).abs() < 1e-6, "{}", r[50]);
     }
 
     #[test]
