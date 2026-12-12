@@ -1,0 +1,5 @@
+/target
+/plan
+/out
+*.png.tmp
+.DS_Store

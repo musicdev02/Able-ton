@@ -1,0 +1,17 @@
+[package]
+name = "ableton-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ableton"
+path = "src/main.rs"
+
+[dependencies]
+ableton-theme.workspace = true
+ableton-ui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+png = "0.17"

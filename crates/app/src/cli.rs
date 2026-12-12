@@ -1,0 +1,173 @@
+//! Command line parsing. Every action in Able-ton is a command; this is the first surface.
+
+use std::path::PathBuf;
+
+use ableton_theme::ThemeKind;
+use ableton_ui::Screen;
+
+pub const USAGE: &str = "\
+Usage: ableton [options]
+
+  --screenshot <path>    render one frame to a PNG and exit
+  --size <WxH>           window size (default 1280x800)
+  --theme <dark|light>   start with this theme (default dark)
+  --screen <session|arrangement>  start view (default session)
+  --no-detail            hide the detail view
+  --no-info              hide the info view
+  -h, --help             show this text
+";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Args {
+    pub screenshot: Option<PathBuf>,
+    pub width: f32,
+    pub height: f32,
+    pub theme: ThemeKind,
+    pub screen: Screen,
+    pub no_detail: bool,
+    pub no_info: bool,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self {
+            screenshot: None,
+            width: 1280.0,
+            height: 800.0,
+            theme: ThemeKind::Dark,
+            screen: Screen::Session,
+            no_detail: false,
+            no_info: false,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ParseError {
+    Help,
+    Unknown(String),
+    MissingValue(String),
+    BadValue { flag: String, value: String },
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Help => write!(f, "help"),
+            Self::Unknown(flag) => write!(f, "unknown option: {flag}"),
+            Self::MissingValue(flag) => write!(f, "missing value for {flag}"),
+            Self::BadValue { flag, value } => write!(f, "bad value for {flag}: {value}"),
+        }
+    }
+}
+
+impl Args {
+    pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Self, ParseError> {
+        let mut args = Args::default();
+        while let Some(flag) = it.next() {
+            match flag.as_str() {
+                "-h" | "--help" => return Err(ParseError::Help),
+                "--screenshot" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    args.screenshot = Some(PathBuf::from(value));
+                }
+                "--size" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    let (w, h) = parse_size(&value).ok_or_else(|| ParseError::BadValue {
+                        flag,
+                        value: value.clone(),
+                    })?;
+                    args.width = w;
+                    args.height = h;
+                }
+                "--theme" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    args.theme = match value.as_str() {
+                        "dark" => ThemeKind::Dark,
+                        "light" => ThemeKind::Light,
+                        _ => return Err(ParseError::BadValue { flag, value }),
+                    };
+                }
+                "--screen" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    args.screen = match value.as_str() {
+                        "session" => Screen::Session,
+                        "arrangement" => Screen::Arrangement,
+                        _ => return Err(ParseError::BadValue { flag, value }),
+                    };
+                }
+                "--no-detail" => args.no_detail = true,
+                "--no-info" => args.no_info = true,
+                other => return Err(ParseError::Unknown(other.to_string())),
+            }
+        }
+        Ok(args)
+    }
+}
+
+fn parse_size(s: &str) -> Option<(f32, f32)> {
+    let (w, h) = s.split_once(['x', 'X'])?;
+    let w: f32 = w.trim().parse().ok()?;
+    let h: f32 = h.trim().parse().ok()?;
+    if w < 320.0 || h < 240.0 {
+        return None;
+    }
+    Some((w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Result<Args, ParseError> {
+        Args::parse(s.split_whitespace().map(str::to_string))
+    }
+
+    #[test]
+    fn defaults() {
+        let a = parse("").unwrap();
+        assert_eq!(a.width, 1280.0);
+        assert_eq!(a.height, 800.0);
+        assert_eq!(a.theme, ThemeKind::Dark);
+        assert_eq!(a.screen, Screen::Session);
+        assert_eq!(a.screenshot, None);
+    }
+
+    #[test]
+    fn screenshot_and_size() {
+        let a = parse("--screenshot out/a.png --size 1920x1080").unwrap();
+        assert_eq!(a.screenshot, Some(PathBuf::from("out/a.png")));
+        assert_eq!((a.width, a.height), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn theme_and_screen() {
+        let a = parse("--theme light --screen arrangement").unwrap();
+        assert_eq!(a.theme, ThemeKind::Light);
+        assert_eq!(a.screen, Screen::Arrangement);
+    }
+
+    #[test]
+    fn rejects_unknown_and_bad_values() {
+        assert_eq!(
+            parse("--bogus").unwrap_err(),
+            ParseError::Unknown("--bogus".into())
+        );
+        assert!(matches!(
+            parse("--size big").unwrap_err(),
+            ParseError::BadValue { .. }
+        ));
+        assert_eq!(
+            parse("--theme"),
+            Err(ParseError::MissingValue("--theme".into()))
+        );
+    }
+}

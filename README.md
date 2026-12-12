@@ -1,0 +1,60 @@
+# Able-ton
+
+> Able-ton is an independent, unofficial project. It is not made by, endorsed by, or affiliated with
+> Ableton AG. "Ableton" and "Live" are trademarks of Ableton AG and are used only to describe the
+> target of a clean-room reimplementation. This repository contains no Ableton code, assets, fonts,
+> presets or samples.
+
+Able-ton is a clean-room rebuild of an Ableton Live 12 Suite-style music workstation, written in pure
+Rust with an [egui](https://github.com/emilk/egui) interface. The goal is a native desktop app whose
+screens, labels, keyboard map and behaviour match the published Live 12 documentation, with every
+panel backed by a real model and real audio.
+
+The work follows the Craft clean-room protocol: we read only public material (manual, release notes,
+help pages, published screenshots and videos), and we write and own every line of code and art.
+
+## Status
+
+Milestone **M0 — bootstrap**. The workspace builds, the theme tokens exist, the shell draws named
+regions, and a headless screenshot run produces a PNG.
+
+| Milestone | State |
+|---|---|
+| M0 Bootstrap | in progress |
+| M1 Research catalogs | not started |
+| M2 Shell | not started |
+| M3+ | not started |
+
+See [`docs/roadmap.md`](docs/roadmap.md) and [`able-ton-spec.md`](able-ton-spec.md).
+
+## Build
+
+Requirements: Rust stable (see `rust-toolchain.toml`), and on Linux the X11/Wayland and ALSA
+development packages.
+
+```sh
+cargo build
+cargo run -p ableton-app
+```
+
+Headless screenshot (no display needed):
+
+```sh
+xvfb-run -a -s "-screen 0 1920x1080x24" \
+  cargo run -p ableton-app -- --screenshot out/session-view.png --size 1920x1080
+```
+
+## Checks
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo xtask layers
+cargo xtask secrets
+```
+
+## Licence
+
+Licensed under either of Apache License, Version 2.0 or MIT licence, at your option. See
+`LICENSE-APACHE` and `LICENSE-MIT`. Asset provenance is recorded in `ATTRIBUTION.md`.

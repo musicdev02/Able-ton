@@ -1,0 +1,10 @@
+# Unknowns
+
+Gaps found while building. A stub and a row here keep the loop moving.
+
+| # | Unknown | Effect | Workaround | State |
+|---|---|---|---|---|
+| 1 | Exact pixel sizes of every panel are not fully published | Geometry may be off | Derive from published screenshots at a known window size, mark `inferred` | open |
+| 2 | Undo history internals are not public | Cannot mirror the file format | Command-level undo of our own | open |
+| 3 | `.als` schema is not officially documented | Import may miss nodes | Tolerant read-only parser, preserve unknown nodes | open |
+| 4 | Push 2 MIDI protocol is only partly public | Surface support may be partial | Public USB MIDI notes only | open |

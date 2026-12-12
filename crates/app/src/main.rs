@@ -1,0 +1,78 @@
+//! Able-ton desktop entry point.
+
+mod cli;
+mod screenshot;
+
+use ableton_theme::ThemeKind;
+use ableton_ui::{Screen, Shell};
+
+use crate::cli::{Args, ParseError};
+
+struct App {
+    shell: Shell,
+    shot: Option<screenshot::Shot>,
+    frames: u32,
+}
+
+impl App {
+    fn new(args: &Args) -> Self {
+        let mut shell = Shell::new(args.theme);
+        shell.screen = args.screen;
+        shell.detail_open = !args.no_detail;
+        shell.info_open = !args.no_info;
+        Self {
+            shell,
+            shot: args.screenshot.clone().map(screenshot::Shot::new),
+            frames: 0,
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.shell.ui(ctx);
+        self.frames += 1;
+
+        if let Some(shot) = &mut self.shot {
+            shot.tick(ctx, self.frames);
+            if shot.finished() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let args = match Args::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(ParseError::Help) => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        Err(err) => {
+            eprintln!("ableton: {err}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([args.width, args.height])
+            .with_title("Able-ton")
+            .with_decorations(false),
+        ..Default::default()
+    };
+
+    let app = App::new(&args);
+    eframe::run_native("Able-ton", options, Box::new(move |_cc| Ok(Box::new(app))))
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App").field("frames", &self.frames).finish()
+    }
+}
+
+/// Keep the theme and screen types referenced from the binary docs.
+#[allow(dead_code)]
+fn _types(_: ThemeKind, _: Screen) {}
