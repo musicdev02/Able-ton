@@ -217,6 +217,29 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Volume", "dB", -35.0, 6.0, 0.0),
 ];
 
+pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
+    p("Interval", "ms", 5.0, 2000.0, 250.0),
+    p("Mix", "%", 0.0, 100.0, 100.0),
+];
+
+pub const ECHO_PARAMS: &[ParamSpec] = &[
+    p("Time", "ms", 1.0, 2000.0, 375.0),
+    p("Feedback", "%", 0.0, 95.0, 35.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 35.0),
+];
+
+pub const CABINET_PARAMS: &[ParamSpec] = &[
+    p("Frequency", "Hz", 500.0, 12000.0, 4000.0),
+    p("Resonance", "%", 0.0, 100.0, 20.0),
+];
+
+pub const FREQSHIFTER_PARAMS: &[ParamSpec] = &[
+    p("Frequency", "Hz", 1.0, 2000.0, 100.0),
+    p("Mix", "%", 0.0, 100.0, 100.0),
+];
+
+pub const TUNER_PARAMS: &[ParamSpec] = &[p("Reference", "Hz", 415.0, 466.0, 440.0)];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -436,6 +459,42 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Instruments",
         params: SAMPLER_PARAMS,
     },
+    DeviceSpec {
+        id: "beatrepeat",
+        name: "Beat Repeat",
+        category: "Audio Effects",
+        params: BEATREPEAT_PARAMS,
+    },
+    DeviceSpec {
+        id: "echo",
+        name: "Echo",
+        category: "Audio Effects",
+        params: ECHO_PARAMS,
+    },
+    DeviceSpec {
+        id: "cabinet",
+        name: "Cabinet",
+        category: "Audio Effects",
+        params: CABINET_PARAMS,
+    },
+    DeviceSpec {
+        id: "channeleq",
+        name: "Channel EQ",
+        category: "Audio Effects",
+        params: EQ3_PARAMS,
+    },
+    DeviceSpec {
+        id: "freqshifter",
+        name: "Frequency Shifter",
+        category: "Audio Effects",
+        params: FREQSHIFTER_PARAMS,
+    },
+    DeviceSpec {
+        id: "tuner",
+        name: "Tuner",
+        category: "Audio Effects",
+        params: TUNER_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -545,6 +604,12 @@ impl Processor {
             "amp" => self.amp(left, right, frames, sample_rate),
             "overdrive" => self.overdrive(left, right, frames, sample_rate),
             "corpus" => self.corpus(left, right, frames, sample_rate),
+            "beatrepeat" => self.beatrepeat(left, right, frames, sample_rate),
+            "echo" => self.echo(left, right, frames, sample_rate),
+            "cabinet" => self.cabinet(left, right, frames, sample_rate),
+            "channeleq" => self.eq3(left, right, frames, sample_rate),
+            "freqshifter" => self.freqshifter(left, right, frames, sample_rate),
+            "tuner" => {}
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -719,6 +784,101 @@ impl Processor {
             left[i] += dl * (1.0 - decay * 0.5);
             right[i] += dr * (1.0 - decay * 0.5);
             self.write = (self.write + 2) % len;
+        }
+    }
+
+    fn beatrepeat(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Stutter: each Interval chunk plays the previous chunk's audio.
+        // Within a process call only (offline renders pass whole tracks);
+        // the first chunk is dry.
+        let interval = (((self.values[0].clamp(5.0, 2000.0) / 1000.0) * sample_rate as f32).round()
+            as usize)
+            .max(1);
+        let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        // Read from the output itself: once a slice is repeated it becomes
+        // the slice the next chunk repeats (freeze-frame behaviour).
+        for chunk_start in (0..frames).step_by(interval) {
+            if chunk_start < interval {
+                continue;
+            }
+            let prev = chunk_start - interval;
+            let end = (chunk_start + interval).min(frames);
+            for i in chunk_start..end {
+                let s = i - chunk_start;
+                let held_l = left[prev + s];
+                let held_r = right[prev + s];
+                left[i] = left[i] * (1.0 - mix) + held_l * mix;
+                right[i] = right[i] * (1.0 - mix) + held_r * mix;
+            }
+        }
+    }
+
+    fn echo(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Cross-fed ping-pong taps: left repeats at Time, right at Time*3/4,
+        // each feeding the other channel's line through feedback.
+        let time_ms = self.values[0].clamp(1.0, 2000.0);
+        let feedback = (self.values[1] / 100.0).clamp(0.0, 0.95);
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let len = self.buffer.len();
+        let delay_l =
+            (((time_ms / 1000.0) * sample_rate as f32).round() as usize * 2).clamp(2, len / 2 - 2);
+        let delay_r = (delay_l * 3 / 4).max(2);
+        for i in 0..frames {
+            let read_l = (self.write + len - delay_l) % len;
+            let read_r = (self.write + len - delay_r) % len;
+            let dl = self.buffer[read_l];
+            let dr = self.buffer[read_r];
+            self.buffer[self.write] = left[i] + dr * feedback;
+            self.buffer[(self.write + 1) % len] = right[i] + dl * feedback;
+            left[i] = left[i] * (1.0 - mix) + dl * mix;
+            right[i] = right[i] * (1.0 - mix) + dr * mix;
+            self.write = (self.write + 2) % len;
+        }
+    }
+
+    fn cabinet(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Speaker-like rolloff: a resonant low-pass whose Resonance adds a
+        // peak near the cutoff (lp + resonance * (input - lp) emphasis).
+        let cutoff = self.values[0].clamp(100.0, sample_rate as f32 * 0.45);
+        let resonance = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let a = 1.0 - (-std::f32::consts::TAU * cutoff / sample_rate as f32).exp();
+        for i in 0..frames {
+            for (ch, lp) in self.lp.iter_mut().enumerate() {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                *lp += a * (input - *lp);
+                let out = *lp + (input - *lp) * resonance * 0.5;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn freqshifter(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Ring modulation by a carrier at Frequency (both sidebands);
+        // Mix blends the dry signal back in.
+        let freq = self.values[0].clamp(1.0, 2000.0);
+        let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let step = std::f32::consts::TAU * freq / sample_rate as f32;
+        for i in 0..frames {
+            let carrier = (self.phase * 2.0).cos();
+            left[i] = left[i] * (1.0 - mix) + left[i] * carrier * mix;
+            right[i] = right[i] * (1.0 - mix) + right[i] * carrier * mix;
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
         }
     }
 
@@ -1242,7 +1402,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 35);
+        assert_eq!(DEVICES.len(), 41);
     }
 
     #[test]
@@ -1551,6 +1711,43 @@ mod tests {
             tail(&resonant),
             tail(&off)
         );
+    }
+
+    #[test]
+    fn beatrepeat_echo_cabinet_shifter_and_tuner_behave() {
+        // Beat Repeat: an impulse at 0 repeats every 100ms at mix 100%.
+        let mut impulse = vec![0.0f32; 44_100];
+        impulse[0] = 0.8;
+        let repeated = run("beatrepeat", &[(0, 100.0), (1, 100.0)], &impulse);
+        assert!(
+            repeated[4410].abs() > 0.5,
+            "repeat at 100ms: {}",
+            repeated[4410]
+        );
+        assert!(
+            repeated[8820].abs() > 0.5,
+            "repeat at 200ms: {}",
+            repeated[8820]
+        );
+        assert!(repeated[5000].abs() < 0.01);
+        // Echo: impulse repeats near Time on the left.
+        let echoed = run("echo", &[(0, 100.0), (1, 0.0), (2, 100.0)], &impulse);
+        assert!(echoed[4410].abs() > 0.3, "echo at 100ms: {}", echoed[4410]);
+        // Cabinet rolls off highs like a speaker.
+        let high = sine(8000, 8000.0, 44_100);
+        let cabined = run("cabinet", &[(0, 500.0), (1, 0.0)], &high);
+        assert!(rms(&cabined[4000..]) < rms(&high[4000..]) * 0.3);
+        // Channel EQ shares the EQ Three split: low boost lifts bass.
+        let low = sine(8000, 100.0, 44_100);
+        let boosted = run("channeleq", &[(0, 12.0)], &low);
+        assert!(rms(&boosted[4000..]) > rms(&low[4000..]) * 1.5);
+        // Frequency Shifter at mix 100 removes the carrier peak energy.
+        let tone = sine(8000, 440.0, 44_100);
+        let shifted = run("freqshifter", &[(0, 200.0), (1, 100.0)], &tone);
+        assert_ne!(shifted, tone);
+        assert!(rms(&shifted) > 0.01 && rms(&shifted) < rms(&tone) * 0.9);
+        // Tuner is a meter: passthrough.
+        assert_eq!(run("tuner", &[], &tone), tone);
     }
 
     #[test]

@@ -121,6 +121,12 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 33 | Overdrive | asymmetric soft clip into a Tone low-pass, blended by Mix | 3 bars |
 | 34 | Corpus | feedback comb resonator tuned by Frequency, Decay feedback | 2 bars |
 | 35 | Sampler | Start/End window with a Loop Start that repeats to the note end | instrument |
+| 36 | Beat Repeat | freeze-frame stutter: each Interval chunk repeats the previous output chunk | 2 bars |
+| 37 | Echo | cross-fed ping-pong taps (Time and Time*3/4) with feedback | 3 bars |
+| 38 | Cabinet | speaker rolloff: resonant low-pass at Frequency with Resonance peak | 2 bars |
+| 39 | Channel EQ | three-band gain split at 200 Hz / 2 kHz (same split as EQ Three) | 3 bars |
+| 40 | Frequency Shifter | ring modulation by a Frequency carrier, blended by Mix | 2 bars |
+| 41 | Tuner | meter device (passthrough audio; pitch display pending) | Reference bar |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and
