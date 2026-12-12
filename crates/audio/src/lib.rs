@@ -238,6 +238,7 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
     }
     let (gl, gr) = pan_gains(track.pan);
     let voice = voice_for(track);
+    let volume_lane = track.automation.iter().find(|l| l.target == "volume");
     for clip in &track.clips {
         if clip.kind == ClipKind::Midi {
             render_notes(
@@ -276,12 +277,50 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
             mix.right[out] += clip_audio.right[src] * track.volume * gr;
         }
     }
+    if let Some(lane) = volume_lane {
+        apply_volume_automation(&mut mix, lane, sample_rate);
+    }
     for device in &track.devices {
         if let Some(mut processor) = Processor::new(device) {
             processor.process(&mut mix.left, &mut mix.right, sample_rate);
         }
     }
     mix
+}
+
+/// Scale the track by a volume lane in dB, linearly between points.
+fn apply_volume_automation(
+    mix: &mut Mixdown,
+    lane: &ableton_model::AutomationLane,
+    sample_rate: u32,
+) {
+    if lane.points.is_empty() {
+        return;
+    }
+    let sr = sample_rate as f64;
+    for (frame, (l, r)) in mix.left.iter_mut().zip(mix.right.iter_mut()).enumerate() {
+        let t = frame as f64 / sr;
+        let db = value_at(lane, t);
+        let gain = 10f32.powf(db / 20.0);
+        *l *= gain;
+        *r *= gain;
+    }
+}
+
+fn value_at(lane: &ableton_model::AutomationLane, time: f64) -> f32 {
+    let points = &lane.points;
+    if time <= points[0].time {
+        return points[0].value;
+    }
+    for pair in points.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if time <= b.time {
+            let span = (b.time - a.time).max(1e-9);
+            let t = ((time - a.time) / span) as f32;
+            return a.value + (b.value - a.value) * t;
+        }
+    }
+    points[points.len() - 1].value
 }
 
 /// The voice a MIDI track plays through. Instruments are chosen by the first instrument device
@@ -449,6 +488,34 @@ pub fn write_wav(path: &Path, mix: &Mixdown) -> io::Result<()> {
 mod tests {
     use super::*;
     use ableton_model::TrackKind;
+
+    #[test]
+    fn volume_automation_fades_the_track() {
+        use ableton_model::TrackKind;
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hold", 4.0).unwrap();
+        set.add_note(
+            clip,
+            ableton_model::Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        set.add_automation_point(track, "volume", 0.0, 0.0).unwrap();
+        set.add_automation_point(track, "volume", 1.0, -60.0)
+            .unwrap();
+        let mix = render_set(&set, 1.0, 44_100);
+        let head = mix.left[..4_000].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        let tail = mix.left[40_000..]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(head > 0.05, "start was silent");
+        assert!(tail < head * 0.01, "fade did not reach the end");
+    }
 
     #[test]
     fn warped_audio_keeps_its_beats_on_the_grid() {

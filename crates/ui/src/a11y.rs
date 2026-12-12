@@ -132,7 +132,11 @@ impl Node {
 }
 
 fn db(value: f32) -> String {
-    format!("{value:.1} dB")
+    if value <= 0.0 {
+        "-inf dB".to_string()
+    } else {
+        format!("{:.1} dB", 20.0 * value.log10())
+    }
 }
 
 /// Build the tree for the current shell state.

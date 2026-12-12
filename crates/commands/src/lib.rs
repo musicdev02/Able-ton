@@ -23,6 +23,7 @@ pub mod id {
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_WARP: &str = "clip.warp";
+    pub const AUTOMATION_ADD: &str = "automation.add";
     pub const CLIP_START: &str = "clip.start";
     pub const NOTE_ADD: &str = "note.add";
     pub const NOTE_REMOVE: &str = "note.remove";
@@ -178,6 +179,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Insert Clip",
         shortcut: "",
         section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::AUTOMATION_ADD,
+        label: "Add Automation Point",
+        shortcut: "",
+        section: "Automation",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -533,6 +541,24 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_note(clip, index).map_err(err)?;
             note(format!("note {index} removed"))
         }
+        id::AUTOMATION_ADD => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, target, time, value] = parts.as_slice() else {
+                return Err("expected: track target time value".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let time: f64 = time
+                .parse()
+                .map_err(|_| "time must be a number".to_string())?;
+            let value: f32 = value
+                .parse()
+                .map_err(|_| "value must be a number".to_string())?;
+            set.add_automation_point(track, target, time, value)
+                .map_err(err)?;
+            note(format!("automation {target} at {time:.2} s = {value}"))
+        }
         id::CLIP_WARP => {
             let (clip, bpm) = split_id_text(arg)?;
             let bpm: f64 = bpm
@@ -721,6 +747,26 @@ mod tests {
         apply(&mut set, id::NOTE_REMOVE, Some(&format!("{clip} 0"))).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
         assert!(apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60"))).is_err());
+    }
+
+    #[test]
+    fn automation_command_adds_points() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        apply(
+            &mut set,
+            id::AUTOMATION_ADD,
+            Some(&format!("{track} volume 0.0 0")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::AUTOMATION_ADD,
+            Some(&format!("{track} volume 1.0 -60")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[1].automation[0].points.len(), 2);
+        assert!(apply(&mut set, id::AUTOMATION_ADD, Some("x")).is_err());
     }
 
     #[test]

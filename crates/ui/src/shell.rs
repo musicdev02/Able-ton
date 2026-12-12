@@ -983,7 +983,7 @@ impl Shell {
             p.text(
                 Pos2::new(header.left() + 10.0, header.top() + 32.0),
                 Align2::LEFT_CENTER,
-                format!("{:.1} dB", track.volume),
+                db_text(track.volume),
                 FontId::proportional(m.font_small),
                 c.text_dim,
             );
@@ -1456,6 +1456,15 @@ fn clip_rect(lane: Rect, start: f64, length: f64) -> Rect {
         Pos2::new(x, lane.top() + 8.0),
         Vec2::new(width, lane.height() - 16.0),
     )
+}
+
+/// Linear gain to a dB label, with silence shown as -inf.
+fn db_text(gain: f32) -> String {
+    if gain <= 0.0 {
+        "-inf dB".to_string()
+    } else {
+        format!("{:.1} dB", 20.0 * gain.log10())
+    }
 }
 
 /// Quarter notes to Live's bar.beat.sixteenth text, one based.

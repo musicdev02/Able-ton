@@ -86,6 +86,20 @@ pub struct DeviceState {
     pub bypass: bool,
 }
 
+/// One automation point: time in seconds from the Set start, value in the target's unit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutomationPoint {
+    pub time: f64,
+    pub value: f32,
+}
+
+/// One automated control, for example `volume` or `device:0:0`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutomationLane {
+    pub target: String,
+    pub points: Vec<AutomationPoint>,
+}
+
 /// One track with its mixer values and clips.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -101,6 +115,8 @@ pub struct Track {
     pub clips: Vec<Clip>,
     #[serde(default)]
     pub devices: Vec<DeviceState>,
+    #[serde(default)]
+    pub automation: Vec<AutomationLane>,
 }
 
 impl Track {
@@ -117,6 +133,7 @@ impl Track {
             arm: false,
             clips: Vec::new(),
             devices: Vec::new(),
+            automation: Vec::new(),
         }
     }
 }
@@ -190,6 +207,7 @@ pub enum ModelError {
     ParamNotFound(usize),
     NotAMidiClip(u64),
     NoteNotFound(usize),
+    BadTime,
 }
 
 impl std::fmt::Display for ModelError {
@@ -201,6 +219,7 @@ impl std::fmt::Display for ModelError {
                 write!(f, "a {} track cannot hold clips", kind.label())
             }
             Self::BadTempo => write!(f, "tempo must be between 20 and 999"),
+            Self::BadTime => write!(f, "time must not be negative"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -348,6 +367,39 @@ impl LiveSet {
             id
         });
         Ok(id)
+    }
+
+    /// Add an automation point. Points stay sorted by time.
+    pub fn add_automation_point(
+        &mut self,
+        track_id: u64,
+        target: &str,
+        time: f64,
+        value: f32,
+    ) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+            return Err(ModelError::TrackNotFound(track_id));
+        }
+        if time < 0.0 {
+            return Err(ModelError::BadTime);
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                let lane = match track.automation.iter_mut().find(|l| l.target == target) {
+                    Some(lane) => lane,
+                    None => {
+                        track.automation.push(AutomationLane {
+                            target: target.to_string(),
+                            points: Vec::new(),
+                        });
+                        track.automation.last_mut().unwrap()
+                    }
+                };
+                lane.points.push(AutomationPoint { time, value });
+                lane.points.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+        });
+        Ok(())
     }
 
     pub fn add_device(&mut self, track_id: u64, device: DeviceState) -> Result<usize, ModelError> {
@@ -751,6 +803,23 @@ mod tests {
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn automation_points_stay_sorted() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        set.add_automation_point(track, "volume", 2.0, -6.0)
+            .unwrap();
+        set.add_automation_point(track, "volume", 0.5, 0.0).unwrap();
+        let lane = &set.state().tracks[1].automation[0];
+        assert_eq!(lane.target, "volume");
+        assert_eq!(lane.points[0].time, 0.5);
+        assert_eq!(lane.points[1].time, 2.0);
+        assert!(set
+            .add_automation_point(track, "volume", -1.0, 0.0)
+            .is_err());
+        assert!(set.add_automation_point(999, "volume", 0.0, 0.0).is_err());
     }
 
     #[test]

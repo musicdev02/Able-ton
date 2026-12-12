@@ -13,7 +13,7 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | M6 | MIDI | MIDI file round-trip with no data loss | partial: notes, piano roll, SMF read/write; tools and quantize pending |
 | M7 | Warping | warped click stays within 5 ms over 3 minutes | partial: tempo warp by resampling; a 3-click test lands within 5 ms; no warp markers or modes yet |
 | M8 | Record, route, export | headless 4-track record and export | partial: export done, recording pending |
-| M9 | Racks, macros, modulation, automation | automation writes and plays back | not started |
+| M9 | Racks, macros, modulation, automation | automation writes and plays back | partial: volume automation writes, saves and renders; racks, macros and modulation not started |
 | M10 | Library and content | 1000+ items indexed under a second | not started |
 | M11 | Plugins, ARA, patcher host | host a MIT CLAP plugin; crash isolation | not started |
 | M12 | Live 13 delta | every delta row shipped or recorded as a gap | not started |
