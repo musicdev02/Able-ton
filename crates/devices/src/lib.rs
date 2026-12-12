@@ -457,9 +457,8 @@ impl Processor {
         let a2 = 1.0 - alpha;
         let (nb0, nb1, nb2, na1, na2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
         for i in 0..frames {
-            for ch in 0..2 {
+            for (ch, s) in self.filt_state.iter_mut().enumerate() {
                 let input = if ch == 0 { left[i] } else { right[i] };
-                let s = &mut self.filt_state[ch];
                 let out = nb0 * input + nb1 * s[0] + nb2 * s[1] - na1 * s[2] - na2 * s[3];
                 s[1] = s[0];
                 s[0] = input;
@@ -650,9 +649,8 @@ impl Processor {
         let ghigh = db_to_gain(self.values[2]);
         // filt_state[ch][0] and [ch][1] carry the two low-pass states per channel.
         for i in 0..frames {
-            for ch in 0..2 {
+            for (ch, state) in self.filt_state.iter_mut().enumerate() {
                 let input = if ch == 0 { left[i] } else { right[i] };
-                let state = &mut self.filt_state[ch];
                 state[0] += a_low * (input - state[0]);
                 state[1] += a_high * (input - state[1]);
                 let low = state[0];
@@ -695,8 +693,7 @@ impl Processor {
                 self.hold_count = 0;
             }
             self.hold_count += 1;
-            for ch in 0..2 {
-                let held = self.hold[ch];
+            for (ch, &held) in self.hold.iter().enumerate() {
                 let quantized = (held * steps).round() / steps;
                 let out = held * (1.0 - mix) + quantized * mix;
                 if ch == 0 {
@@ -764,13 +761,13 @@ impl Processor {
         for i in 0..frames {
             // Three cascaded one-pole allpass stages with an LFO'd coefficient.
             let coeff = 0.2 + 0.5 * depth * (0.5 + 0.5 * self.phase.sin());
-            for ch in 0..2 {
+            for (ch, stages) in self.ap_state.iter_mut().enumerate() {
                 let input = if ch == 0 { left[i] } else { right[i] };
                 let mut signal = input;
-                for stage in 0..3 {
-                    let delayed = self.ap_state[ch][stage];
+                for slot in stages.iter_mut() {
+                    let delayed = *slot;
                     let out = -coeff * signal + delayed;
-                    self.ap_state[ch][stage] = signal + coeff * out;
+                    *slot = signal + coeff * out;
                     signal = out;
                 }
                 let wet = signal + input * feedback * 0.25;
