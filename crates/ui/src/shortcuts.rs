@@ -52,6 +52,9 @@ pub enum Action {
     UnsoloAll,
     LoadLibraryItem(usize),
     WaveClick(f32),
+    BeginRename,
+    BeginTempoEntry(char),
+    SubmitTextEntry,
 }
 
 impl Action {
@@ -99,6 +102,8 @@ impl Action {
             ToggleSends | ToggleDeviceSlots => c::VIEW_MIXER,
             UnsoloAll => c::TRACK_UNSOLO,
             WaveClick(_) => c::CLIP_WARP_MARKER,
+            BeginRename => c::TRACK_RENAME,
+            BeginTempoEntry(_) | SubmitTextEntry => c::SET_TEMPO,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -183,6 +188,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::Z => Some(Undo),
             Key::Y => Some(Redo),
             Key::Comma => Some(OpenSettings),
+            Key::R => Some(BeginRename),
             Key::L => Some(ToggleLoop),
             Key::G => Some(GroupSelected),
             _ => None,
@@ -263,6 +269,10 @@ mod tests {
         );
         assert_eq!(action_for(Key::Z, Modifiers::CTRL), Some(Action::Undo));
         assert_eq!(action_for(Key::Y, Modifiers::CTRL), Some(Action::Redo));
+        assert_eq!(
+            action_for(Key::R, Modifiers::CTRL),
+            Some(Action::BeginRename)
+        );
     }
 
     #[test]
@@ -370,6 +380,9 @@ mod tests {
             Action::UnsoloAll,
             Action::LoadLibraryItem(0),
             Action::WaveClick(0.5),
+            Action::BeginRename,
+            Action::BeginTempoEntry('1'),
+            Action::SubmitTextEntry,
         ];
         for action in actions {
             assert!(

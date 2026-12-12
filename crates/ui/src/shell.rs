@@ -12,6 +12,31 @@ use ableton_theme::{Theme, ThemeKind};
 use crate::geometry::{self, DetailPage, Regions, Screen};
 use crate::shortcuts::{self, Action};
 
+/// Which region keyboard focus sits in (shortcuts §42.2 Alt+digit regions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusArea {
+    ControlBar,
+    Session,
+    Arrangement,
+    Clip,
+    Device,
+    Browser,
+}
+
+/// What the floating text entry is editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextPurpose {
+    RenameTrack,
+    Tempo,
+}
+
+/// An in-progress value entry (rename field or typed-in tempo).
+#[derive(Clone, Debug)]
+pub struct TextEntry {
+    pub purpose: TextPurpose,
+    pub buffer: String,
+}
+
 /// UI state of the shell. The Live Set model arrives in M3; until then this holds view state only.
 pub struct Shell {
     pub theme: Theme,
@@ -40,6 +65,9 @@ pub struct Shell {
     pub settings_open: bool,
     pub show_sends: bool,
     pub show_device_slots: bool,
+    pub focus: Option<FocusArea>,
+    pub text_entry: Option<TextEntry>,
+    text_focus_pending: bool,
 }
 
 impl Shell {
@@ -71,6 +99,9 @@ impl Shell {
             settings_open: false,
             show_sends: true,
             show_device_slots: true,
+            focus: None,
+            text_entry: None,
+            text_focus_pending: false,
         }
     }
 
@@ -117,6 +148,9 @@ impl Shell {
 
     pub fn ui(&mut self, ctx: &Context) {
         ableton_theme::apply(ctx, &self.theme);
+        if self.text_entry.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.cancel_text_entry();
+        }
         self.handle_input(ctx);
         let dt = ctx.input(|i| i.stable_dt.min(0.1) as f64);
         self.advance(dt);
@@ -164,6 +198,71 @@ impl Shell {
                 let painter = ui.painter().with_clip_rect(ui.max_rect());
                 self.draw(&painter, &regions);
             });
+        if self.text_entry.is_some() {
+            self.show_text_entry(ctx);
+        }
+    }
+
+    fn show_text_entry(&mut self, ctx: &Context) {
+        let Some(mut entry) = self.text_entry.take() else {
+            return;
+        };
+        let title = match entry.purpose {
+            TextPurpose::RenameTrack => "Rename Track",
+            TextPurpose::Tempo => "Tempo (BPM)",
+        };
+        let mut submit = false;
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let response =
+                    ui.add(egui::TextEdit::singleline(&mut entry.buffer).desired_width(220.0));
+                if self.text_focus_pending {
+                    response.request_focus();
+                    self.text_focus_pending = false;
+                }
+                if response.lost_focus() {
+                    submit = true;
+                }
+                ui.label("Enter confirms, Esc cancels.");
+            });
+        self.text_entry = Some(entry);
+        if submit {
+            self.submit_text_entry();
+        }
+    }
+
+    pub fn begin_text_entry(&mut self, purpose: TextPurpose, initial: String) {
+        self.text_entry = Some(TextEntry {
+            purpose,
+            buffer: initial,
+        });
+        self.text_focus_pending = true;
+    }
+
+    pub fn submit_text_entry(&mut self) {
+        let Some(entry) = self.text_entry.take() else {
+            return;
+        };
+        match entry.purpose {
+            TextPurpose::RenameTrack => match self.set.state().tracks.get(self.selected_track) {
+                Some(track) => {
+                    let arg = format!("{} {}", track.id, entry.buffer);
+                    self.run_model(ableton_commands::id::TRACK_RENAME, Some(&arg));
+                }
+                None => self.info_text = "No track selected to rename.".to_string(),
+            },
+            TextPurpose::Tempo => {
+                let arg = entry.buffer.trim().to_string();
+                self.run_model(ableton_commands::id::SET_TEMPO, Some(&arg));
+            }
+        }
+    }
+
+    pub fn cancel_text_entry(&mut self) {
+        self.text_entry = None;
+        self.info_text = "Value entry cancelled.".to_string();
     }
 
     fn draw(&self, p: &Painter, r: &Regions) {
@@ -320,6 +419,11 @@ impl Shell {
 
     /// Read the bindings in `docs/live12/shortcuts.md` and apply the first match.
     fn handle_input(&mut self, ctx: &Context) {
+        // While a value entry is open, keys belong to the text field.
+        if self.text_entry.is_some() {
+            return;
+        }
+        let focus_control = self.focus == Some(FocusArea::ControlBar);
         let pressed = ctx.input_mut(|i| {
             let keys = [
                 (egui::Key::Tab, egui::Modifiers::NONE),
@@ -380,10 +484,32 @@ impl Shell {
                 (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
                 (egui::Key::Space, egui::Modifiers::SHIFT),
                 (egui::Key::F9, egui::Modifiers::SHIFT),
+                (egui::Key::R, egui::Modifiers::CTRL),
             ];
             for (key, mods) in keys {
                 if i.consume_key(mods, key) {
                     return shortcuts::action_for(key, mods);
+                }
+            }
+            // Type-in (§42.6): with the Control Bar focused, a digit starts
+            // a tempo value entry seeded with that digit.
+            if focus_control {
+                for (key, ch) in [
+                    (egui::Key::Num0, '0'),
+                    (egui::Key::Num1, '1'),
+                    (egui::Key::Num2, '2'),
+                    (egui::Key::Num3, '3'),
+                    (egui::Key::Num4, '4'),
+                    (egui::Key::Num5, '5'),
+                    (egui::Key::Num6, '6'),
+                    (egui::Key::Num7, '7'),
+                    (egui::Key::Num8, '8'),
+                    (egui::Key::Num9, '9'),
+                    (egui::Key::Period, '.'),
+                ] {
+                    if i.consume_key(egui::Modifiers::NONE, key) {
+                        return Some(Action::BeginTempoEntry(ch));
+                    }
                 }
             }
             None
@@ -625,38 +751,60 @@ impl Shell {
                 self.time = [1, 1, 1, 0];
                 self.info_text = "Insert marker at the beginning.".to_string();
             }
-            Action::FocusRegion(region) => match region {
-                0 => self.info_text = "Focus: Control Bar.".to_string(),
-                1 => {
-                    self.screen = Screen::Session;
-                    self.info_text = "Focus: Session View.".to_string();
+            Action::BeginRename => match self.set.state().tracks.get(self.selected_track) {
+                Some(track) => {
+                    let name = track.name.clone();
+                    self.begin_text_entry(TextPurpose::RenameTrack, name);
                 }
-                2 => {
-                    self.screen = Screen::Arrangement;
-                    self.info_text = "Focus: Arrangement View.".to_string();
-                }
-                3 => {
-                    self.detail_page = DetailPage::Clip;
-                    self.detail_open = true;
-                    self.info_text = "Focus: Clip View.".to_string();
-                }
-                4 => {
-                    self.detail_page = DetailPage::Device;
-                    self.detail_open = true;
-                    self.info_text = "Focus: Device View.".to_string();
-                }
-                5 => {
-                    self.browser_open = true;
-                    self.info_text = "Focus: Browser.".to_string();
-                }
-                6 => self.info_text = "Groove Pool is not available in this build.".to_string(),
-                7 => self.info_text = "Learn View is not available in this build.".to_string(),
-                _ => {
-                    self.detail_page = DetailPage::Clip;
-                    self.detail_open = true;
-                    self.info_text = "Focus: Selected Clip panel.".to_string();
-                }
+                None => self.info_text = "No track selected to rename.".to_string(),
             },
+            Action::BeginTempoEntry(first) => {
+                self.begin_text_entry(TextPurpose::Tempo, first.to_string());
+            }
+            Action::SubmitTextEntry => self.submit_text_entry(),
+            Action::FocusRegion(region) => {
+                self.focus = match region {
+                    0 => Some(FocusArea::ControlBar),
+                    1 => Some(FocusArea::Session),
+                    2 => Some(FocusArea::Arrangement),
+                    3 => Some(FocusArea::Clip),
+                    4 => Some(FocusArea::Device),
+                    5 => Some(FocusArea::Browser),
+                    _ => None,
+                };
+                match region {
+                    0 => self.info_text = "Focus: Control Bar.".to_string(),
+                    1 => {
+                        self.screen = Screen::Session;
+                        self.info_text = "Focus: Session View.".to_string();
+                    }
+                    2 => {
+                        self.screen = Screen::Arrangement;
+                        self.info_text = "Focus: Arrangement View.".to_string();
+                    }
+                    3 => {
+                        self.detail_page = DetailPage::Clip;
+                        self.detail_open = true;
+                        self.info_text = "Focus: Clip View.".to_string();
+                    }
+                    4 => {
+                        self.detail_page = DetailPage::Device;
+                        self.detail_open = true;
+                        self.info_text = "Focus: Device View.".to_string();
+                    }
+                    5 => {
+                        self.browser_open = true;
+                        self.info_text = "Focus: Browser.".to_string();
+                    }
+                    6 => self.info_text = "Groove Pool is not available in this build.".to_string(),
+                    7 => self.info_text = "Learn View is not available in this build.".to_string(),
+                    _ => {
+                        self.detail_page = DetailPage::Clip;
+                        self.detail_open = true;
+                        self.info_text = "Focus: Selected Clip panel.".to_string();
+                    }
+                }
+            }
             Action::GroupSelected => match self.set.state().tracks.get(self.selected_track) {
                 Some(track) => {
                     let arg = track.id.to_string();
@@ -2569,6 +2717,37 @@ mod tests {
         assert_eq!(s.set.state().tracks[1].clips[0].steps[0].pitch, Some(60));
         s.apply(Action::WaveClick(0.03));
         assert_eq!(s.set.state().tracks[1].clips[0].steps[0].pitch, None);
+    }
+
+    #[test]
+    fn text_entry_renames_tracks_and_types_tempo() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        // Rename via entry + submit; undo restores.
+        s.apply(Action::BeginRename);
+        assert_eq!(s.text_entry.as_ref().unwrap().buffer, "1 Audio");
+        s.text_entry.as_mut().unwrap().buffer = "Drums".to_string();
+        s.apply(Action::SubmitTextEntry);
+        assert!(s.text_entry.is_none());
+        assert_eq!(s.set.state().tracks[0].name, "Drums");
+        s.apply(Action::Undo);
+        assert_eq!(s.set.state().tracks[0].name, "1 Audio");
+        // Cancel keeps the old value.
+        s.apply(Action::BeginRename);
+        s.text_entry.as_mut().unwrap().buffer = "Nope".to_string();
+        s.cancel_text_entry();
+        assert_eq!(s.set.state().tracks[0].name, "1 Audio");
+        // Tempo type-in: first digit from the action, rest typed into buffer.
+        s.apply(Action::FocusRegion(0));
+        assert_eq!(s.focus, Some(FocusArea::ControlBar));
+        s.apply(Action::BeginTempoEntry('1'));
+        s.text_entry.as_mut().unwrap().buffer.push_str("28");
+        s.submit_text_entry();
+        assert_eq!(s.set.state().tempo, 128.0);
+        assert_eq!(s.tempo, 128.0);
+        // Out-of-range tempo is rejected by the model command.
+        s.apply(Action::BeginTempoEntry('9'));
+        s.submit_text_entry();
+        assert_eq!(s.set.state().tempo, 128.0);
     }
 
     #[test]
