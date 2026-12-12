@@ -5,7 +5,7 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | # | Milestone | Gate (short) | State |
 |---|---|---|---|
 | M0 | Bootstrap | tests + clippy pass, PNG under Xvfb, first push | done |
-| M1 | Research catalogs | every catalog non-empty and sourced | partial: 10 catalogs; devices still stubs |
+| M1 | Research catalogs | every catalog non-empty and sourced | partial: 17 catalogs checked by `xtask catalog --check` (spec §7.1 list complete); device parameter catalogs still stub-depth for most Suite devices |
 | M2 | Shell | 1920×1080 screenshot matches geometry within 1 px | done: screenshot gate and an accessibility tree dump; not wired to OS screen readers yet |
 | M3 | Model and commands | every panel action is a command | done: 40 commands, CLI and `xtask headless` |
 | M4 | Audio engine | 1 kHz tone plays sample-accurate; null test -120 dB | partial: offline engine, audio and MIDI clip playback, export, device probe; the stream plays silence |
