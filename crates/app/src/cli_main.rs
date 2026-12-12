@@ -31,6 +31,10 @@ Usage: ableton-cli <verb> [args]
   audio-info          print the default output device, or why there is none
   library <dir> [query]
                       list audio, MIDI and Set files under a folder
+  plugin-scan <file.clap>
+                      list the CLAP plugins in a library
+  plugin-render <file.clap> <plugin-id> <out.wav> [seconds]
+                      run a 440 Hz tone through one CLAP plugin
 ";
 
 fn main() -> ExitCode {
@@ -260,6 +264,64 @@ fn main() -> ExitCode {
             }
             println!("-- {} of {} items", found.len(), items.len());
             ExitCode::SUCCESS
+        }
+        "plugin-scan" => {
+            let Some(path) = args.next() else {
+                return usage();
+            };
+            match ableton_clap_host::HostedPlugin::scan(std::path::Path::new(&path)) {
+                Ok(list) => {
+                    for plugin in &list {
+                        println!(
+                            "{}\t{}\t{}\t{}",
+                            plugin.id, plugin.name, plugin.vendor, plugin.version
+                        );
+                    }
+                    println!("-- {} plugin(s)", list.len());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&format!("{path}: {err}")),
+            }
+        }
+        "plugin-render" => {
+            let (Some(path), Some(id), Some(out)) = (args.next(), args.next(), args.next()) else {
+                return usage();
+            };
+            let seconds: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            let mut plugin =
+                match ableton_clap_host::HostedPlugin::open(std::path::Path::new(&path), &id) {
+                    Ok(plugin) => plugin,
+                    Err(err) => return fail(&format!("{path}: {err}")),
+                };
+            let frames = (seconds * 44100.0).round() as usize;
+            let mut left = vec![0.0f32; frames];
+            let mut right = vec![0.0f32; frames];
+            for frame in 0..frames {
+                let sample =
+                    (frame as f64 * 440.0 * std::f64::consts::TAU / 44100.0).sin() as f32 * 0.5;
+                left[frame] = sample;
+                right[frame] = sample;
+            }
+            if let Err(err) = plugin.process(&mut left, &mut right) {
+                return fail(&err.to_string());
+            }
+            let mix = ableton_audio::Mixdown {
+                sample_rate: 44100,
+                left,
+                right,
+            };
+            match ableton_audio::write_wav(&PathBuf::from(&out), &mix) {
+                Ok(()) => {
+                    println!(
+                        "{out}: {seconds:.2} s through {} · peak {:.3}, rms {:.3}",
+                        plugin.info().name,
+                        mix.peak(),
+                        mix.rms()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err.to_string()),
+            }
         }
         "audio-info" => match ableton_audio::device::probe() {
             Ok(info) => {

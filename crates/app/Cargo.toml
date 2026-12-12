@@ -22,6 +22,7 @@ ableton-model.workspace = true
 ableton-commands.workspace = true
 ableton-audio.workspace = true
 ableton-midi.workspace = true
+ableton-clap-host.workspace = true
 eframe.workspace = true
 egui.workspace = true
 png = "0.17"

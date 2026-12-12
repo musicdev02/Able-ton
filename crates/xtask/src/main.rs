@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         "headless" => headless(&root),
         "a11y" => a11y(&root, &rest),
         "catalog" => catalog(&root, &rest),
+        "plugin" => plugin(&root),
         "ci" => {
             let mut ok = true;
             ok &= run(fmt(&root));
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
                 ],
             ));
             ok &= run(catalog(&root, &["--check".into()]));
+            ok &= run(plugin(&root));
             if ok {
                 ExitCode::SUCCESS
             } else {
@@ -74,6 +76,7 @@ xtask commands:
   headless       render one frame under Xvfb and fail if no PNG appears
   a11y [set]     print the accessibility tree of the shell
   catalog        check docs/live12 catalogs; --check fails on an empty or unsourced catalog
+  plugin         build the stub CLAP plugin and check load, state and crash isolation
   ci             run every check in order
 ";
 
@@ -341,6 +344,102 @@ fn headless(root: &Path) -> ExitCode {
             eprintln!("headless: no PNG at {}", target.display());
             ExitCode::FAILURE
         }
+    }
+}
+
+fn plugin(root: &Path) -> ExitCode {
+    let mut ok = true;
+    ok &= run(cargo(root, &["build", "-q", "-p", "ableton-clap-stub"]));
+    ok &= run(cargo(root, &["build", "-q", "-p", "ableton-clap-worker"]));
+    if !ok {
+        return ExitCode::FAILURE;
+    }
+    let target = std::env::var("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root.join("target"));
+    let debug = target.join("debug");
+    let lib = [
+        "libableton_clap_stub.so",
+        "libableton_clap_stub.dylib",
+        "ableton_clap_stub.dll",
+    ]
+    .iter()
+    .map(|name| debug.join(name))
+    .find(|path| path.is_file());
+    let Some(lib) = lib else {
+        eprintln!("plugin: stub library not found in {}", debug.display());
+        return ExitCode::FAILURE;
+    };
+    let worker = debug.join(if cfg!(windows) {
+        "ableton-clap-worker.exe"
+    } else {
+        "ableton-clap-worker"
+    });
+
+    let gain = Command::new(&worker)
+        .arg(&lib)
+        .arg("dev.ableton.stub.gain")
+        .output();
+    match gain {
+        Ok(out) if out.status.success() => print!("{}", String::from_utf8_lossy(&out.stdout)),
+        Ok(out) => {
+            eprintln!(
+                "plugin: gain worker failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            ok = false;
+        }
+        Err(err) => {
+            eprintln!("plugin: cannot run the worker: {err}");
+            ok = false;
+        }
+    }
+
+    let state = Command::new(&worker)
+        .arg("state")
+        .arg(&lib)
+        .arg("dev.ableton.stub.gain")
+        .output();
+    match state {
+        Ok(out) if out.status.success() => print!("{}", String::from_utf8_lossy(&out.stdout)),
+        Ok(out) => {
+            eprintln!(
+                "plugin: state check failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            ok = false;
+        }
+        Err(err) => {
+            eprintln!("plugin: cannot run the worker: {err}");
+            ok = false;
+        }
+    }
+
+    let crash = Command::new(&worker)
+        .arg(&lib)
+        .arg("dev.ableton.stub.crash")
+        .output();
+    match crash {
+        Ok(out) if !out.status.success() => {
+            println!(
+                "plugin: crash isolated, worker exit {:?}",
+                out.status.code()
+            );
+        }
+        Ok(_) => {
+            eprintln!("plugin: the crash plugin did not crash");
+            ok = false;
+        }
+        Err(err) => {
+            eprintln!("plugin: cannot run the worker: {err}");
+            ok = false;
+        }
+    }
+
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 

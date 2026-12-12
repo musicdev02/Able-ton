@@ -1,0 +1,12 @@
+[package]
+name = "ableton-clap-stub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ableton-clap-abi.workspace = true

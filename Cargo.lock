@@ -23,6 +23,7 @@ name = "ableton-app"
 version = "0.1.0"
 dependencies = [
  "ableton-audio",
+ "ableton-clap-host",
  "ableton-commands",
  "ableton-midi",
  "ableton-model",
@@ -40,6 +41,32 @@ dependencies = [
  "ableton-devices",
  "ableton-model",
  "cpal",
+]
+
+[[package]]
+name = "ableton-clap-abi"
+version = "0.1.0"
+
+[[package]]
+name = "ableton-clap-host"
+version = "0.1.0"
+dependencies = [
+ "ableton-clap-abi",
+ "libloading",
+]
+
+[[package]]
+name = "ableton-clap-stub"
+version = "0.1.0"
+dependencies = [
+ "ableton-clap-abi",
+]
+
+[[package]]
+name = "ableton-clap-worker"
+version = "0.1.0"
+dependencies = [
+ "ableton-clap-host",
 ]
 
 [[package]]

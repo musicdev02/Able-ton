@@ -26,9 +26,16 @@ view shows a piano roll for MIDI clips, and `ableton-cli` can build, edit, rende
 | M2 Shell | done |
 | M3 Model and commands | done |
 | M4 Audio engine | partial (offline only) |
-| M5 Devices | partial (12 specs, 8 with DSP) |
+| M5 Devices | partial (13 specs with DSP) |
 | M6 MIDI | partial (notes, piano roll, SMF) |
-| M3+ | not started |
+| M7 Warping | partial (tempo warp) |
+| M8 Arrangement | partial (draw, export; no recording) |
+| M9 Racks and automation | partial |
+| M10 Library | partial (index and search) |
+| M11 Plugins | partial (CLAP host, stub plugin only) |
+| M12 Live 13 delta | partial (catalog) |
+| M13 Push, Link, `.als` | partial (read-only `.als` import) |
+| M14 Polish | not started |
 
 See [`docs/roadmap.md`](docs/roadmap.md) and [`able-ton-spec.md`](able-ton-spec.md).
 
@@ -52,6 +59,9 @@ cargo run -p ableton-app --bin ableton-cli -- new song.ablt
 cargo run -p ableton-app --bin ableton-cli -- exec song.ablt track.add_midi
 cargo run -p ableton-app --bin ableton-cli -- exec song.ablt set.tempo 96
 cargo run -p ableton-app --bin ableton-cli -- show song.ablt
+cargo run -p ableton-app --bin ableton-cli -- import song.als song.ablt
+cargo run -p ableton-app --bin ableton-cli -- plugin-scan target/debug/libableton_clap_stub.so
+cargo run -p ableton-app --bin ableton-cli -- plugin-render target/debug/libableton_clap_stub.so dev.ableton.stub.gain out/clap.wav
 ```
 
 Headless screenshot (no display needed):
