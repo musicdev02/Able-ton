@@ -71,6 +71,7 @@ impl Shell {
             set.state().name,
             set.state().tracks.len()
         );
+        self.tempo = set.state().tempo;
         self.set = set;
         self.dirty = false;
         self
@@ -1511,6 +1512,14 @@ mod tests {
         s.advance(2.0);
         assert_eq!(s.time, [2, 1, 1, 0]);
         assert_eq!(seconds_text(61.0), "00:01:01");
+    }
+
+    #[test]
+    fn the_clock_uses_the_set_tempo() {
+        let mut set = LiveSet::new();
+        set.set_tempo(96.0).unwrap();
+        let shell = Shell::new(ThemeKind::Dark).with_set(set);
+        assert_eq!(shell.tempo, 96.0);
     }
 
     #[test]
