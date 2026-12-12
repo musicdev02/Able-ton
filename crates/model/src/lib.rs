@@ -146,6 +146,12 @@ pub struct DeviceState {
     /// Devices inside a rack, in chain order.
     #[serde(default)]
     pub chain: Vec<DeviceState>,
+    /// For a hosted plugin device (`clap:<plugin-id>`): the library path.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// For a hosted plugin device: saved plugin state, hex-encoded.
+    #[serde(default)]
+    pub state_hex: Option<String>,
 }
 
 /// One automation point: time in seconds from the Set start, value in the target's unit.
@@ -1391,6 +1397,8 @@ mod tests {
             values: vec![0.0, 0.0],
             bypass: false,
             chain: Vec::new(),
+            source: None,
+            state_hex: None,
         };
         assert_eq!(set.add_device(id, device).unwrap(), 0);
         set.set_device_param(id, 0, 0, -6.0).unwrap();
@@ -1439,6 +1447,8 @@ mod tests {
             values: vec![0.0],
             bypass: false,
             chain: Vec::new(),
+            source: None,
+            state_hex: None,
         };
         set.add_device(track, rack).unwrap();
         let effect = DeviceState {
@@ -1447,6 +1457,8 @@ mod tests {
             values: vec![0.0, 0.0, 100.0],
             bypass: false,
             chain: Vec::new(),
+            source: None,
+            state_hex: None,
         };
         set.add_rack_device(track, 0, effect).unwrap();
         assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
@@ -1460,6 +1472,8 @@ mod tests {
                     values: vec![0.0, 0.0, 100.0],
                     bypass: false,
                     chain: Vec::new(),
+                    source: None,
+                    state_hex: None,
                 }
             )
             .is_err());
@@ -1475,6 +1489,8 @@ mod tests {
             values: vec![0.0, 0.0, 100.0],
             bypass: false,
             chain: Vec::new(),
+            source: None,
+            state_hex: None,
         };
         set.add_device(track, device).unwrap();
         let mac = set.add_macro(track, "Tone").unwrap();

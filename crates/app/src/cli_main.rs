@@ -43,6 +43,8 @@ Usage: ableton-cli <verb> [args]
                       list the CLAP plugins in a library
   plugin-scan-folder <dir>
                       scan every plugin library file under a folder
+  plugin-add <file.ablt> <track-id> <library> <plugin-id>
+                      validate a CLAP plugin and add it to a track's chain
   plugin-render <file.clap> <plugin-id> <out.wav> [seconds]
                       run a 440 Hz tone through one CLAP plugin
 ";
@@ -517,6 +519,54 @@ fn main() -> ExitCode {
             }
             println!("-- {found} plugin(s) in {scanned} file(s) under {dir}");
             ExitCode::SUCCESS
+        }
+        "plugin-add" => {
+            let (Some(set_path), Some(track), Some(library), Some(plugin_id)) =
+                (args.next(), args.next(), args.next(), args.next())
+            else {
+                return usage();
+            };
+            let track: u64 = match track.parse() {
+                Ok(id) => id,
+                Err(_) => return fail("track id must be a number"),
+            };
+            let info =
+                match ableton_clap_host::HostedPlugin::scan(PathBuf::from(&library).as_path()) {
+                    Ok(list) => match list.iter().find(|p| p.id == plugin_id) {
+                        Some(found) => found.clone(),
+                        None => return fail(&format!("plugin {plugin_id} not found in {library}")),
+                    },
+                    Err(err) => return fail(&format!("{library}: {err}")),
+                };
+            let mut set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            let arg = format!("{track} {library} {plugin_id}");
+            match cmd::apply(&mut set, cmd::id::DEVICE_ADD_PLUGIN, Some(&arg)) {
+                Ok(note) => {
+                    let index: usize = note
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0);
+                    set.edit(|s| {
+                        if let Some(found) = s.tracks.iter_mut().find(|t| t.id == track) {
+                            if let Some(device) = found.devices.get_mut(index) {
+                                device.name = info.name.clone();
+                            }
+                        }
+                    });
+                    match write_set(PathBuf::from(&set_path), &set) {
+                        Ok(()) => {
+                            println!("added {} ({}) as {note}", info.name, info.id);
+                            ExitCode::SUCCESS
+                        }
+                        Err(err) => fail(&err),
+                    }
+                }
+                Err(err) => fail(&err),
+            }
         }
         "audio-info" => match ableton_audio::device::probe() {
             Ok(info) => {

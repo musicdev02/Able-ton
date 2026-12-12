@@ -60,6 +60,7 @@ pub mod id {
     pub const VIEW_MIXER: &str = "view.mixer";
     pub const VIEW_INFO: &str = "view.info";
     pub const DEVICE_ADD: &str = "device.add";
+    pub const DEVICE_ADD_PLUGIN: &str = "device.add_plugin";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -494,6 +495,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::DEVICE_ADD_PLUGIN,
+        label: "Add Plugin Device",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_REMOVE,
         label: "Remove Device",
         shortcut: "Delete",
@@ -709,6 +717,26 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let (track, device) = split_id_text(arg)?;
             let state = ableton_devices::default_state(device)
                 .ok_or_else(|| format!("unknown device: {device}"))?;
+            let index = set.add_device(track, state).map_err(err)?;
+            note(format!("device {index}"))
+        }
+        id::DEVICE_ADD_PLUGIN => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, path, plugin] = parts.as_slice() else {
+                return Err("device.add_plugin needs \"track path plugin-id\"".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let state = ableton_model::DeviceState {
+                id: format!("clap:{plugin}"),
+                name: plugin.to_string(),
+                values: Vec::new(),
+                bypass: false,
+                chain: Vec::new(),
+                source: Some(path.to_string()),
+                state_hex: None,
+            };
             let index = set.add_device(track, state).map_err(err)?;
             note(format!("device {index}"))
         }
@@ -1376,6 +1404,25 @@ mod tests {
         assert!(apply(&mut set, id::MIDI_EFFECT, Some("999 pitch 12")).is_err());
         set.undo();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
+    }
+
+    #[test]
+    fn plugin_device_command_stores_library_and_id() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        assert_eq!(
+            apply(
+                &mut set,
+                id::DEVICE_ADD_PLUGIN,
+                Some(&format!("{track} /tmp/stub.so dev.example.gain"))
+            )
+            .unwrap(),
+            "device 0"
+        );
+        let device = &set.state().tracks[0].devices[0];
+        assert_eq!(device.id, "clap:dev.example.gain");
+        assert_eq!(device.source.as_deref(), Some("/tmp/stub.so"));
+        assert!(apply(&mut set, id::DEVICE_ADD_PLUGIN, Some("x")).is_err());
     }
 
     #[test]

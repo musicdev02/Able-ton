@@ -453,6 +453,104 @@ fn plugin(root: &Path) -> ExitCode {
         }
     }
 
+    // Chain check: the stub as a track device changes an export's peak.
+    if ok {
+        ok &= run(cargo(
+            root,
+            &["build", "-q", "-p", "ableton-app", "--bin", "ableton-cli"],
+        ));
+    }
+    if ok {
+        let cli = debug.join(if cfg!(windows) {
+            "ableton-cli.exe"
+        } else {
+            "ableton-cli"
+        });
+        let work = debug.join("chain-test");
+        if let Err(err) = std::fs::create_dir_all(&work) {
+            eprintln!("plugin: {err}");
+            ok = false;
+        } else {
+            let run_cli = |args: &[&str]| -> Option<String> {
+                match Command::new(&cli).args(args).current_dir(&work).output() {
+                    Ok(out) if out.status.success() => {
+                        Some(String::from_utf8_lossy(&out.stdout).to_string())
+                    }
+                    Ok(out) => {
+                        eprintln!(
+                            "plugin: ableton-cli {args:?} failed: {}",
+                            String::from_utf8_lossy(&out.stderr)
+                        );
+                        None
+                    }
+                    Err(err) => {
+                        eprintln!("plugin: cannot run ableton-cli: {err}");
+                        None
+                    }
+                }
+            };
+            let peak_of = |text: &str| -> Option<f32> {
+                text.split("peak ")
+                    .nth(1)?
+                    .split(',')
+                    .next()?
+                    .trim()
+                    .parse()
+                    .ok()
+            };
+            let set = work.join("chain.ablt");
+            let tone = work.join("tone.wav");
+            let dry_wav = work.join("dry.wav");
+            let wet_wav = work.join("wet.wav");
+            let steps_ok = run_cli(&["new", set.to_str().unwrap()]).is_some()
+                && run_cli(&["render", tone.to_str().unwrap(), "0.5", "440"]).is_some()
+                && run_cli(&["exec", set.to_str().unwrap(), "clip.add", "1 Tone"]).is_some()
+                && run_cli(&[
+                    "exec",
+                    set.to_str().unwrap(),
+                    "clip.source",
+                    &format!("2 {}", tone.display()),
+                ])
+                .is_some();
+            if !steps_ok {
+                ok = false;
+            } else {
+                let dry = run_cli(&[
+                    "export",
+                    set.to_str().unwrap(),
+                    dry_wav.to_str().unwrap(),
+                    "0.5",
+                ])
+                .and_then(|s| peak_of(&s));
+                let added = run_cli(&[
+                    "plugin-add",
+                    set.to_str().unwrap(),
+                    "1",
+                    lib.to_str().unwrap(),
+                    "dev.ableton.stub.gain",
+                ]);
+                let wet = run_cli(&[
+                    "export",
+                    set.to_str().unwrap(),
+                    wet_wav.to_str().unwrap(),
+                    "0.5",
+                ])
+                .and_then(|s| peak_of(&s));
+                match (dry, added, wet) {
+                    (Some(d), Some(_), Some(w)) if d > 0.0 && w > 0.0 && w < d * 0.75 => {
+                        println!("plugin: chain export dry peak {d:.3} wet peak {w:.3}");
+                    }
+                    other => {
+                        eprintln!(
+                            "plugin: chain check failed: dry={dry:?} wet={wet:?} added={other:?}"
+                        );
+                        ok = false;
+                    }
+                }
+            }
+        }
+    }
+
     if ok {
         ExitCode::SUCCESS
     } else {

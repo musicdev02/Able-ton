@@ -295,6 +295,8 @@ pub fn default_state(id: &str) -> Option<DeviceState> {
         values: spec.params.iter().map(|p| p.default).collect(),
         bypass: false,
         chain: Vec::new(),
+        source: None,
+        state_hex: None,
     })
 }
 
@@ -1084,6 +1086,8 @@ mod tests {
     fn an_unknown_device_has_no_processor() {
         let state = DeviceState {
             chain: Vec::new(),
+            source: None,
+            state_hex: None,
             id: "nope".to_string(),
             name: "Nope".to_string(),
             values: vec![],

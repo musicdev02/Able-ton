@@ -397,6 +397,45 @@ fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> M
     mix
 }
 
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.as_chunks::<2>().0 {
+        out.push(nibble(pair[0])? * 16 + nibble(pair[1])?);
+    }
+    Some(out)
+}
+
+/// Run one hosted CLAP device over the mix. A library that will not load, or
+/// malformed saved state, leaves the mix dry (the same fallback as an unknown
+/// built-in device). Automation lanes do not target hosted plugins yet.
+fn process_clap_device(device: &ableton_model::DeviceState, plugin_id: &str, mix: &mut Mixdown) {
+    if device.bypass {
+        return;
+    }
+    let Some(source) = &device.source else {
+        return;
+    };
+    let Ok(mut plugin) = ableton_clap_host::HostedPlugin::open(Path::new(source), plugin_id) else {
+        return;
+    };
+    if let Some(hex) = &device.state_hex {
+        if let Some(bytes) = decode_hex(hex) {
+            let _ = plugin.load_state(&bytes);
+        }
+    }
+    let _ = plugin.process(&mut mix.left, &mut mix.right);
+}
+
 /// Apply pan, volume automation and the device chain to a stereo mix.
 pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
     let frames = mix.frames();
@@ -416,6 +455,10 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
         apply_volume_automation(mix, lane, sample_rate);
     }
     for (index, device) in track.devices.iter().enumerate() {
+        if let Some(plugin_id) = device.id.strip_prefix("clap:") {
+            process_clap_device(device, plugin_id, mix);
+            continue;
+        }
         let Some(mut processor) = Processor::new(device) else {
             continue;
         };
@@ -1136,6 +1179,66 @@ mod tests {
         set.set_send(track, 0, 1.0).unwrap();
         assert!(render_set(&set, 0.5, 44_100).peak() > 0.03);
         let _ = ret;
+    }
+
+    #[test]
+    fn a_clap_device_in_the_chain_processes_and_restores_state() {
+        // The stub library is built by `cargo xtask plugin`; when it is absent
+        // this test has nothing to host and returns without asserting.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let candidates = [
+            root.join("target/debug/libableton_clap_stub.so"),
+            root.join("target/debug/libableton_clap_stub.dylib"),
+        ];
+        let Some(library) = candidates.iter().find(|p| p.is_file()).cloned() else {
+            return;
+        };
+        let path = write_tone_fixture("ableton-clap-chain.wav", 0.5);
+        let build = |state_hex: Option<&str>| {
+            let mut set = LiveSet::new();
+            let track = set.state().tracks[0].id;
+            let clip = set.add_clip(track, "Tone", 0.5).unwrap();
+            set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+                .unwrap();
+            set.add_device(
+                track,
+                ableton_model::DeviceState {
+                    id: "clap:dev.ableton.stub.gain".to_string(),
+                    name: "Able-ton Stub Gain".to_string(),
+                    values: Vec::new(),
+                    bypass: false,
+                    chain: Vec::new(),
+                    source: Some(library.to_string_lossy().to_string()),
+                    state_hex: state_hex.map(str::to_string),
+                },
+            )
+            .unwrap();
+            render_set(&set, 0.5, SAMPLE_RATE).peak()
+        };
+        let dry_peak = {
+            let mut set = LiveSet::new();
+            let track = set.state().tracks[0].id;
+            let clip = set.add_clip(track, "Tone", 0.5).unwrap();
+            set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+                .unwrap();
+            render_set(&set, 0.5, SAMPLE_RATE).peak()
+        };
+        let default_gain = build(None);
+        // Stub default gain is 0.5.
+        assert!(
+            default_gain > 0.0 && default_gain < dry_peak * 0.75,
+            "{default_gain} vs dry {dry_peak}"
+        );
+        // State for gain 0.25 (f32 LE hex) halves the default-gain output again.
+        let quarter = build(Some("0000803e"));
+        assert!(
+            quarter > 0.0 && quarter < default_gain * 0.75,
+            "{quarter} vs {default_gain}"
+        );
+        // Malformed state leaves the plugin at its default gain, not silent.
+        let malformed = build(Some("zz"));
+        assert!((malformed - default_gain).abs() < 1e-6);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
