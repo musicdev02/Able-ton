@@ -1044,7 +1044,7 @@ impl LiveSet {
             .devices
             .get(rack_index)
             .ok_or(ModelError::DeviceNotFound(rack_index))?;
-        if rack.id != "rack" {
+        if rack.id != "rack" && rack.id != "patcher" {
             return Err(ModelError::NotARack(rack_index));
         }
         Ok(self.edit(|s| {

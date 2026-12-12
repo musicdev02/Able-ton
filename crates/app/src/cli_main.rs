@@ -39,6 +39,7 @@ Usage: ableton-cli <verb> [args]
   audio-info          print the default output device, or why there is none
   link-check          sync two local sessions over loopback UDP and report
   push-map <note>     print the surface event for a pad note number
+  ara-demo            apply an ARA-style gain edit to a generated tone and report
   library <dir> [query]
                       list audio, MIDI and Set files under a folder
   plugin-scan <file.clap>
@@ -618,6 +619,46 @@ fn main() -> ExitCode {
                     println!("note {note}: no surface mapping");
                     ExitCode::SUCCESS
                 }
+            }
+        }
+        "ara-demo" => {
+            let mut doc = ableton_ara::Document::new();
+            doc.add_source(ableton_ara::AudioSource {
+                id: "take-1".to_string(),
+                channels: 1,
+                sample_rate: 44_100,
+                length_samples: 44_100,
+            });
+            if let Err(err) = doc.add_edit(ableton_ara::Edit {
+                source_id: "take-1".to_string(),
+                start_sample: 0,
+                end_sample: 22_050,
+                kind: ableton_ara::EditKind::GainDb(-12.0),
+            }) {
+                return fail(&err.to_string());
+            }
+            let (mut mix, _) = ableton_audio::render_tone(
+                440.0,
+                44_100,
+                ableton_audio::SAMPLE_RATE,
+                0.5,
+                ableton_audio::BLOCK,
+            );
+            let before = mix.peak();
+            doc.apply_edits("take-1", &mut mix.left);
+            let head = mix.left[..22_050]
+                .iter()
+                .fold(0.0f32, |a, x| a.max(x.abs()));
+            let tail = mix.left[22_050..]
+                .iter()
+                .fold(0.0f32, |a, x| a.max(x.abs()));
+            println!(
+                "ara-demo: peak {before:.3}, first half after -12 dB edit {head:.3}, second half {tail:.3}"
+            );
+            if head < tail * 0.5 && tail > 0.4 {
+                ExitCode::SUCCESS
+            } else {
+                fail("ARA edit did not apply as expected")
             }
         }
         "audio-info" => match ableton_audio::device::probe() {

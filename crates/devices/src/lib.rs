@@ -167,6 +167,11 @@ pub const LOOPLET_PARAMS: &[ParamSpec] = &[
     p("Volume", "dB", -35.0, 6.0, 0.0),
 ];
 
+pub const PATCHER_PARAMS: &[ParamSpec] = &[
+    p("Input Gain", "dB", -35.0, 6.0, 0.0),
+    p("Output Gain", "dB", -35.0, 6.0, 0.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -326,6 +331,12 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Instruments",
         params: LOOPLET_PARAMS,
     },
+    DeviceSpec {
+        id: "patcher",
+        name: "Patcher",
+        category: "Audio Effects",
+        params: PATCHER_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -429,6 +440,7 @@ impl Processor {
         let frames = left.len().min(right.len());
         match self.id {
             "rack" => self.rack(left, right, frames, sample_rate),
+            "patcher" => self.patcher(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -460,6 +472,25 @@ impl Processor {
         for i in 0..frames {
             left[i] *= gain;
             right[i] *= gain;
+        }
+    }
+
+    /// Our own patcher host (the clean-room Max-for-Live equivalent):
+    /// a named serial node chain between input and output gain stages.
+    /// Nodes are the chain devices; graph branching is a recorded gap.
+    fn patcher(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let input_gain = db_to_gain(self.values[0]);
+        for i in 0..frames {
+            left[i] *= input_gain;
+            right[i] *= input_gain;
+        }
+        for device in &mut self.chain {
+            device.process(left, right, sample_rate);
+        }
+        let output_gain = db_to_gain(self.values[1]);
+        for i in 0..frames {
+            left[i] *= output_gain;
+            right[i] *= output_gain;
         }
     }
 
@@ -964,7 +995,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 25);
+        assert_eq!(DEVICES.len(), 26);
     }
 
     #[test]
@@ -1189,6 +1220,22 @@ mod tests {
         let ceiling = db_to_gain(-6.0);
         assert!(clipped.iter().all(|x| x.abs() <= ceiling * 1.001));
         assert_ne!(clipped, loud);
+    }
+
+    #[test]
+    fn patcher_runs_its_node_chain_between_gains() {
+        let input = sine(1000, 440.0, 44_100);
+        let mut patcher = default_state("patcher").unwrap();
+        patcher.values = vec![-6.0, 0.0];
+        let mut node = default_state("utility").unwrap();
+        node.values[0] = 0.0;
+        patcher.chain.push(node);
+        let mut processor = Processor::new(&patcher).unwrap();
+        let mut left = input.clone();
+        let mut right = input.clone();
+        processor.process(&mut left, &mut right, 44_100);
+        let ratio = rms(&left) / rms(&input);
+        assert!((ratio - 0.5).abs() < 0.03, "ratio {ratio}");
     }
 
     #[test]

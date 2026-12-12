@@ -111,6 +111,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 23 | Clipper | tanh soft clip bounded by Threshold, with Drive | 2 bars |
 | 24 | Drum Synth | pitch-dropping chirp voice, Decay/Tone/Volume | instrument |
 | 25 | Looplet | up to four detuned playheads of one voice, Spread/Volume | instrument |
+| 26 | Patcher | our own serial node-chain host (the Max-for-Live equivalent) between Input/Output gains | chain cells |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and
