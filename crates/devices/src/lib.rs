@@ -381,6 +381,35 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("Key Track", "%", 0.0, 100.0, 100.0),
 ];
 
+pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[
+    p("Root", "st", 0.0, 11.0, 0.0),
+    p("Correction", "%", 0.0, 100.0, 100.0),
+    p("Pitch Shift", "st", -12.0, 12.0, 0.0),
+    p("Formant", "%", -100.0, 100.0, 0.0),
+    p("Vibrato Depth", "ct", 0.0, 200.0, 0.0),
+    p("Vibrato Rate", "Hz", 2.0, 15.0, 5.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+];
+
+pub const ROAR_PARAMS: &[ParamSpec] = &[
+    p("Drive", "dB", 0.0, 36.0, 12.0),
+    p("Tone", "%", -100.0, 100.0, 0.0),
+    p("Amount", "%", 0.0, 150.0, 50.0),
+    p("Bias", "%", -100.0, 100.0, 0.0),
+    p("Feedback", "%", 0.0, 95.0, 0.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+];
+
+pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
+    p("Freeze", "%", 0.0, 100.0, 0.0),
+    p("Fade", "ms", 5.0, 2000.0, 100.0),
+    p("Delay", "ms", 1.0, 2000.0, 375.0),
+    p("Feedback", "%", 0.0, 95.0, 35.0),
+    p("Shift", "Hz", -500.0, 500.0, 0.0),
+    p("Tilt", "%", -100.0, 100.0, 0.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 50.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -780,6 +809,24 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Instruments",
         params: MELD_PARAMS,
     },
+    DeviceSpec {
+        id: "autoshift",
+        name: "Auto Shift",
+        category: "Audio Effects",
+        params: AUTOSHIFT_PARAMS,
+    },
+    DeviceSpec {
+        id: "roar",
+        name: "Roar",
+        category: "Audio Effects",
+        params: ROAR_PARAMS,
+    },
+    DeviceSpec {
+        id: "spectraltime",
+        name: "Spectral Time",
+        category: "Audio Effects",
+        params: SPECTRALTIME_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -832,6 +879,10 @@ pub struct Processor {
     eq_state: [[f32; 4]; 16],
     filt_state: [[f32; 4]; 2],
     ap_state: [[f32; 3]; 2],
+    ring: Vec<f32>,
+    ring_pos: usize,
+    est_freq: f32,
+    est_counter: usize,
 }
 
 impl Processor {
@@ -857,6 +908,10 @@ impl Processor {
             eq_state: [[0.0; 4]; 16],
             filt_state: [[0.0; 4]; 2],
             ap_state: [[0.0; 3]; 2],
+            ring: vec![0.0; 4096],
+            ring_pos: 0,
+            est_freq: 0.0,
+            est_counter: 0,
         })
     }
 
@@ -906,6 +961,9 @@ impl Processor {
             "hybridreverb" => self.hybridreverb(left, right, frames, sample_rate),
             "vocoder" => self.vocoder(left, right, frames, sample_rate),
             "shifter" => self.shifter(left, right, frames, sample_rate),
+            "autoshift" => self.autoshift(left, right, frames, sample_rate),
+            "roar" => self.roar(left, right, frames, sample_rate),
+            "spectraltime" => self.spectraltime(left, right, frames, sample_rate),
             "pedal" => self.pedal(left, right, frames, sample_rate),
             "resonators" => self.resonators(left, right, frames, sample_rate),
             "spectralblur" => self.spectralblur(left, right, frames, sample_rate),
@@ -1738,6 +1796,254 @@ impl Processor {
         }
     }
 
+    fn autoshift(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Real-time pitch tracking (zero crossings over a 4096-sample ring,
+        // refreshed every 256 frames) corrected toward the nearest
+        // major-scale tone, then shifted by a dual-tap delay harmonizer.
+        // Formant is a shelf tilt before the shifter; vibrato modulates the
+        // shift ratio. This is a monophonic-tracker v1 (manual §29.4).
+        let root = self.values[0].round().clamp(0.0, 11.0) as i32;
+        let strength = (self.values[1] / 100.0).clamp(0.0, 1.0);
+        let shift_st = self.values[2].clamp(-12.0, 12.0);
+        let formant = (self.values[3] / 100.0).clamp(-1.0, 1.0);
+        let vib_depth = self.values[4].clamp(0.0, 200.0) / 1200.0;
+        let vib_rate = self.values[5].clamp(2.0, 15.0);
+        let mix = (self.values[6] / 100.0).clamp(0.0, 1.0);
+        let sr = sample_rate as f64;
+        let window = 2205usize;
+        let len = self.buffer.len();
+        let a_shelf = 1.0 - (-std::f32::consts::TAU * 800.0 / sr as f32).exp();
+        for i in 0..frames {
+            // Formant shelf per channel (low at 800 Hz split).
+            let mut pre = [0.0f32; 2];
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let lp = &mut self.filt_state[ch][0];
+                *lp += a_shelf * (input - *lp);
+                pre[ch] = *lp * (1.0 - formant * 0.5) + (input - *lp) * (1.0 + formant * 0.5);
+            }
+            let mono = (pre[0] + pre[1]) * 0.5;
+            self.ring[self.ring_pos] = mono;
+            self.ring_pos = (self.ring_pos + 1) % self.ring.len();
+            self.est_counter += 1;
+            if self.est_counter >= 256 {
+                self.est_counter = 0;
+                let mut crossings = 0usize;
+                for pair in self.ring.windows(2) {
+                    if (pair[0] <= 0.0 && pair[1] > 0.0) || (pair[0] >= 0.0 && pair[1] < 0.0) {
+                        crossings += 1;
+                    }
+                }
+                if crossings >= 4 {
+                    let freq = crossings as f64 * 0.5 * sr / self.ring.len() as f64;
+                    if (30.0..2000.0).contains(&freq) {
+                        if self.est_freq <= 0.0 {
+                            self.est_freq = freq as f32;
+                        } else {
+                            self.est_freq += (freq as f32 - self.est_freq) * 0.3;
+                        }
+                    }
+                }
+            }
+            let correction = if self.est_freq > 10.0 {
+                let midi = 69.0 + 12.0 * (self.est_freq as f64 / 440.0).log2();
+                let mut target = midi.round();
+                let mut best = f64::INFINITY;
+                for off in -6..=6 {
+                    let cand = midi.round() + off as f64;
+                    let pc = ((cand as i32 - root).rem_euclid(12)) as f64;
+                    if [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0].contains(&pc)
+                        && (cand - midi).abs() < best
+                    {
+                        best = (cand - midi).abs();
+                        target = cand;
+                    }
+                }
+                2f64.powf((target - midi) * strength as f64 / 12.0)
+            } else {
+                1.0
+            };
+            let vibrato = 1.0 + vib_depth as f64 * (self.phase as f64).sin();
+            let ratio = correction * 2f64.powf(shift_st as f64 / 12.0) * vibrato;
+            let tap_phase = self.env;
+            // Fractional tap reads (linear interpolation) keep the shift clean.
+            let read_frac = |buffer: &[f32], write: usize, delay: f32| -> (f32, f32) {
+                let base = (delay.floor() as usize).max(1);
+                let frac = delay - delay.floor();
+                let read1 = |d: usize| -> (f32, f32) {
+                    let idx = (write + buffer.len() - d * 2) % buffer.len();
+                    (buffer[idx], buffer[(idx + 1) % buffer.len()])
+                };
+                let (al, ar) = read1(base);
+                let (bl, br) = read1(base + 1);
+                (al * (1.0 - frac) + bl * frac, ar * (1.0 - frac) + br * frac)
+            };
+            let d1 = (tap_phase * window as f32).max(1.0);
+            let d2 = (((tap_phase + 0.5) % 1.0) * window as f32).max(1.0);
+            let (t1l, t1r) = read_frac(&self.buffer, self.write, d1);
+            let (t2l, t2r) = read_frac(&self.buffer, self.write, d2);
+            self.buffer[self.write] = pre[0];
+            self.buffer[(self.write + 1) % len] = pre[1];
+            let wet_l = t1l * (1.0 - tap_phase) + t2l * tap_phase;
+            let wet_r = t1r * (1.0 - tap_phase) + t2r * tap_phase;
+            left[i] = left[i] * (1.0 - mix) + wet_l * mix;
+            right[i] = right[i] * (1.0 - mix) + wet_r * mix;
+            self.write = (self.write + 2) % len;
+            self.env = (tap_phase + (1.0 - ratio as f32) / window as f32).rem_euclid(1.0);
+            self.phase = (self.phase + std::f32::consts::TAU * vib_rate / sample_rate as f32)
+                % std::f32::consts::TAU;
+        }
+    }
+
+    fn roar(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Two biased tanh shaper stages (serial v1 of the manual's routing
+        // modes) between a tone shelf and its inverse (color compensation),
+        // with a fixed-delay feedback path into stage 2.
+        let drive_g = db_to_gain(self.values[0]);
+        let tone = (self.values[1] / 100.0).clamp(-1.0, 1.0);
+        let amount = (self.values[2] / 100.0).clamp(0.0, 1.5);
+        let bias = (self.values[3] / 100.0).clamp(-1.0, 1.0) * 0.4;
+        let feedback = (self.values[4] / 100.0).clamp(0.0, 0.95);
+        let mix = (self.values[5] / 100.0).clamp(0.0, 1.0);
+        let sr = sample_rate as f32;
+        let a_shelf = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let len = self.buffer.len();
+        let bias_off = bias.tanh();
+        for i in 0..frames {
+            let fb_idx = (self.write + len - 1024 * 2) % len;
+            let fb_l = self.buffer[fb_idx];
+            let fb_r = self.buffer[(fb_idx + 1) % len];
+            for ch in 0..2 {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let lo_state = &mut self.filt_state[ch][0];
+                *lo_state += a_shelf * (input - *lo_state);
+                let pre = *lo_state * (1.0 - tone * 0.5) + (input - *lo_state) * (1.0 + tone * 0.5);
+                let s1 = (pre * drive_g + bias).tanh() - bias_off;
+                let fb = if ch == 0 { fb_l } else { fb_r };
+                let in2 = s1 + fb * feedback;
+                let s2 = (in2 * (1.0 + amount * 2.0) + bias * 0.5).tanh() - (bias * 0.5).tanh();
+                // Color compensation (the manual's toggle) is off in this v1:
+                // the tone shelf before the shapers is the audible color.
+                let comp = s2;
+                let out = input * (1.0 - mix) + comp * mix;
+                if ch == 0 {
+                    self.buffer[self.write] = out;
+                    left[i] = out;
+                } else {
+                    self.buffer[(self.write + 1) % len] = out;
+                    right[i] = out;
+                }
+            }
+            self.write = (self.write + 2) % len;
+        }
+    }
+
+    fn spectraltime(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        frames: usize,
+        sample_rate: u32,
+    ) {
+        // Freezer (manual mode): the first 0.5 s is captured and looped,
+        // blended by Freeze with a smoothing time constant from Fade.
+        // Delay: three bands delayed by Delay*(1+Tilt*(band-1)) with
+        // feedback taps, each repeat ring-modulated by Shift Hz.
+        let freeze_pct = (self.values[0] / 100.0).clamp(0.0, 1.0);
+        let fade_ms = self.values[1].clamp(5.0, 2000.0);
+        let delay_ms = self.values[2].clamp(1.0, 2000.0);
+        let feedback = (self.values[3] / 100.0).clamp(0.0, 0.95);
+        let shift_hz = self.values[4].clamp(-500.0, 500.0);
+        let tilt = (self.values[5] / 100.0).clamp(-1.0, 1.0);
+        let mix = (self.values[6] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 && freeze_pct <= 0.0 {
+            return;
+        }
+        let sr = sample_rate as f64;
+        let capture_len = ((sr * 0.5) as usize).min(22_050);
+        let fade_a = 1.0 - (-1.0 / (fade_ms as f64 / 1000.0 * sr).max(1.0)).exp();
+        let mut frozen_blend = 0.0f32;
+        // Snapshot of the freezer output for the spectral delay stage.
+        let mut stage_l = vec![0.0f32; frames];
+        let mut stage_r = vec![0.0f32; frames];
+        let len = self.buffer.len();
+        for i in 0..frames {
+            let processed = self.phase as usize;
+            frozen_blend += (freeze_pct - frozen_blend) * fade_a as f32;
+            let (fl, fr) = if processed < capture_len {
+                let w = (processed * 2) % len;
+                self.buffer[w] = left[i];
+                self.buffer[(w + 1) % len] = right[i];
+                (left[i], right[i])
+            } else {
+                let seq = (processed - capture_len) % capture_len.max(1);
+                let r = (seq * 2) % len;
+                (self.buffer[r], self.buffer[(r + 1) % len])
+            };
+            self.phase += 1.0;
+            stage_l[i] = left[i] * (1.0 - frozen_blend) + fl * frozen_blend;
+            stage_r[i] = right[i] * (1.0 - frozen_blend) + fr * frozen_blend;
+        }
+        if mix <= 0.0 {
+            left.copy_from_slice(&stage_l);
+            right.copy_from_slice(&stage_r);
+            return;
+        }
+        // Spectral delay over snapshot bands.
+        let srf = sample_rate as f32;
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / srf).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / srf).exp();
+        let mut bands_l: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut bands_r: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
+        let mut lp_low = [0.0f32; 2];
+        let mut lp_high = [0.0f32; 2];
+        for i in 0..frames {
+            for ch in 0..2 {
+                let input = if ch == 0 { stage_l[i] } else { stage_r[i] };
+                lp_low[ch] += a_low * (input - lp_low[ch]);
+                lp_high[ch] += a_high * (input - lp_high[ch]);
+                let band = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
+                for b in 0..3 {
+                    if ch == 0 {
+                        bands_l[b][i] = band[b];
+                    } else {
+                        bands_r[b][i] = band[b];
+                    }
+                }
+            }
+        }
+        let base_delay = (((delay_ms as f64) / 1000.0) * sr).round() as usize;
+        for i in 0..frames {
+            let mut wet_l = 0.0f32;
+            let mut wet_r = 0.0f32;
+            for b in 0..3 {
+                let d = (((base_delay as f64) * (1.0 + tilt as f64 * (b as f64 - 1.0))).round()
+                    as usize)
+                    .max(1);
+                let carrier = |k: usize| {
+                    (std::f32::consts::TAU * shift_hz * (k as f32) * i as f32 / sample_rate as f32)
+                        .cos()
+                };
+                let mut tap_l = 0.0f32;
+                let mut tap_r = 0.0f32;
+                let mut gain = 1.0f32;
+                for k in 1..=3usize {
+                    if i >= d * k {
+                        tap_l += bands_l[b][i - d * k] * gain * carrier(k);
+                        tap_r += bands_r[b][i - d * k] * gain * carrier(k);
+                    }
+                    gain *= feedback;
+                }
+                wet_l += bands_l[b][i] * (1.0 - mix) + (bands_l[b][i] + tap_l) * mix;
+                wet_r += bands_r[b][i] * (1.0 - mix) + (bands_r[b][i] + tap_r) * mix;
+            }
+            // wet_* already sums band + taps with the delay Dry/Wet applied
+            // per tap; the bands reconstruct the freezer output at mix 0.
+            left[i] = wet_l;
+            right[i] = wet_r;
+        }
+    }
+
     /// Our own patcher host (the clean-room Max-for-Live equivalent):
     /// a named serial node chain between input and output gain stages.
     /// Nodes are the chain devices; graph branching is a recorded gap.
@@ -2276,7 +2582,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 65);
+        assert_eq!(DEVICES.len(), 68);
     }
 
     #[test]
@@ -2777,6 +3083,59 @@ mod tests {
         // DC +0.25 on the left; right is inverted after the offset: -0.25.
         assert!((l[50] - 0.25).abs() < 1e-6, "{}", l[50]);
         assert!((r[50] + 0.25).abs() < 1e-6, "{}", r[50]);
+    }
+
+    #[test]
+    fn autoshift_roar_and_spectraltime_behave() {
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Auto Shift: +12 st doubles the pitch (crossings ~2x in the tail).
+        let tone = sine(44_100, 440.0, 44_100);
+        let shifted = run("autoshift", &[(2, 12.0)], &tone);
+        let dry_cross = crossings(&tone[30_000..40_000]);
+        let up_cross = crossings(&shifted[30_000..40_000]);
+        assert!(
+            up_cross > dry_cross * 16 / 10,
+            "dry {dry_cross} up {up_cross}"
+        );
+        assert!(shifted.iter().all(|x| x.is_finite()));
+        // Roar tone: positive tone attenuates lows vs negative tone.
+        let low = sine(8000, 100.0, 44_100);
+        let bright = run("roar", &[(0, 0.0), (1, 100.0), (5, 100.0)], &low);
+        let dark = run("roar", &[(0, 0.0), (1, -100.0), (5, 100.0)], &low);
+        assert!(
+            rms(&bright[4000..]) < rms(&dark[4000..]) * 0.8,
+            "bright {} dark {}",
+            rms(&bright[4000..]),
+            rms(&dark[4000..])
+        );
+        // Roar feedback rings after an impulse longer than without.
+        let mut impulse = vec![0.0f32; 22_050];
+        impulse[0] = 0.8;
+        let fb = run("roar", &[(4, 90.0), (5, 100.0)], &impulse);
+        let nofb = run("roar", &[(4, 0.0), (5, 100.0)], &impulse);
+        assert!(
+            rms(&fb[8000..]) > rms(&nofb[8000..]) * 1.5,
+            "fb {} nofb {}",
+            rms(&fb[8000..]),
+            rms(&nofb[8000..])
+        );
+        assert!(fb.iter().all(|x| x.is_finite() && x.abs() <= 1.5));
+        // Spectral Time: frozen loop repeats the impulse delayed by Delay.
+        let mut impulse_long = vec![0.0f32; 44_100];
+        impulse_long[0] = 0.8;
+        let frozen = run(
+            "spectraltime",
+            &[(0, 100.0), (1, 5.0), (2, 100.0), (3, 0.0), (6, 100.0)],
+            &impulse_long,
+        );
+        assert!(frozen.iter().all(|x| x.is_finite()));
+        // First echo at 100 ms, frozen repeat echo at 0.5 s + 100 ms.
+        assert!(frozen[4410].abs() > 0.05, "echo {}", frozen[4410]);
+        assert!(
+            frozen[22_050 + 4410].abs() > 0.05,
+            "frozen echo {}",
+            frozen[22_050 + 4410]
+        );
     }
 
     #[test]

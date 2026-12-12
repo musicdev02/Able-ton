@@ -175,6 +175,9 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 63 | External Audio Effect | outboard-loop staging gains (transparent headlessly) | 2 bars |
 | 64 | Impulse | one-shot slice voice over Start..Start+Length, like Simpler | instrument |
 | 65 | Meld | dual macro-oscillator engines (Basic/FM/Sub/Swarm/Noise Loop/Chip v1 types), per-engine one-pole filters, key tracking (0% = C3 drone), portamento glide, drive + limiter | instrument |
+| 66 | Auto Shift | zero-crossing pitch estimate corrected to the nearest major-scale tone, dual-tap pitch/formant shifting, vibrato | 7 bars |
+| 67 | Roar | tone shelf into two biased tanh shaper stages with fixed-delay feedback (Serial v1; color compensation off) | 6 bars |
+| 68 | Spectral Time | freezer loop (0.5 s capture, smoothed blend) feeding three-band delays with Tilt and per-repeat Shift ring modulation | 7 bars |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and
