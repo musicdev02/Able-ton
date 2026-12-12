@@ -58,6 +58,7 @@ Swarm, Noise Loop, Chip), with the rest recorded as gaps in §2b.
 | Amp | guitar amplifier model | documented |
 | Auto Filter | filter with LFO | documented |
 | Auto Pan | panning modulation | documented |
+| Auto Shift | real-time pitch tracking/correction to a scale or MIDI notes, pitch/formant shifting, vibrato and LFO (§29.4) | documented |
 | Beat Repeat | buffer repeat | documented |
 | Cabinet | speaker cabinet | documented |
 | Channel EQ | Live 12 EQ | documented |
@@ -88,11 +89,13 @@ Swarm, Noise Loop, Chip), with the rest recorded as gaps in §2b.
 | Pitch Hack | pitch-shifting delay | documented |
 | Redux | bit and sample reduction | documented |
 | Resonators | tuned resonators | documented |
+| Roar | saturation/coloration with up to three shaper/filter stages, seven routing modes (Single/Serial/Parallel/Multi Band/Mid Side/Feedback/Delay), twelve shaper curves, nine filter types, feedback and built-in compression (§29.33) | documented |
 | Reverb | reverb | documented |
 | Saturator | saturation | documented |
 | Shifter | pitch and frequency shifter | documented |
 | Spectral Blur | spectral smear | documented |
 | Spectral Resonator | spectral resonator | documented |
+| Spectral Time | spectral freeze (manual/onset/sync retrigger, crossfade/envelope fades) plus spectral delay (per-frequency Tilt/Spray/Mask, Shift per repeat) (§29.37) | documented |
 | Spectrum | analyser | documented |
 | Tuner | tuner | documented |
 | Utility | gain, pan, mono, DC, phase | documented |
