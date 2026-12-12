@@ -25,6 +25,7 @@ pub struct Shell {
     pub tempo: f64,
     pub time: [u32; 4],
     pub info_text: String,
+    pub selected: Option<(u16, u16)>,
 }
 
 impl Shell {
@@ -43,6 +44,7 @@ impl Shell {
             tempo: 120.0,
             time: [1, 1, 1, 0],
             info_text: "Hover a control to see its name and a short description.".to_string(),
+            selected: None,
         }
     }
 
@@ -59,6 +61,22 @@ impl Shell {
                     self.detail_open,
                     self.info_open,
                 );
+                let hits = self.hits(&regions);
+                let mut clicked = None;
+                for (i, hit) in hits.iter().enumerate() {
+                    let response = ui.interact(
+                        hit.rect,
+                        egui::Id::new(("ableton-hit", i)),
+                        egui::Sense::click(),
+                    );
+                    if response.clicked() {
+                        clicked = Some(hit.action);
+                    }
+                }
+                if let Some(action) = clicked {
+                    self.apply(action);
+                }
+
                 let painter = ui.painter().with_clip_rect(ui.max_rect());
                 self.draw(&painter, &regions);
             });
@@ -177,7 +195,61 @@ impl Shell {
             Action::OpenSettings => {
                 self.info_text = "Settings are not built yet (M14).".to_string();
             }
+            Action::ShowScreen(screen) => self.screen = screen,
+            Action::SetDetailPage(page) => {
+                self.detail_page = page;
+                self.detail_open = true;
+            }
+            Action::SelectSlot { track, scene } => {
+                self.selected = Some((track, scene));
+                self.info_text = format!(
+                    "Clip slot {} / {} selected. Press Enter to launch.",
+                    track + 1,
+                    scene + 1
+                );
+            }
+            Action::SelectTrack(track) => {
+                self.info_text = format!("Track {} selected.", track + 1);
+            }
         }
+    }
+
+    /// Clickable rectangles for this frame. The same helpers draw them, so hit and paint agree.
+    fn hits(&self, r: &Regions) -> Vec<Hit> {
+        let mut out = Vec::new();
+        let [session, arrangement] = view_selector_rects(r.control_bar);
+        out.push(Hit {
+            rect: session,
+            action: Action::ShowScreen(Screen::Session),
+        });
+        out.push(Hit {
+            rect: arrangement,
+            action: Action::ShowScreen(Screen::Arrangement),
+        });
+
+        let [clip, device] = detail_tab_rects(r.detail);
+        out.push(Hit {
+            rect: clip,
+            action: Action::SetDetailPage(DetailPage::Clip),
+        });
+        out.push(Hit {
+            rect: device,
+            action: Action::SetDetailPage(DetailPage::Device),
+        });
+
+        if self.screen == Screen::Session {
+            let grid = session_grid(r, &self.theme.metrics, self.mixer_open);
+            for (track, scene, rect) in &grid.slots {
+                out.push(Hit {
+                    rect: *rect,
+                    action: Action::SelectSlot {
+                        track: *track as u16,
+                        scene: *scene as u16,
+                    },
+                });
+            }
+        }
+        out
     }
 
     fn draw_control_bar(&self, p: &Painter, bar: Rect) {
@@ -364,14 +436,8 @@ impl Shell {
         );
 
         // 9. View Selector.
-        let seg = Rect::from_center_size(Pos2::new(bar.right() - 84.0, cy), Vec2::new(150.0, 22.0));
-        p.rect_filled(seg, 3.0, c.recessed);
-        let half = seg.width() / 2.0;
-        let session = Rect::from_min_size(seg.min, Vec2::new(half, seg.height()));
-        let arrangement = Rect::from_min_size(
-            Pos2::new(seg.left() + half, seg.top()),
-            Vec2::new(half, seg.height()),
-        );
+        let [session, arrangement] = view_selector_rects(bar);
+        p.rect_filled(session.union(arrangement), 3.0, c.recessed);
         let active = match self.screen {
             Screen::Session => session,
             Screen::Arrangement => arrangement,
@@ -478,22 +544,13 @@ impl Shell {
         let c = &self.theme.palette;
         let m = &self.theme.metrics;
         let area = r.view;
-        let mixer_h = if self.mixer_open {
-            r.session_mixer.height()
-        } else {
-            0.0
-        };
-        let scenes_bottom = area.bottom() - mixer_h;
-        let grid_w = (area.width() - m.master_width).max(0.0);
+        let grid = session_grid(r, m, self.mixer_open);
+        let scenes_bottom = grid.scenes_bottom;
         let track_w = m.track_width.max(44.0);
-        let columns = ((grid_w / track_w).floor() as usize).clamp(1, 64);
         let slot_h = m.clip_slot.max(24.0);
         let header_h = m.track_header;
 
-        let rows = (((scenes_bottom - area.top() - header_h - 20.0) / slot_h).floor() as usize)
-            .clamp(1, 64);
-
-        for col in 0..columns {
+        for col in 0..grid.columns {
             let x0 = area.left() + col as f32 * track_w;
             let color = c.track[col % c.track.len()];
 
@@ -517,18 +574,23 @@ impl Shell {
                 Stroke::new(1.0_f32, c.line),
             );
 
-            let mut y = area.top() + header_h + 2.0;
-            for row in 0..rows {
-                let slot = Rect::from_min_size(
-                    Pos2::new(x0 + 2.0, y),
-                    Vec2::new(track_w - 4.0, slot_h - 2.0),
-                );
-                p.rect_filled(slot, 2.0, c.recessed);
-                if (row * 3 + col) % 7 == 0 && row < 10 {
+            for (track, row, slot) in &grid.slots {
+                if *track != col {
+                    continue;
+                }
+                p.rect_filled(*slot, 2.0, c.recessed);
+                if self.selected == Some((*track as u16, *row as u16)) {
+                    p.rect_stroke(
+                        *slot,
+                        2.0,
+                        Stroke::new(1.0_f32, c.selection),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if (*row * 3 + col) % 7 == 0 && *row < 10 {
                     let clip = slot.shrink2(Vec2::new(3.0, 4.0));
                     p.rect_filled(clip, 2.0, color.gamma_multiply(0.85));
                 }
-                y += slot_h;
             }
 
             // Track Status field, then the mixer strip.
@@ -547,10 +609,7 @@ impl Shell {
         }
 
         // Main column: scene launch buttons and scene numbers.
-        let main = Rect::from_min_max(
-            Pos2::new(area.left() + grid_w, area.top()),
-            Pos2::new(area.right(), area.bottom()),
-        );
+        let main = grid.main;
         p.rect_filled(main, 0.0, c.panel);
         p.line_segment(
             [main.left_top(), main.left_bottom()],
@@ -565,7 +624,7 @@ impl Shell {
         );
 
         let mut y = area.top() + header_h + 2.0;
-        for row in 0..rows {
+        for row in 0..grid.rows {
             let scene = Rect::from_min_size(
                 Pos2::new(main.left() + 6.0, y),
                 Vec2::new(main.width() - 12.0, slot_h - 2.0),
@@ -764,9 +823,11 @@ impl Shell {
         let m = &self.theme.metrics;
 
         // Panel chooser: Clip and Device.
-        let mut x = area.left() + 8.0;
-        for (page, label) in [(DetailPage::Clip, "Clip"), (DetailPage::Device, "Device")] {
-            let tab = Rect::from_min_size(Pos2::new(x, area.top() + 5.0), Vec2::new(52.0, 20.0));
+        let [clip_tab, device_tab] = detail_tab_rects(area);
+        for (page, label, tab) in [
+            (DetailPage::Clip, "Clip", clip_tab),
+            (DetailPage::Device, "Device", device_tab),
+        ] {
             if page == self.detail_page {
                 p.rect_filled(tab, 2.0, c.panel_alt);
                 p.line_segment(
@@ -785,7 +846,6 @@ impl Shell {
                     c.text_dim
                 },
             );
-            x += 56.0;
         }
 
         let body = Rect::from_min_max(
@@ -906,6 +966,92 @@ impl Shell {
             c.text_dim,
         );
     }
+}
+
+/// A clickable rectangle and the action it fires.
+#[derive(Clone, Copy, Debug)]
+struct Hit {
+    rect: Rect,
+    action: Action,
+}
+
+/// Session grid geometry, shared by the painter and the hit map.
+struct SessionGrid {
+    columns: usize,
+    rows: usize,
+    slots: Vec<(usize, usize, Rect)>,
+    main: Rect,
+    scenes_bottom: f32,
+}
+
+fn session_grid(r: &Regions, m: &ableton_theme::Metrics, mixer_open: bool) -> SessionGrid {
+    let area = r.view;
+    let mixer_h = if mixer_open {
+        r.session_mixer.height()
+    } else {
+        0.0
+    };
+    let scenes_bottom = area.bottom() - mixer_h;
+    let grid_w = (area.width() - m.master_width).max(0.0);
+    let track_w = m.track_width.max(44.0);
+    let columns = ((grid_w / track_w).floor() as usize).clamp(1, 64);
+    let slot_h = m.clip_slot.max(24.0);
+    let header_h = m.track_header;
+    let rows =
+        (((scenes_bottom - area.top() - header_h - 20.0) / slot_h).floor() as usize).clamp(1, 64);
+
+    let mut slots = Vec::with_capacity(columns * rows);
+    for col in 0..columns {
+        let x0 = area.left() + col as f32 * track_w;
+        for row in 0..rows {
+            let y = area.top() + header_h + 2.0 + row as f32 * slot_h;
+            let rect = Rect::from_min_size(
+                Pos2::new(x0 + 2.0, y),
+                Vec2::new(track_w - 4.0, slot_h - 2.0),
+            );
+            slots.push((col, row, rect));
+        }
+    }
+
+    SessionGrid {
+        columns,
+        rows,
+        slots,
+        main: Rect::from_min_max(
+            Pos2::new(area.left() + grid_w, area.top()),
+            Pos2::new(area.right(), area.bottom()),
+        ),
+        scenes_bottom,
+    }
+}
+
+/// The two halves of the Control Bar view selector, at the top right.
+fn view_selector_rects(bar: Rect) -> [Rect; 2] {
+    let seg = Rect::from_center_size(
+        Pos2::new(bar.right() - 84.0, bar.center().y),
+        Vec2::new(150.0, 22.0),
+    );
+    let half = seg.width() / 2.0;
+    [
+        Rect::from_min_size(seg.min, Vec2::new(half, seg.height())),
+        Rect::from_min_size(
+            Pos2::new(seg.left() + half, seg.top()),
+            Vec2::new(half, seg.height()),
+        ),
+    ]
+}
+
+/// The Clip and Device tabs of the detail view.
+fn detail_tab_rects(area: Rect) -> [Rect; 2] {
+    let clip = Rect::from_min_size(
+        Pos2::new(area.left() + 8.0, area.top() + 5.0),
+        Vec2::new(52.0, 20.0),
+    );
+    let device = Rect::from_min_size(
+        Pos2::new(area.left() + 64.0, area.top() + 5.0),
+        Vec2::new(52.0, 20.0),
+    );
+    [clip, device]
 }
 
 fn separator(p: &Painter, x: f32, bar: Rect, color: Color32) -> f32 {

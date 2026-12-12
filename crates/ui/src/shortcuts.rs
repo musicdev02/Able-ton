@@ -5,6 +5,8 @@
 
 use egui::{Key, Modifiers};
 
+use crate::geometry::{DetailPage, Screen};
+
 /// A user action that the shell knows how to apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -19,6 +21,10 @@ pub enum Action {
     ToggleRecord,
     ToggleMetronome,
     OpenSettings,
+    ShowScreen(Screen),
+    SetDetailPage(DetailPage),
+    SelectSlot { track: u16, scene: u16 },
+    SelectTrack(u16),
 }
 
 /// Map a key and its modifiers to an action, or `None`.
