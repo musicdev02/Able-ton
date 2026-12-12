@@ -36,6 +36,7 @@ dependencies = [
  "eframe",
  "egui",
  "png 0.17.16",
+ "serde_json",
 ]
 
 [[package]]
@@ -89,6 +90,7 @@ dependencies = [
  "ableton-devices",
  "ableton-midi",
  "ableton-model",
+ "serde_json",
 ]
 
 [[package]]
@@ -139,6 +141,7 @@ dependencies = [
  "ableton-model",
  "ableton-theme",
  "egui",
+ "serde_json",
 ]
 
 [[package]]

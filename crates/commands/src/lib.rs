@@ -72,6 +72,8 @@ pub mod id {
     pub const VIEW_INFO: &str = "view.info";
     pub const DEVICE_ADD: &str = "device.add";
     pub const DEVICE_ADD_PLUGIN: &str = "device.add_plugin";
+    pub const DEVICE_REPLACE: &str = "device.replace";
+    pub const DEVICE_ADD_PRESET: &str = "device.add_preset";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -590,6 +592,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::DEVICE_ADD_PRESET,
+        label: "Add Device Preset",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::DEVICE_REPLACE,
+        label: "Replace Device with Preset",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_REMOVE,
         label: "Remove Device",
         shortcut: "Delete",
@@ -973,6 +989,34 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let index = set.add_device(track, state).map_err(err)?;
             note(format!("device {index}"))
         }
+        id::DEVICE_REPLACE => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, index, path] = parts.as_slice() else {
+                return Err("device.replace needs \"track index preset-file\"".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            let state = read_preset(path)?;
+            set.replace_device(track, index, state.clone())
+                .map_err(err)?;
+            note(format!("device {index} replaced with {}", state.name))
+        }
+        id::DEVICE_ADD_PRESET => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, path] = parts.as_slice() else {
+                return Err("device.add_preset needs \"track preset-file\"".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let state = read_preset(path)?;
+            let index = set.add_device(track, state.clone()).map_err(err)?;
+            note(format!("device {index} added from preset {}", state.name))
+        }
         id::DEVICE_REMOVE => {
             let (track, index) = split_id_text(arg)?;
             let index: usize = index
@@ -1339,6 +1383,17 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
 
 fn err(e: ModelError) -> String {
     e.to_string()
+}
+
+/// Read and validate one preset file (a single DeviceState as JSON).
+fn read_preset(path: &str) -> Result<ableton_model::DeviceState, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let state: ableton_model::DeviceState =
+        serde_json::from_str(&text).map_err(|e| format!("{path}: bad preset file: {e}"))?;
+    if !state.id.starts_with("clap:") && ableton_devices::spec(&state.id).is_none() {
+        return Err(format!("unknown device in preset: {}", state.id));
+    }
+    Ok(state)
 }
 
 fn parse_id(arg: Option<&str>) -> Result<u64, String> {
@@ -1794,6 +1849,50 @@ mod tests {
             format!("clip {clip} groove 50%")
         );
         assert!(apply(&mut set, id::STEP_RATE, Some(&format!("{clip} 9"))).is_err());
+    }
+
+    #[test]
+    fn preset_add_and_replace_commands() {
+        let dir = std::env::temp_dir().join("ableton-preset-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("utility-preset.ablt");
+        let mut state = ableton_devices::default_state("utility").unwrap();
+        state.values[0] = -9.0;
+        std::fs::write(&path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let arg = format!("{track} {}", path.display());
+        assert_eq!(
+            apply(&mut set, id::DEVICE_ADD_PRESET, Some(&arg)).unwrap(),
+            "device 0 added from preset Utility"
+        );
+        assert_eq!(set.state().tracks[0].devices[0].values[0], -9.0);
+        state.values[0] = -3.0;
+        std::fs::write(&path, serde_json::to_string_pretty(&state).unwrap()).unwrap();
+        let arg = format!("{track} 0 {}", path.display());
+        assert_eq!(
+            apply(&mut set, id::DEVICE_REPLACE, Some(&arg)).unwrap(),
+            "device 0 replaced with Utility"
+        );
+        assert_eq!(set.state().tracks[0].devices[0].values[0], -3.0);
+        // Unknown device id in a preset is rejected; missing file too.
+        let bad = dir.join("bogus-preset.ablt");
+        let mut bogus = ableton_devices::default_state("utility").unwrap();
+        bogus.id = "nope".to_string();
+        std::fs::write(&bad, serde_json::to_string_pretty(&bogus).unwrap()).unwrap();
+        assert!(apply(
+            &mut set,
+            id::DEVICE_ADD_PRESET,
+            Some(&format!("{track} {}", bad.display()))
+        )
+        .is_err());
+        assert!(apply(
+            &mut set,
+            id::DEVICE_ADD_PRESET,
+            Some(&format!("{track} /nonexistent/x.ablt"))
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

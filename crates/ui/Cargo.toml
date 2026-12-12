@@ -12,3 +12,4 @@ ableton-model.workspace = true
 ableton-audio.workspace = true
 ableton-devices.workspace = true
 egui.workspace = true
+serde_json.workspace = true

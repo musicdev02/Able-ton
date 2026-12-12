@@ -773,6 +773,28 @@ fn main() -> ExitCode {
             if let Err(err) = std::fs::write(root.join("bass.mid"), ableton_midi::write(&notes)) {
                 return fail(&format!("bass.mid: {err}"));
             }
+            // Device presets in a Presets pack (`<device>-preset.ablt`).
+            let presets = root.join("Presets");
+            if let Err(err) = std::fs::create_dir_all(&presets) {
+                return fail(&err.to_string());
+            }
+            for (file, id, tweak) in [
+                ("utility-preset.ablt", "utility", 0usize),
+                ("eq-eight-preset.ablt", "eq8", 1usize),
+            ] {
+                let Some(mut state) = ableton_devices::default_state(id) else {
+                    continue;
+                };
+                if tweak == 0 {
+                    state.values[0] = -6.0;
+                } else {
+                    state.values = vec![3.0, 0.0, 0.0, 2.0, 0.0, 0.0, -2.0, 0.0];
+                }
+                let text = serde_json::to_string_pretty(&state).unwrap_or_default();
+                if let Err(err) = std::fs::write(presets.join(file), text) {
+                    return fail(&format!("{file}: {err}"));
+                }
+            }
             match build_demo(root.join("demo.ablt")) {
                 Ok(_) => {}
                 Err(err) => return fail(&err),

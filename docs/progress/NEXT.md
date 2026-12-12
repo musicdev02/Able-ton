@@ -8,4 +8,4 @@ Ordered. Take the top item. Never leave this list empty.
 4. M7 follow-up: per-mode warp DSP refinement beyond Beats/Re-Pitch slicing.
 5. M11 follow-up: test with a third-party CLAP binary, VST3 host, patcher node-graph branching, ARA plug-in exchange (licence-gated SDK).
 6. M13 follow-up: hardware Push protocol (unknown #4), Link arrangement sync against other implementations (row 21), Push layouts (rows 30-33).
-7. M10 follow-up: packs and tags in the Browser, contextual browsing from the device chain (row 5 completion).
+7. M10 follow-up: pack tree in the Browser sidebar, tag editor (`Ctrl` `Alt` `G`/`H` per shortcuts catalog) — pack/tag filtering and preset contextual browsing have shipped.

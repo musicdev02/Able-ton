@@ -59,7 +59,13 @@ pub struct Shell {
     pub last_command: Option<&'static str>,
     pub set: LiveSet,
     pub library: Vec<ableton_model::library::Item>,
+    pub library_all: Vec<ableton_model::library::Item>,
     pub library_query: String,
+    /// None = all packs, Some("") = loose files only, Some(name) = that pack.
+    pub library_pack: Option<String>,
+    /// Empty = no tag filter.
+    pub library_tag: String,
+    pub selected_device: Option<usize>,
     pub dirty: bool,
     pub transport: Transport,
     pub settings_open: bool,
@@ -95,7 +101,11 @@ impl Shell {
             last_command: None,
             set: LiveSet::new(),
             library: Vec::new(),
+            library_all: Vec::new(),
             library_query: String::new(),
+            library_pack: None,
+            library_tag: String::new(),
+            selected_device: None,
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
             settings_open: false,
@@ -122,10 +132,42 @@ impl Shell {
         self
     }
 
-    /// Show library items in the Browser.
+    /// Show library items in the Browser (the full index; pack/tag/query
+    /// filters are applied on top).
     pub fn with_library(mut self, items: Vec<ableton_model::library::Item>) -> Self {
-        self.library = items;
+        self.library_all = items;
+        self.apply_library_filters();
         self
+    }
+
+    pub fn library_pack_label(&self) -> String {
+        match &self.library_pack {
+            None => "All".to_string(),
+            Some(pack) if pack.is_empty() => "Loose".to_string(),
+            Some(pack) => pack.clone(),
+        }
+    }
+
+    /// Recompute the visible Browser list from pack, tag and query filters.
+    pub fn apply_library_filters(&mut self) {
+        use ableton_model::library;
+        let mut items: Vec<library::Item> = match &self.library_pack {
+            None => self.library_all.clone(),
+            Some(pack) => library::filter_pack(&self.library_all, pack)
+                .into_iter()
+                .cloned()
+                .collect(),
+        };
+        if !self.library_tag.is_empty() {
+            items = library::filter_tag(&items, &self.library_tag)
+                .into_iter()
+                .cloned()
+                .collect();
+        }
+        self.library = library::search(&items, &self.library_query)
+            .into_iter()
+            .cloned()
+            .collect();
     }
 
     /// Advance the transport clock by `dt` seconds when playing.
@@ -650,6 +692,29 @@ impl Shell {
             self.info_text = "That library item is no longer available.".to_string();
             return;
         };
+        if item.kind == ItemKind::Preset {
+            // Contextual browsing: a preset loads onto the selected track,
+            // swapping the selected device when the Device view is focused.
+            let path = item.path.to_string_lossy().to_string();
+            match self.set.state().tracks.get(self.selected_track) {
+                Some(track) => {
+                    let track_id = track.id;
+                    let swap = self.detail_page == DetailPage::Device
+                        && self
+                            .selected_device
+                            .is_some_and(|idx| idx < track.devices.len());
+                    if swap {
+                        let arg = format!("{track_id} {} {path}", self.selected_device.unwrap());
+                        self.run_model(ableton_commands::id::DEVICE_REPLACE, Some(&arg));
+                    } else {
+                        let arg = format!("{track_id} {path}");
+                        self.run_model(ableton_commands::id::DEVICE_ADD_PRESET, Some(&arg));
+                    }
+                }
+                None => self.info_text = "No track selected for this preset.".to_string(),
+            }
+            return;
+        }
         let want_midi = item.kind == ItemKind::Midi;
         let target = self
             .set
@@ -752,6 +817,64 @@ impl Shell {
                 self.info_text = format!("Theme: {}", self.theme.kind.name());
             }
             Action::ToggleDetailView => self.detail_open = !self.detail_open,
+            Action::CycleLibraryPack => {
+                let mut options: Vec<Option<String>> = vec![None, Some(String::new())];
+                for pack in ableton_model::library::packs(&self.library_all) {
+                    options.push(Some(pack));
+                }
+                let at = options
+                    .iter()
+                    .position(|o| o == &self.library_pack)
+                    .unwrap_or(0);
+                self.library_pack = options[(at + 1) % options.len()].clone();
+                self.apply_library_filters();
+                self.info_text = format!(
+                    "Browser pack: {} ({} items)",
+                    self.library_pack_label(),
+                    self.library.len()
+                );
+            }
+            Action::CycleLibraryTag => {
+                let mut options: Vec<String> = vec![String::new()];
+                options.extend(ableton_model::library::tags(&self.library_all));
+                let at = options
+                    .iter()
+                    .position(|o| o == &self.library_tag)
+                    .unwrap_or(0);
+                self.library_tag = options[(at + 1) % options.len()].clone();
+                self.apply_library_filters();
+                self.info_text = format!(
+                    "Browser tag: {} ({} items)",
+                    if self.library_tag.is_empty() {
+                        "All"
+                    } else {
+                        &self.library_tag
+                    },
+                    self.library.len()
+                );
+            }
+            Action::SelectDevice(index) => {
+                let count = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(self.selected_track)
+                    .map(|t| t.devices.len())
+                    .unwrap_or(0);
+                if (index as usize) < count {
+                    self.selected_device = Some(index as usize);
+                    self.info_text = format!("Device {} selected.", index + 1);
+                }
+            }
+            Action::OpenDeviceForTrack(track) => {
+                if (track as usize) < self.set.state().tracks.len() {
+                    self.selected_track = track as usize;
+                    self.detail_page = DetailPage::Device;
+                    self.detail_open = true;
+                    self.selected_device = None;
+                    self.info_text = format!("Device View: track {}.", track + 1);
+                }
+            }
             Action::ToggleCapture => {
                 self.capture_automation = !self.capture_automation;
                 self.info_text = format!(
@@ -1390,6 +1513,20 @@ impl Shell {
         }
 
         if self.browser_open {
+            out.push(Hit {
+                rect: Rect::from_min_size(
+                    Pos2::new(r.browser.left() + 12.0, r.browser.top() + 64.0),
+                    Vec2::new(r.browser.width() - 24.0, 16.0),
+                ),
+                action: Action::CycleLibraryPack,
+            });
+            out.push(Hit {
+                rect: Rect::from_min_size(
+                    Pos2::new(r.browser.left() + 12.0, r.browser.top() + 82.0),
+                    Vec2::new(r.browser.width() - 24.0, 16.0),
+                ),
+                action: Action::CycleLibraryTag,
+            });
             for (index, rect) in library_row_rects(r.browser, self.library.len())
                 .into_iter()
                 .enumerate()
@@ -1430,6 +1567,63 @@ impl Shell {
                 ),
                 action: Action::CycleRouting { output: true },
             });
+        }
+
+        if self.detail_open && self.detail_page == DetailPage::Device {
+            if let Some(track) = self.set.state().tracks.get(self.selected_track) {
+                let body = Rect::from_min_max(
+                    Pos2::new(r.detail.left(), r.detail.top() + 30.0),
+                    r.detail.max,
+                );
+                let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
+                let mut x = body.left() + 10.0;
+                for (index, _) in track.devices.iter().enumerate() {
+                    out.push(Hit {
+                        rect: Rect::from_min_size(
+                            Pos2::new(x, body.top() + 8.0),
+                            Vec2::new(170.0, body.height() - 16.0 - strip_h),
+                        ),
+                        action: Action::SelectDevice(index as u16),
+                    });
+                    x += 178.0;
+                }
+            }
+        }
+
+        if self.screen == Screen::Session && self.mixer_open && self.show_device_slots {
+            let grid = session_grid(r, &self.theme.metrics, self.mixer_open);
+            let track_w = self.theme.metrics.track_width.max(44.0);
+            for (col, track) in self
+                .set
+                .state()
+                .tracks
+                .iter()
+                .take(grid.columns)
+                .enumerate()
+            {
+                if track.devices.is_empty() {
+                    continue;
+                }
+                let x0 = r.view.left() + col as f32 * track_w;
+                let strip = Rect::from_min_max(
+                    Pos2::new(x0, grid.scenes_bottom),
+                    Pos2::new(x0 + track_w, r.view.bottom()),
+                );
+                let inner = strip.shrink2(Vec2::new(5.0, 6.0));
+                let sends = if self.show_sends {
+                    track.sends.iter().take(2).count()
+                } else {
+                    0
+                };
+                let y = inner.bottom() - 20.0 + 17.0 + sends as f32 * 8.0;
+                out.push(Hit {
+                    rect: Rect::from_min_size(
+                        Pos2::new(inner.left(), y),
+                        Vec2::new(inner.width(), 12.0),
+                    ),
+                    action: Action::OpenDeviceForTrack(col as u16),
+                });
+            }
         }
 
         if self.detail_open && self.detail_page == DetailPage::Clip {
@@ -1720,6 +1914,28 @@ impl Shell {
             c.text_disabled,
         );
         y += 30.0;
+        p.text(
+            Pos2::new(x, y + 5.0),
+            Align2::LEFT_CENTER,
+            format!("Pack: {}", self.library_pack_label()),
+            FontId::proportional(m.font_small),
+            c.text_dim,
+        );
+        p.text(
+            Pos2::new(x, y + 23.0),
+            Align2::LEFT_CENTER,
+            format!(
+                "Tag: {}",
+                if self.library_tag.is_empty() {
+                    "All"
+                } else {
+                    &self.library_tag
+                }
+            ),
+            FontId::proportional(m.font_small),
+            c.text_dim,
+        );
+        y += 36.0;
 
         let rows = [
             ("Collections", 0),
@@ -2557,12 +2773,20 @@ impl Shell {
                     );
                 } else {
                     let mut x = body.left() + 10.0;
-                    for device in devices {
+                    for (device_index, device) in devices.iter().enumerate() {
                         let cell = Rect::from_min_size(
                             Pos2::new(x, body.top() + 8.0),
                             Vec2::new(170.0, body.height() - 16.0 - strip_h),
                         );
                         p.rect_filled(cell, 3.0, c.panel);
+                        if self.selected_device == Some(device_index) {
+                            p.rect_stroke(
+                                cell,
+                                3.0,
+                                Stroke::new(1.5_f32, c.selection),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
                         p.rect_filled(
                             Rect::from_min_size(cell.min, Vec2::new(cell.width(), 20.0)),
                             3.0,
@@ -2838,7 +3062,7 @@ fn clip_wave_rect(detail: Rect) -> Rect {
 
 /// Rects of the User Library rows in the Browser, shared by paint and hits.
 fn library_row_rects(area: Rect, count: usize) -> Vec<Rect> {
-    let mut y = area.top() + 12.0 + 22.0 + 30.0 + 16.0 * 19.0;
+    let mut y = area.top() + 12.0 + 22.0 + 30.0 + 36.0 + 16.0 * 19.0;
     let mut out = Vec::new();
     if count == 0 {
         return out;
@@ -3403,6 +3627,69 @@ mod tests {
         assert!(hits
             .iter()
             .any(|h| matches!(h.action, Action::CycleRouting { output: true })));
+    }
+
+    #[test]
+    fn browser_pack_tag_cycles_and_preset_loads() {
+        let dir = std::env::temp_dir().join("ableton-ui-browser");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("DeepPack")).unwrap();
+        std::fs::write(dir.join("loose-loop.wav"), b"x").unwrap();
+        std::fs::write(dir.join("DeepPack").join("kick-deep.wav"), b"x").unwrap();
+        let mut preset = ableton_devices::default_state("utility").unwrap();
+        preset.values[0] = -9.0;
+        let preset_path = dir.join("DeepPack").join("utility-preset.ablt");
+        std::fs::write(&preset_path, serde_json::to_string_pretty(&preset).unwrap()).unwrap();
+        let items = ableton_model::library::index(&dir);
+        let mut s = Shell::new(ThemeKind::Dark).with_library(items);
+        assert_eq!(s.library.len(), 3);
+        // Tag cycle: All -> deep (1 item) -> kick (1) -> loose (1) -> loop (1) -> utility (1) -> preset? (token) ...
+        s.apply(Action::CycleLibraryTag);
+        assert!(!s.library_tag.is_empty());
+        assert!(s.library.iter().all(|i| i.tags.contains(&s.library_tag)));
+        // Reset tag by cycling back through all options.
+        for _ in 0..12 {
+            if s.library_tag.is_empty() {
+                break;
+            }
+            s.apply(Action::CycleLibraryTag);
+        }
+        assert!(s.library_tag.is_empty());
+        assert_eq!(s.library.len(), 3);
+        // Pack cycle: All -> Loose (1) -> DeepPack (2).
+        s.apply(Action::CycleLibraryPack);
+        assert_eq!(s.library_pack_label(), "Loose");
+        assert_eq!(s.library.len(), 1);
+        s.apply(Action::CycleLibraryPack);
+        assert_eq!(s.library_pack_label(), "DeepPack");
+        assert_eq!(s.library.len(), 2);
+        // Clear pack filter back to All.
+        s.apply(Action::CycleLibraryPack);
+        assert_eq!(s.library_pack_label(), "All");
+        // Preset load adds the device with its preset values.
+        let preset_index = s
+            .library
+            .iter()
+            .position(|i| i.name == "utility-preset.ablt")
+            .unwrap();
+        s.apply(Action::LoadLibraryItem(preset_index));
+        assert_eq!(s.set.state().tracks[0].devices.len(), 1);
+        assert_eq!(s.set.state().tracks[0].devices[0].values[0], -9.0);
+        // With the device selected in Device view, loading again swaps it.
+        preset.values[0] = -2.0;
+        std::fs::write(&preset_path, serde_json::to_string_pretty(&preset).unwrap()).unwrap();
+        s.detail_page = DetailPage::Device;
+        s.apply(Action::SelectDevice(0));
+        assert_eq!(s.selected_device, Some(0));
+        s.apply(Action::LoadLibraryItem(preset_index));
+        assert_eq!(s.set.state().tracks[0].devices.len(), 1);
+        assert_eq!(s.set.state().tracks[0].devices[0].values[0], -2.0);
+        // Mixer device-slot hit opens the Device view for that track.
+        s.detail_page = DetailPage::Clip;
+        s.apply(Action::OpenDeviceForTrack(0));
+        assert_eq!(s.detail_page, DetailPage::Device);
+        assert!(s.detail_open);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

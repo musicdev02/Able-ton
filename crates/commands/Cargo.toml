@@ -9,3 +9,4 @@ repository.workspace = true
 ableton-model.workspace = true
 ableton-devices.workspace = true
 ableton-midi.workspace = true
+serde_json.workspace = true

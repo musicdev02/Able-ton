@@ -1425,6 +1425,31 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Replace the device at `index` wholesale (preset swap), keeping its
+    /// position in the chain. Undoable like every model edit.
+    pub fn replace_device(
+        &mut self,
+        track_id: u64,
+        index: usize,
+        device: DeviceState,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if index >= track.devices.len() {
+            return Err(ModelError::DeviceNotFound(index));
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.devices[index] = device.clone();
+            }
+        });
+        Ok(())
+    }
+
     pub fn set_device_param(
         &mut self,
         track_id: u64,

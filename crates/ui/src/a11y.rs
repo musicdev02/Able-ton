@@ -173,8 +173,16 @@ pub fn tree(shell: &Shell) -> Node {
     }
 
     if shell.browser_open {
-        let mut browser =
-            Node::new(Role::Group, "Browser").child(Node::new(Role::TextField, "Search").value(""));
+        let mut browser = Node::new(Role::Group, "Browser")
+            .child(Node::new(Role::TextField, "Search").value(""))
+            .child(Node::new(Role::Text, "Pack").value(shell.library_pack_label()))
+            .child(
+                Node::new(Role::Text, "Tag").value(if shell.library_tag.is_empty() {
+                    "All".to_string()
+                } else {
+                    shell.library_tag.clone()
+                }),
+            );
         let collections = [
             "Collections",
             "Sounds",

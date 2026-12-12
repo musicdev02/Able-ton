@@ -88,6 +88,10 @@ pub enum Action {
     CycleRouting {
         output: bool,
     },
+    CycleLibraryPack,
+    CycleLibraryTag,
+    SelectDevice(u16),
+    OpenDeviceForTrack(u16),
 }
 
 impl Action {
@@ -143,6 +147,8 @@ impl Action {
             SetDeviceParamDrag { .. } => c::DEVICE_PARAM,
             ToggleCapture => c::AUTOMATION_CAPTURE,
             CycleRouting { .. } => c::TRACK_ROUTE,
+            CycleLibraryPack | CycleLibraryTag => c::VIEW_BROWSER,
+            SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -446,6 +452,10 @@ mod tests {
             },
             Action::ToggleCapture,
             Action::CycleRouting { output: true },
+            Action::CycleLibraryPack,
+            Action::CycleLibraryTag,
+            Action::SelectDevice(0),
+            Action::OpenDeviceForTrack(0),
         ];
         for action in actions {
             assert!(
