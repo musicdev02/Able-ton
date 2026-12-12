@@ -335,8 +335,24 @@ fn sample_at(mix: &Mixdown, position: f64) -> (f32, f32) {
     )
 }
 
+fn tempo_at(base: f64, points: &[ableton_model::TempoPoint], beat: f64) -> f64 {
+    let mut tempo = base;
+    for point in points {
+        if point.beat <= beat {
+            tempo = point.bpm;
+        }
+    }
+    tempo
+}
+
 /// Lay the clips of a track on the timeline with track gain. No pan, automation or devices.
-fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
+fn render_clips_map(
+    track: &Track,
+    frames: usize,
+    sample_rate: u32,
+    tempo: f64,
+    tempo_points: &[ableton_model::TempoPoint],
+) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
     mix.right.resize(frames, 0.0);
@@ -346,11 +362,14 @@ fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> M
             render_steps(
                 clip,
                 &mut mix,
-                frames,
-                sample_rate,
-                tempo,
-                track.volume,
-                voice,
+                &StepRender {
+                    frames,
+                    sample_rate,
+                    base_tempo: tempo,
+                    tempo_points,
+                    gain: track.volume,
+                    voice,
+                },
             );
             continue;
         }
@@ -550,13 +569,23 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
 
 /// Render one track: lay its clips, then apply pan, automation and the device chain.
 pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
+    render_track_map(track, frames, sample_rate, tempo, &[])
+}
+
+fn render_track_map(
+    track: &Track,
+    frames: usize,
+    sample_rate: u32,
+    tempo: f64,
+    tempo_points: &[ableton_model::TempoPoint],
+) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
     mix.right.resize(frames, 0.0);
     if track.mute || track.clips.is_empty() {
         return mix;
     }
-    mix = render_clips(track, frames, sample_rate, tempo);
+    mix = render_clips_map(track, frames, sample_rate, tempo, tempo_points);
     process_track(track, &mut mix, sample_rate);
     mix
 }
@@ -759,23 +788,40 @@ fn splitmix64(mut x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Render a step-sequencer clip: one step per sixteenth at the Set tempo,
-/// honouring gate, repeat, swing, reverse order and seeded chance rolls.
-fn render_steps(
-    clip: &Clip,
-    mix: &mut Mixdown,
+/// Rendering context for step clips under a tempo map.
+struct StepRender<'a> {
     frames: usize,
     sample_rate: u32,
-    tempo: f64,
+    base_tempo: f64,
+    tempo_points: &'a [ableton_model::TempoPoint],
     gain: f32,
     voice: Voice,
-) {
-    if clip.steps.is_empty() || tempo <= 0.0 {
+}
+
+/// Render a step-sequencer clip: one step per sixteenth, following the
+/// tempo map (each playback position uses the tempo in effect at its beat),
+/// honouring gate, repeat, swing, reverse order and seeded chance rolls.
+fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
+    let StepRender {
+        frames,
+        sample_rate,
+        base_tempo,
+        tempo_points,
+        gain,
+        voice,
+    } = *ctx;
+    if clip.steps.is_empty() || base_tempo <= 0.0 {
         return;
     }
     let sr = sample_rate as f64;
-    let step_sec = 60.0 / tempo / 4.0;
     let count = clip.steps.len();
+    let step_sec_at =
+        |position: usize| 15.0 / tempo_at(base_tempo, tempo_points, position as f64 * 0.25);
+    // Cumulative start offset of each playback position under the tempo map.
+    let mut cum_sec = vec![0.0f64; count];
+    for position in 1..count {
+        cum_sec[position] = cum_sec[position - 1] + step_sec_at(position - 1);
+    }
     let voice_gain = match voice {
         Voice::Sine => 1.0,
         Voice::Simpler { gain, .. } => gain,
@@ -783,7 +829,7 @@ fn render_steps(
         Voice::DrumSynth { gain, .. } => gain,
         Voice::Looplet { gain, .. } => gain,
     };
-    for position in 0..count {
+    for (position, &cum_position) in cum_sec.iter().enumerate() {
         let index = if clip.step_reverse {
             count - 1 - position
         } else {
@@ -800,13 +846,13 @@ fn render_steps(
         if roll >= step.chance.clamp(0.0, 1.0) {
             continue;
         }
+        let step_sec = step_sec_at(position);
         let swing_delay = if position % 2 == 1 {
             clip.swing.clamp(0.0, 1.0) * 0.5 * step_sec
         } else {
             0.0
         };
-        let start_sec =
-            clip.start + (position as f64 + step.shift_beats * 4.0) * step_sec + swing_delay;
+        let start_sec = clip.start + cum_position + step.shift_beats * 4.0 * step_sec + swing_delay;
         let start = (start_sec.max(0.0) * sr).round() as usize;
         let gate_sec = step_sec * step.gate.clamp(0.01, 1.0);
         let repeats = step.repeat.clamp(1, 16) as usize;
@@ -868,7 +914,7 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
         if !audible {
             continue;
         }
-        let part = render_track(track, frames, sample_rate, tempo);
+        let part = render_track_map(track, frames, sample_rate, tempo, &set.state().tempo_points);
         // Output routing "None" removes the direct path; sends below still feed returns.
         if track.output != "None" {
             for frame in 0..frames {
@@ -894,7 +940,7 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
         }
         let mut bus = buses[index].clone();
         if !ret.clips.is_empty() {
-            let own = render_clips(ret, frames, sample_rate, tempo);
+            let own = render_clips_map(ret, frames, sample_rate, tempo, &set.state().tempo_points);
             for frame in 0..frames {
                 bus.left[frame] += own.left[frame];
                 bus.right[frame] += own.right[frame];
@@ -1538,6 +1584,45 @@ mod tests {
         assert!(looped.peak() > 0.05);
         assert_ne!(looped.left, plain.left);
         assert!(looped.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn step_clips_follow_the_tempo_map() {
+        use ableton_model::{Step, TrackKind};
+        let build = |slow: bool| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_step_clip(track, "Seq", 16).unwrap();
+            set.set_step(
+                clip,
+                8,
+                Step {
+                    pitch: Some(69),
+                    velocity: 127,
+                    gate: 0.9,
+                    repeat: 1,
+                    chance: 1.0,
+                    shift_beats: 0.0,
+                },
+            )
+            .unwrap();
+            if slow {
+                set.set_tempo_point(0.0, 60.0).unwrap();
+            }
+            render_set(&set, 3.0, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b].iter().fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // At 120 BPM step 8 is at 1.0 s; under a 60 BPM map it is at 2.0 s.
+        let fast = build(false);
+        assert!(peak(&fast, 0.9, 1.2) > 0.05);
+        assert_eq!(peak(&fast, 1.9, 2.2), 0.0);
+        let slow = build(true);
+        assert_eq!(peak(&slow, 0.9, 1.2), 0.0);
+        assert!(peak(&slow, 1.9, 2.2) > 0.05);
     }
 
     #[test]

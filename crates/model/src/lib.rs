@@ -614,6 +614,18 @@ impl LiveSet {
         Ok(())
     }
 
+    /// The tempo in effect at a beat position: the last point at or before
+    /// it, or the Set tempo when no point applies.
+    pub fn tempo_at(&self, beat: f64) -> f64 {
+        let mut tempo = self.state.tempo;
+        for point in &self.state.tempo_points {
+            if point.beat <= beat {
+                tempo = point.bpm;
+            }
+        }
+        tempo
+    }
+
     pub fn add_track(&mut self, kind: TrackKind) -> u64 {
         self.edit(|s| s.push_track(kind))
     }
@@ -2188,6 +2200,20 @@ mod tests {
             Err(ModelError::BadSignature)
         );
         assert!(set.undo());
+    }
+
+    #[test]
+    fn tempo_at_follows_the_points() {
+        let mut set = LiveSet::new();
+        assert_eq!(set.tempo_at(100.0), 120.0);
+        set.set_tempo_point(8.0, 140.0).unwrap();
+        set.set_tempo_point(16.0, 90.0).unwrap();
+        assert_eq!(set.tempo_at(0.0), 120.0);
+        assert_eq!(set.tempo_at(7.99), 120.0);
+        assert_eq!(set.tempo_at(8.0), 140.0);
+        assert_eq!(set.tempo_at(15.0), 140.0);
+        assert_eq!(set.tempo_at(16.0), 90.0);
+        assert_eq!(set.tempo_at(1000.0), 90.0);
     }
 
     #[test]
