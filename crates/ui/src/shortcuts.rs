@@ -8,7 +8,7 @@ use egui::{Key, Modifiers};
 use crate::geometry::{DetailPage, Screen};
 
 /// A user action that the shell knows how to apply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     ToggleView,
     ToggleDetailPage,
@@ -51,6 +51,7 @@ pub enum Action {
     SetTrackFlag { track: u16, flag: u8 },
     UnsoloAll,
     LoadLibraryItem(usize),
+    WaveClick(f32),
 }
 
 impl Action {
@@ -97,6 +98,7 @@ impl Action {
             ToggleDetailView => c::VIEW_CLIP,
             ToggleSends | ToggleDeviceSlots => c::VIEW_MIXER,
             UnsoloAll => c::TRACK_UNSOLO,
+            WaveClick(_) => c::CLIP_WARP_MARKER,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -367,6 +369,7 @@ mod tests {
             Action::SetTrackFlag { track: 0, flag: 2 },
             Action::UnsoloAll,
             Action::LoadLibraryItem(0),
+            Action::WaveClick(0.5),
         ];
         for action in actions {
             assert!(

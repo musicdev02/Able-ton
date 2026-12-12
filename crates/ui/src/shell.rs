@@ -142,7 +142,19 @@ impl Shell {
                         egui::Sense::click(),
                     );
                     if response.clicked() {
-                        clicked = Some(hit.action);
+                        clicked = Some(match hit.action {
+                            Action::WaveClick(_) => {
+                                let fraction = response
+                                    .interact_pointer_pos()
+                                    .map(|pos| {
+                                        ((pos.x - hit.rect.left()) / hit.rect.width().max(1.0))
+                                            .clamp(0.0, 1.0)
+                                    })
+                                    .unwrap_or(0.0);
+                                Action::WaveClick(fraction)
+                            }
+                            other => other,
+                        });
                     }
                 }
                 if let Some(action) = clicked {
@@ -676,6 +688,35 @@ impl Shell {
                 None => self.info_text = "No track selected for a MIDI clip.".to_string(),
             },
             Action::LoadLibraryItem(index) => self.load_library_item(index),
+            Action::WaveClick(fraction) => {
+                let clip = self.selected.and_then(|(t, s)| {
+                    self.set
+                        .state()
+                        .tracks
+                        .get(t as usize)
+                        .and_then(|track| track.clips.get(s as usize))
+                        .map(|c| (c.id, c.kind, c.length, c.original_bpm))
+                });
+                match clip {
+                    Some((clip_id, ClipKind::Audio, length, original_bpm)) => {
+                        let seconds = fraction.clamp(0.0, 1.0) as f64 * length.max(0.0);
+                        let beat = seconds * self.tempo / 60.0;
+                        let bpm = if original_bpm > 0.0 {
+                            original_bpm
+                        } else {
+                            120.0
+                        };
+                        let sample = beat * 60.0 / bpm * ableton_audio::SAMPLE_RATE as f64;
+                        let arg = format!("{clip_id} {beat} {sample}");
+                        self.run_model(ableton_commands::id::CLIP_WARP_MARKER, Some(&arg));
+                    }
+                    Some((_, ClipKind::Midi, _, _)) => {
+                        self.info_text =
+                            "Warp markers apply to audio clips. Select an audio clip.".to_string()
+                    }
+                    None => self.info_text = "No clip selected for a warp marker.".to_string(),
+                }
+            }
             Action::ShowScreen(screen) => self.screen = screen,
             Action::SetDetailPage(page) => {
                 self.detail_page = page;
@@ -807,6 +848,23 @@ impl Shell {
                 out.push(Hit {
                     rect,
                     action: Action::LoadLibraryItem(index),
+                });
+            }
+        }
+
+        if self.detail_open && self.detail_page == DetailPage::Clip {
+            let is_audio = self.selected.and_then(|(t, s)| {
+                self.set
+                    .state()
+                    .tracks
+                    .get(t as usize)
+                    .and_then(|track| track.clips.get(s as usize))
+                    .map(|clip| clip.kind == ClipKind::Audio)
+            });
+            if is_audio == Some(true) {
+                out.push(Hit {
+                    rect: clip_wave_rect(r.detail),
+                    action: Action::WaveClick(0.0),
                 });
             }
         }
@@ -1686,6 +1744,12 @@ impl Shell {
                             .map(|c| c.warp_mode.label().to_string())
                             .unwrap_or_else(|| "Beats".to_string()),
                     ),
+                    (
+                        "Warp Markers",
+                        selected_clip
+                            .map(|c| c.warp_markers.len().to_string())
+                            .unwrap_or_else(|| "0".to_string()),
+                    ),
                     ("Loop", "On".to_string()),
                     ("Signature", "4/4".to_string()),
                     ("Groove", "None".to_string()),
@@ -1730,10 +1794,7 @@ impl Shell {
                     );
                     tx += 68.0;
                 }
-                let wave = Rect::from_min_max(
-                    Pos2::new(editor.left() + 10.0, editor.top() + 32.0),
-                    Pos2::new(editor.right() - 10.0, editor.bottom() - 10.0),
-                );
+                let wave = clip_wave_rect(area);
                 p.rect_filled(wave, 2.0, c.panel);
                 p.line_segment(
                     [wave.left_center(), wave.right_center()],
@@ -1782,6 +1843,26 @@ impl Shell {
                             FontId::proportional(m.font_body),
                             c.text,
                         );
+                        if clip.kind == ClipKind::Audio {
+                            for marker in &clip.warp_markers {
+                                let seconds = marker.beat * 60.0 / tempo;
+                                let frac = (seconds / clip.length.max(0.25)).clamp(0.0, 1.0) as f32;
+                                let x = wave.left() + frac * wave.width();
+                                p.line_segment(
+                                    [Pos2::new(x, wave.top()), Pos2::new(x, wave.top() + 12.0)],
+                                    Stroke::new(2.0_f32, c.accent),
+                                );
+                                p.add(egui::Shape::convex_polygon(
+                                    vec![
+                                        Pos2::new(x - 4.0, wave.top()),
+                                        Pos2::new(x + 4.0, wave.top()),
+                                        Pos2::new(x, wave.top() + 6.0),
+                                    ],
+                                    c.accent,
+                                    Stroke::NONE,
+                                ));
+                            }
+                        }
                     }
                 } else {
                     p.text(
@@ -2071,6 +2152,15 @@ pub fn settings_rects(window: Rect, row_count: usize) -> (Rect, Vec<Rect>, Rect)
         Vec2::new(panel.width() - 20.0, 24.0),
     );
     (panel, rows, close)
+}
+
+/// The sample/piano-roll editor rect inside the Clip detail page. Shared by paint and hits.
+fn clip_wave_rect(detail: Rect) -> Rect {
+    let body_top = detail.top() + 30.0;
+    Rect::from_min_max(
+        Pos2::new(detail.left() + 230.0 + 10.0, body_top + 32.0),
+        Pos2::new(detail.right() - 10.0, detail.bottom() - 10.0),
+    )
 }
 
 /// Rects of the User Library rows in the Browser, shared by paint and hits.
@@ -2368,6 +2458,29 @@ mod tests {
             track.clips[0].source.as_deref(),
             Some(path.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn wave_click_adds_a_warp_marker_to_audio_only() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        let clip = s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.set.set_clip_warp(clip, 120.0).unwrap();
+        s.apply(Action::SelectSlot { track: 0, scene: 0 });
+        s.apply(Action::WaveClick(0.5));
+        let markers = &s.set.state().tracks[0].clips[0].warp_markers;
+        assert_eq!(markers.len(), 1);
+        // Half of a 4 s clip at 120 BPM is beat 4; at 120 BPM original that is 2 s of audio.
+        assert_eq!(markers[0].beat, 4.0);
+        assert_eq!(markers[0].sample, 88_200.0);
+
+        s.apply(Action::AddMidiTrack);
+        let mtrack = s.set.state().tracks[1].id;
+        s.set.add_clip(mtrack, "Notes", 4.0).unwrap();
+        s.apply(Action::SelectSlot { track: 1, scene: 0 });
+        s.apply(Action::WaveClick(0.5));
+        assert!(s.set.state().tracks[1].clips[0].warp_markers.is_empty());
+        assert!(s.info_text.contains("audio clips"));
     }
 
     #[test]

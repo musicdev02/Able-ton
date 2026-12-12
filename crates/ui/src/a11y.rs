@@ -309,6 +309,11 @@ pub fn tree(shell: &Shell) -> Node {
                     .child(Node::new(Role::Text, "Start").value(format!("{:.2}", clip.start)))
                     .child(Node::new(Role::Text, "End").value(format!("{:.2}", clip.length)))
                     .child(Node::new(Role::Text, "Loop").value("On"))
+                    .child(Node::new(Role::Text, "Warp Mode").value(clip.warp_mode.label()))
+                    .child(
+                        Node::new(Role::Text, "Warp Markers")
+                            .value(clip.warp_markers.len().to_string()),
+                    )
                     .child(Node::new(Role::Text, "Signature").value("4/4"))
                     .child(Node::new(Role::Text, "Groove").value("None"))
                     .child(Node::new(Role::Text, "Scale").value("Off"));
