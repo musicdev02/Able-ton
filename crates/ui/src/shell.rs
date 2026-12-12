@@ -67,6 +67,7 @@ pub struct Shell {
     pub show_device_slots: bool,
     pub focus: Option<FocusArea>,
     pub mixer_scale: f32,
+    pub capture_automation: bool,
     pub text_entry: Option<TextEntry>,
     text_focus_pending: bool,
 }
@@ -102,6 +103,7 @@ impl Shell {
             show_device_slots: true,
             focus: None,
             mixer_scale: 1.0,
+            capture_automation: false,
             text_entry: None,
             text_focus_pending: false,
         }
@@ -228,6 +230,33 @@ impl Shell {
                                 clicked = Some(Action::SetSendFromDrag {
                                     track,
                                     send,
+                                    fraction,
+                                });
+                            }
+                        }
+                        DragKind::ArrangementClip { clip } => {
+                            let start = fraction * hit.span.width() / PX_PER_BEAT;
+                            if response.dragged() {
+                                self.info_text = format!("Clip at {start:.2}… release to place.");
+                            }
+                            if response.drag_stopped() {
+                                clicked = Some(Action::DragClipTo { clip, start });
+                            }
+                        }
+                        DragKind::DeviceParam {
+                            track,
+                            device,
+                            param,
+                        } => {
+                            if response.dragged() {
+                                self.info_text =
+                                    format!("Parameter {}: {:.0}%…", param + 1, fraction * 100.0);
+                            }
+                            if response.drag_stopped() {
+                                clicked = Some(Action::SetDeviceParamDrag {
+                                    track,
+                                    device,
+                                    param,
                                     fraction,
                                 });
                             }
@@ -416,6 +445,11 @@ impl Shell {
                 "Mixer Height".to_string(),
                 format!("{:.0}%", self.mixer_scale * 100.0),
                 Action::ResizeMixer(1),
+            ),
+            (
+                "Capture Automation".to_string(),
+                on_off(self.capture_automation),
+                Action::ToggleCapture,
             ),
         ]
     }
@@ -718,6 +752,13 @@ impl Shell {
                 self.info_text = format!("Theme: {}", self.theme.kind.name());
             }
             Action::ToggleDetailView => self.detail_open = !self.detail_open,
+            Action::ToggleCapture => {
+                self.capture_automation = !self.capture_automation;
+                self.info_text = format!(
+                    "Capture Automation: {}",
+                    if self.capture_automation { "On" } else { "Off" }
+                );
+            }
             Action::ToggleSends => {
                 self.show_sends = !self.show_sends;
                 self.info_text = format!(
@@ -902,6 +943,41 @@ impl Shell {
                 None => self.info_text = "No track selected for a MIDI clip.".to_string(),
             },
             Action::LoadLibraryItem(index) => self.load_library_item(index),
+            Action::DragClipTo { clip, start } => {
+                let arg = format!("{clip} {:.3}", start.max(0.0));
+                self.run_model(ableton_commands::id::CLIP_START, Some(&arg));
+            }
+            Action::SetDeviceParamDrag {
+                track,
+                device,
+                param,
+                fraction,
+            } => {
+                let found = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(track as usize)
+                    .and_then(|t| t.devices.get(device as usize).map(|d| (t.id, d.id.clone())));
+                match found {
+                    Some((track_id, device_id)) => {
+                        let value = ableton_devices::spec(&device_id)
+                            .and_then(|spec| spec.params.get(param as usize))
+                            .map(|p| p.min + (p.max - p.min) * fraction.clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        let arg = format!("{track_id} {device} {param} {value:.3}");
+                        if self.run_model(ableton_commands::id::DEVICE_PARAM, Some(&arg))
+                            && self.capture_automation
+                        {
+                            let t = self.transport.seconds();
+                            let target = format!("device:{device}:{param}");
+                            let point = format!("{track_id} {target} {t:.3} {value:.3}");
+                            self.run_model(ableton_commands::id::AUTOMATION_ADD, Some(&point));
+                        }
+                    }
+                    None => self.info_text = "No such device parameter.".to_string(),
+                }
+            }
             Action::MoveWarpMarkerAt { index, fraction } => {
                 let clip = self.selected.and_then(|(t, s)| {
                     self.set
@@ -1103,6 +1179,74 @@ impl Shell {
                         },
                     });
                     y += 8.0;
+                }
+            }
+        }
+        if self.screen == Screen::Arrangement {
+            let area = r.view;
+            let lanes_top = area.top() + 16.0 + 24.0 + 26.0;
+            let mut y = lanes_top;
+            for track in &self.set.state().tracks {
+                if y + 56.0 > area.bottom() - 34.0 {
+                    break;
+                }
+                let lane = Rect::from_min_max(
+                    Pos2::new(area.left() + 190.0, y),
+                    Pos2::new(area.right(), y + 56.0),
+                );
+                for clip in &track.clips {
+                    let rect = clip_rect(lane, clip.start, clip.length);
+                    if rect.left() > lane.right() {
+                        continue;
+                    }
+                    out.push(DragHit {
+                        rect,
+                        span: lane,
+                        kind: DragKind::ArrangementClip { clip: clip.id },
+                    });
+                }
+                y += 56.0;
+            }
+        }
+        if self.detail_open && self.detail_page == DetailPage::Device {
+            if let Some(track) = self.set.state().tracks.get(self.selected_track) {
+                let body = Rect::from_min_max(
+                    Pos2::new(r.detail.left(), r.detail.top() + 30.0),
+                    r.detail.max,
+                );
+                let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
+                let mut x = body.left() + 10.0;
+                for (device_index, device) in track.devices.iter().enumerate() {
+                    let cell = Rect::from_min_size(
+                        Pos2::new(x, body.top() + 8.0),
+                        Vec2::new(170.0, body.height() - 16.0 - strip_h),
+                    );
+                    if let Some(spec) = ableton_devices::spec(&device.id) {
+                        let mut py = cell.top() + 28.0;
+                        for (param_index, _) in spec.params.iter().enumerate() {
+                            if py + 20.0 > cell.bottom() {
+                                break;
+                            }
+                            let bar = Rect::from_min_size(
+                                Pos2::new(cell.left() + 8.0, py + 12.0),
+                                Vec2::new(cell.width() - 16.0, 3.0),
+                            );
+                            out.push(DragHit {
+                                rect: Rect::from_min_size(
+                                    Pos2::new(bar.left(), bar.top() - 5.0),
+                                    Vec2::new(bar.width(), 14.0),
+                                ),
+                                span: bar,
+                                kind: DragKind::DeviceParam {
+                                    track: self.selected_track as u16,
+                                    device: device_index as u8,
+                                    param: param_index as u8,
+                                },
+                            });
+                            py += 22.0;
+                        }
+                    }
+                    x += 178.0;
                 }
             }
         }
@@ -2444,6 +2588,8 @@ struct Hit {
 enum DragKind {
     WarpMarker(u16),
     Send { track: u16, send: u8 },
+    ArrangementClip { clip: u64 },
+    DeviceParam { track: u16, device: u8, param: u8 },
 }
 
 /// A draggable rectangle; fractions are computed across `span`.
@@ -3023,6 +3169,78 @@ mod tests {
         assert!(drags
             .iter()
             .any(|d| matches!(d.kind, DragKind::Send { track: 0, send: 0 })));
+    }
+
+    #[test]
+    fn drag_clip_and_device_param_apply_and_capture() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        let clip = s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.set
+            .add_device(track, ableton_devices::default_state("utility").unwrap())
+            .unwrap();
+        // Clip drag to 2.5 s.
+        s.apply(Action::DragClipTo { clip, start: 2.5 });
+        assert_eq!(s.set.state().tracks[0].clips[0].start, 2.5);
+        // Device param drag to fraction 0 = minimum (-35 dB gain).
+        s.apply(Action::SetDeviceParamDrag {
+            track: 0,
+            device: 0,
+            param: 0,
+            fraction: 0.0,
+        });
+        assert_eq!(s.set.state().tracks[0].devices[0].values[0], -35.0);
+        assert!(s.set.state().tracks[0].automation.is_empty());
+        // With capture on, the next gesture also writes an automation point
+        // at the current transport position (1 s here).
+        s.transport.position = 44_100;
+        s.apply(Action::ToggleCapture);
+        assert!(s.capture_automation);
+        s.apply(Action::SetDeviceParamDrag {
+            track: 0,
+            device: 0,
+            param: 0,
+            fraction: 1.0,
+        });
+        assert_eq!(s.set.state().tracks[0].devices[0].values[0], 35.0);
+        let lanes = &s.set.state().tracks[0].automation;
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].target, "device:0:0");
+        assert_eq!(lanes[0].points[0].time, 1.0);
+        assert_eq!(lanes[0].points[0].value, 35.0);
+    }
+
+    #[test]
+    fn drag_hits_cover_clips_and_device_params() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        let clip = s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.set
+            .add_device(track, ableton_devices::default_state("utility").unwrap())
+            .unwrap();
+        s.screen = Screen::Arrangement;
+        let r = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let drags = s.drag_hits(&r);
+        assert!(drags
+            .iter()
+            .any(|d| matches!(d.kind, DragKind::ArrangementClip { clip: id } if id == clip)));
+        s.detail_page = DetailPage::Device;
+        s.detail_open = true;
+        let drags = s.drag_hits(&r);
+        assert!(drags.iter().any(|d| matches!(
+            d.kind,
+            DragKind::DeviceParam {
+                device: 0,
+                param: 0,
+                ..
+            }
+        )));
     }
 
     #[test]

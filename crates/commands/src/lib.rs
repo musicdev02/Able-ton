@@ -42,6 +42,7 @@ pub mod id {
     pub const CLIP_WARP_MODE: &str = "clip.warp_mode";
     pub const CLIP_WARP_MARKER: &str = "clip.warp_marker";
     pub const AUTOMATION_ADD: &str = "automation.add";
+    pub const AUTOMATION_CAPTURE: &str = "automation.capture";
     pub const RACK_DEVICE_ADD: &str = "rack.device.add";
     pub const MODULATION_ADD: &str = "modulation.add";
     pub const MACRO_ADD: &str = "macro.add";
@@ -361,6 +362,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         section: "Automation",
         scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::AUTOMATION_CAPTURE,
+        label: "Capture Automation",
+        shortcut: "",
+        section: "Automation",
+        scope: Scope::View,
     },
     CommandSpec {
         id: id::CLIP_WARP,
@@ -1277,6 +1285,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
         | id::SLOT_SELECT
         | id::SLOT_LAUNCH
         | id::TRACK_SELECT
+        | id::AUTOMATION_CAPTURE
         | id::TRANSPORT_PLAY
         | id::TRANSPORT_STOP
         | id::TRANSPORT_RECORD

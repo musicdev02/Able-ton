@@ -23,7 +23,10 @@ pub enum Action {
     OpenSettings,
     ShowScreen(Screen),
     SetDetailPage(DetailPage),
-    SelectSlot { track: u16, scene: u16 },
+    SelectSlot {
+        track: u16,
+        scene: u16,
+    },
     SelectTrack(u16),
     LaunchSelected,
     AddAudioTrack,
@@ -31,7 +34,10 @@ pub enum Action {
     AddReturnTrack,
     Undo,
     Redo,
-    MoveSelection { track: i16, scene: i16 },
+    MoveSelection {
+        track: i16,
+        scene: i16,
+    },
     PageScenes(i16),
     DeleteSelected,
     ToggleLoop,
@@ -48,7 +54,10 @@ pub enum Action {
     ToggleDetailView,
     ToggleSends,
     ToggleDeviceSlots,
-    SetTrackFlag { track: u16, flag: u8 },
+    SetTrackFlag {
+        track: u16,
+        flag: u8,
+    },
     UnsoloAll,
     LoadLibraryItem(usize),
     WaveClick(f32),
@@ -56,8 +65,26 @@ pub enum Action {
     BeginTempoEntry(char),
     SubmitTextEntry,
     ResizeMixer(i8),
-    MoveWarpMarkerAt { index: u16, fraction: f32 },
-    SetSendFromDrag { track: u16, send: u8, fraction: f32 },
+    MoveWarpMarkerAt {
+        index: u16,
+        fraction: f32,
+    },
+    SetSendFromDrag {
+        track: u16,
+        send: u8,
+        fraction: f32,
+    },
+    DragClipTo {
+        clip: u64,
+        start: f32,
+    },
+    SetDeviceParamDrag {
+        track: u16,
+        device: u8,
+        param: u8,
+        fraction: f32,
+    },
+    ToggleCapture,
 }
 
 impl Action {
@@ -109,6 +136,9 @@ impl Action {
             BeginTempoEntry(_) | SubmitTextEntry => c::SET_TEMPO,
             MoveWarpMarkerAt { .. } => c::CLIP_WARP_MARKER_MOVE,
             SetSendFromDrag { .. } => c::SEND_SET,
+            DragClipTo { .. } => c::CLIP_START,
+            SetDeviceParamDrag { .. } => c::DEVICE_PARAM,
+            ToggleCapture => c::AUTOMATION_CAPTURE,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -400,6 +430,17 @@ mod tests {
                 send: 0,
                 fraction: 0.5,
             },
+            Action::DragClipTo {
+                clip: 1,
+                start: 1.0,
+            },
+            Action::SetDeviceParamDrag {
+                track: 0,
+                device: 0,
+                param: 0,
+                fraction: 0.5,
+            },
+            Action::ToggleCapture,
         ];
         for action in actions {
             assert!(
