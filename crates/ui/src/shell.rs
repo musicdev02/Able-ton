@@ -5,6 +5,8 @@
 
 use egui::{Align2, Color32, Context, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
+use ableton_audio::Transport;
+use ableton_model::LiveSet;
 use ableton_theme::{Theme, ThemeKind};
 
 use crate::geometry::{self, DetailPage, Regions, Screen};
@@ -28,6 +30,9 @@ pub struct Shell {
     pub selected: Option<(u16, u16)>,
     pub status: String,
     pub last_command: Option<&'static str>,
+    pub set: LiveSet,
+    pub dirty: bool,
+    pub transport: Transport,
 }
 
 impl Shell {
@@ -47,14 +52,47 @@ impl Shell {
             time: [1, 1, 1, 0],
             info_text: "Hover a control to see its name and a short description.".to_string(),
             selected: None,
-            status: "Able-ton 0.1.0 · shell only, no audio engine yet".to_string(),
+            status: "Able-ton 0.1.0 · 1 track · no audio engine yet".to_string(),
             last_command: None,
+            set: LiveSet::new(),
+            dirty: false,
+            transport: Transport::new(ableton_audio::SAMPLE_RATE),
         }
+    }
+
+    /// Start with a Set loaded from disk.
+    pub fn with_set(mut self, set: LiveSet) -> Self {
+        self.status = format!(
+            "Able-ton 0.1.0 · {} · {} tracks",
+            set.state().name,
+            set.state().tracks.len()
+        );
+        self.set = set;
+        self.dirty = false;
+        self
+    }
+
+    /// Advance the transport clock by `dt` seconds when playing.
+    pub fn advance(&mut self, dt: f64) {
+        if !self.playing {
+            return;
+        }
+        let frames = (dt * ableton_audio::SAMPLE_RATE as f64).round() as usize;
+        self.transport.advance(frames);
+        let (bar, beat, sixteenth, tick) = self
+            .transport
+            .musical(self.tempo, self.set.state().signature);
+        self.time = [bar, beat, sixteenth, tick];
     }
 
     pub fn ui(&mut self, ctx: &Context) {
         ableton_theme::apply(ctx, &self.theme);
         self.handle_input(ctx);
+        let dt = ctx.input(|i| i.stable_dt.min(0.1) as f64);
+        self.advance(dt);
+        if self.playing {
+            ctx.request_repaint();
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(self.theme.palette.window))
             .show(ctx, |ui| {
@@ -154,6 +192,11 @@ impl Shell {
                 (egui::Key::B, egui::Modifiers::CTRL | egui::Modifiers::ALT),
                 (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::ALT),
                 (egui::Key::Comma, egui::Modifiers::CTRL),
+                (egui::Key::T, egui::Modifiers::CTRL),
+                (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+                (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+                (egui::Key::Z, egui::Modifiers::CTRL),
+                (egui::Key::Y, egui::Modifiers::CTRL),
             ];
             for (key, mods) in keys {
                 if i.consume_key(mods, key) {
@@ -194,7 +237,10 @@ impl Shell {
             Action::ToggleMixer => self.mixer_open = !self.mixer_open,
             Action::ToggleBrowser => self.browser_open = !self.browser_open,
             Action::ToggleInfoView => self.info_open = !self.info_open,
-            Action::TogglePlay => self.playing = !self.playing,
+            Action::TogglePlay => {
+                self.playing = !self.playing;
+                self.transport.playing = self.playing;
+            }
             Action::ToggleRecord => self.recording = !self.recording,
             Action::ToggleMetronome => self.metronome = !self.metronome,
             Action::OpenSettings => {
@@ -215,6 +261,36 @@ impl Shell {
             }
             Action::SelectTrack(track) => {
                 self.info_text = format!("Track {} selected.", track + 1);
+            }
+            Action::AddAudioTrack | Action::AddMidiTrack | Action::AddReturnTrack => {
+                let command = action.id();
+                match ableton_commands::apply(&mut self.set, command, None) {
+                    Ok(note) => {
+                        self.info_text = note;
+                        self.dirty = true;
+                        self.status = format!(
+                            "Able-ton 0.1.0 · {} · {} tracks{}",
+                            self.set.state().name,
+                            self.set.state().tracks.len(),
+                            if self.dirty { " *" } else { "" }
+                        );
+                    }
+                    Err(err) => self.info_text = err,
+                }
+            }
+            Action::Undo | Action::Redo => {
+                let command = action.id();
+                match ableton_commands::apply(&mut self.set, command, None) {
+                    Ok(note) => {
+                        self.info_text = note;
+                        self.status = format!(
+                            "Able-ton 0.1.0 · {} · {} tracks",
+                            self.set.state().name,
+                            self.set.state().tracks.len()
+                        );
+                    }
+                    Err(err) => self.info_text = err,
+                }
             }
         }
     }
@@ -244,7 +320,8 @@ impl Shell {
 
         if self.screen == Screen::Session {
             let grid = session_grid(r, &self.theme.metrics, self.mixer_open);
-            for (track, scene, rect) in &grid.slots {
+            let track_count = self.set.state().tracks.len();
+            for (track, scene, rect) in grid.slots.iter().filter(|(t, _, _)| *t < track_count) {
                 out.push(Hit {
                     rect: *rect,
                     action: Action::SelectSlot {
@@ -358,6 +435,14 @@ impl Shell {
             c.text,
         );
         x += 92.0;
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            seconds_text(self.transport.seconds()),
+            FontId::monospace(m.font_body),
+            c.text_dim,
+        );
+        x += 72.0;
         x = separator(p, x, bar, c.line);
 
         // 5. Transport Controls.
@@ -555,9 +640,16 @@ impl Shell {
         let slot_h = m.clip_slot.max(24.0);
         let header_h = m.track_header;
 
-        for col in 0..grid.columns {
+        for (col, track) in self
+            .set
+            .state()
+            .tracks
+            .iter()
+            .take(grid.columns)
+            .enumerate()
+        {
             let x0 = area.left() + col as f32 * track_w;
-            let color = c.track[col % c.track.len()];
+            let color = c.track[track.color as usize % c.track.len()];
 
             let header =
                 Rect::from_min_size(Pos2::new(x0, area.top()), Vec2::new(track_w, header_h));
@@ -570,7 +662,7 @@ impl Shell {
             p.text(
                 header.left_top() + Vec2::new(7.0, 12.0),
                 Align2::LEFT_CENTER,
-                format!("{} Audio", col + 1),
+                &track.name,
                 FontId::proportional(m.font_small),
                 c.text,
             );
@@ -579,22 +671,30 @@ impl Shell {
                 Stroke::new(1.0_f32, c.line),
             );
 
-            for (track, row, slot) in &grid.slots {
-                if *track != col {
+            for (t, row, slot) in &grid.slots {
+                if *t != col {
                     continue;
                 }
                 p.rect_filled(*slot, 2.0, c.recessed);
-                if self.selected == Some((*track as u16, *row as u16)) {
+                if let Some(clip) = track.clips.get(*row) {
+                    let clip_color = c.track[clip.color as usize % c.track.len()];
+                    let clip_rect = slot.shrink2(Vec2::new(3.0, 3.0));
+                    p.rect_filled(clip_rect, 2.0, clip_color.gamma_multiply(0.9));
+                    p.text(
+                        clip_rect.left_center() + Vec2::new(5.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        &clip.name,
+                        FontId::proportional(m.font_small),
+                        c.window,
+                    );
+                }
+                if self.selected == Some((*t as u16, *row as u16)) {
                     p.rect_stroke(
                         *slot,
                         2.0,
                         Stroke::new(1.0_f32, c.selection),
                         egui::StrokeKind::Inside,
                     );
-                }
-                if (*row * 3 + col) % 7 == 0 && *row < 10 {
-                    let clip = slot.shrink2(Vec2::new(3.0, 4.0));
-                    p.rect_filled(clip, 2.0, color.gamma_multiply(0.85));
                 }
             }
 
@@ -609,7 +709,19 @@ impl Shell {
                     Pos2::new(x0, scenes_bottom),
                     Pos2::new(x0 + track_w, area.bottom()),
                 );
-                self.draw_channel(p, strip, color, false);
+                self.draw_channel(
+                    p,
+                    strip,
+                    color,
+                    ChannelView {
+                        volume: track.volume,
+                        pan: track.pan,
+                        mute: track.mute,
+                        solo: track.solo,
+                        arm: track.arm,
+                        main: false,
+                    },
+                );
             }
         }
 
@@ -660,11 +772,23 @@ impl Shell {
                 Pos2::new(main.left(), scenes_bottom),
                 Pos2::new(main.right(), area.bottom()),
             );
-            self.draw_channel(p, strip.shrink2(Vec2::new(4.0, 0.0)), c.text_dim, true);
+            self.draw_channel(
+                p,
+                strip.shrink2(Vec2::new(4.0, 0.0)),
+                c.text_dim,
+                ChannelView {
+                    volume: 0.85,
+                    pan: 0.0,
+                    mute: false,
+                    solo: false,
+                    arm: false,
+                    main: true,
+                },
+            );
         }
     }
 
-    fn draw_channel(&self, p: &Painter, strip: Rect, color: Color32, main: bool) {
+    fn draw_channel(&self, p: &Painter, strip: Rect, color: Color32, view: ChannelView) {
         let c = &self.theme.palette;
         p.rect_filled(strip, 0.0, c.panel);
         p.line_segment(
@@ -678,7 +802,7 @@ impl Shell {
             Vec2::new(6.0, inner.height() - 46.0),
         );
         p.rect_filled(meter, 1.0, c.meter_bg);
-        let level = if main { 0.55 } else { 0.35 };
+        let level = (view.volume * 0.6).clamp(0.05, 1.0);
         let filled = Rect::from_min_max(
             Pos2::new(meter.left(), meter.bottom() - meter.height() * level),
             meter.max,
@@ -691,33 +815,40 @@ impl Shell {
         );
         p.rect_filled(fader, 2.0, c.meter_bg);
         let handle = Rect::from_center_size(
-            Pos2::new(fader.center().x, fader.top() + fader.height() * 0.35),
+            Pos2::new(
+                fader.center().x,
+                fader.top() + (1.0 - view.volume.clamp(0.0, 1.0)) * fader.height(),
+            ),
             Vec2::new(14.0, 10.0),
         );
         p.rect_filled(handle, 2.0, c.text_dim);
 
         let pan = Pos2::new(fader.right() + 9.0, inner.top() + 10.0);
         p.circle_stroke(pan, 6.0, Stroke::new(1.0_f32, c.text_dim));
-        p.circle_filled(pan, 2.0, c.text_dim);
+        p.circle_filled(pan + Vec2::new(view.pan * 2.5, 0.0), 2.0, c.text_dim);
 
         let buttons_y = inner.bottom() - 20.0;
-        for (i, label) in ["M", "S", "R"].iter().enumerate() {
+        for (i, (label, active)) in [("M", view.mute), ("S", view.solo), ("R", view.arm)]
+            .iter()
+            .enumerate()
+        {
             let bx = inner.left() + i as f32 * 18.0;
             let button = Rect::from_min_size(Pos2::new(bx, buttons_y), Vec2::new(15.0, 14.0));
-            p.rect_filled(button, 2.0, c.panel_alt);
+            let fill = if *active { c.accent } else { c.panel_alt };
+            p.rect_filled(button, 2.0, fill);
             p.text(
                 button.center(),
                 Align2::CENTER_CENTER,
                 *label,
                 FontId::proportional(9.0),
-                c.text_dim,
+                if *active { c.window } else { c.text_dim },
             );
         }
 
         p.text(
             Pos2::new(inner.left(), inner.bottom() - 4.0),
             Align2::LEFT_BOTTOM,
-            if main { "Main" } else { "A" },
+            if view.main { "Main" } else { "A" },
             FontId::proportional(9.0),
             c.text_disabled,
         );
@@ -980,6 +1111,17 @@ struct Hit {
     action: Action,
 }
 
+/// What one mixer strip shows.
+#[derive(Clone, Copy, Debug)]
+struct ChannelView {
+    volume: f32,
+    pan: f32,
+    mute: bool,
+    solo: bool,
+    arm: bool,
+    main: bool,
+}
+
 /// Session grid geometry, shared by the painter and the hit map.
 struct SessionGrid {
     columns: usize,
@@ -1059,6 +1201,16 @@ fn detail_tab_rects(area: Rect) -> [Rect; 2] {
     [clip, device]
 }
 
+fn seconds_text(seconds: f64) -> String {
+    let total = seconds.max(0.0) as u64;
+    format!(
+        "{:02}:{:02}:{:02}",
+        total / 3600,
+        (total % 3600) / 60,
+        total % 60
+    )
+}
+
 fn separator(p: &Painter, x: f32, bar: Rect, color: Color32) -> f32 {
     p.line_segment(
         [
@@ -1101,8 +1253,38 @@ mod tests {
     }
 
     #[test]
+    fn the_transport_clock_advances_in_musical_time() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.tempo = 120.0;
+        s.apply(Action::TogglePlay);
+        assert!(s.playing);
+        s.advance(2.0);
+        assert_eq!(s.time, [2, 1, 1, 0]);
+        s.apply(Action::TogglePlay);
+        s.advance(2.0);
+        assert_eq!(s.time, [2, 1, 1, 0]);
+        assert_eq!(seconds_text(61.0), "00:01:01");
+    }
+
+    #[test]
+    fn adding_tracks_edits_the_model_and_undoes() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        assert_eq!(s.set.state().tracks.len(), 1);
+        s.apply(Action::AddMidiTrack);
+        assert_eq!(s.set.state().tracks.len(), 2);
+        assert!(s.dirty);
+        assert_eq!(s.last_command, Some(ableton_commands::id::TRACK_ADD_MIDI));
+        s.apply(Action::Undo);
+        assert_eq!(s.set.state().tracks.len(), 1);
+        assert_eq!(s.last_command, Some(ableton_commands::id::EDIT_UNDO));
+    }
+
+    #[test]
     fn hit_map_covers_the_navigation() {
-        let s = Shell::new(ThemeKind::Dark);
+        let mut s = Shell::new(ThemeKind::Dark);
+        for _ in 0..4 {
+            s.apply(Action::AddAudioTrack);
+        }
         let r = geometry::layout(
             egui::vec2(1280.0, 800.0),
             &s.theme.metrics,

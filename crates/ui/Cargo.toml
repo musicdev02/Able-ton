@@ -8,4 +8,6 @@ repository.workspace = true
 [dependencies]
 ableton-theme.workspace = true
 ableton-commands.workspace = true
+ableton-model.workspace = true
+ableton-audio.workspace = true
 egui.workspace = true

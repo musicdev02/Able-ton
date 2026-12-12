@@ -25,6 +25,11 @@ pub enum Action {
     SetDetailPage(DetailPage),
     SelectSlot { track: u16, scene: u16 },
     SelectTrack(u16),
+    AddAudioTrack,
+    AddMidiTrack,
+    AddReturnTrack,
+    Undo,
+    Redo,
 }
 
 impl Action {
@@ -50,6 +55,11 @@ impl Action {
             SetDetailPage(DetailPage::Device) => c::VIEW_DEVICE,
             SelectSlot { .. } => c::SLOT_SELECT,
             SelectTrack(_) => c::TRACK_SELECT,
+            AddAudioTrack => c::TRACK_ADD_AUDIO,
+            AddMidiTrack => c::TRACK_ADD_MIDI,
+            AddReturnTrack => c::TRACK_ADD_RETURN,
+            Undo => c::EDIT_UNDO,
+            Redo => c::EDIT_REDO,
         }
     }
 }
@@ -80,11 +90,21 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::Num4 => Some(ShowDeviceView),
             Key::M => Some(ToggleMixer),
             Key::B => Some(ToggleBrowser),
+            Key::T => Some(AddReturnTrack),
             _ => None,
         };
     }
-    if mods == Modifiers::CTRL && key == Key::Comma {
-        return Some(OpenSettings);
+    if mods == Modifiers::CTRL {
+        return match key {
+            Key::T => Some(AddAudioTrack),
+            Key::Z => Some(Undo),
+            Key::Y => Some(Redo),
+            Key::Comma => Some(OpenSettings),
+            _ => None,
+        };
+    }
+    if mods == (Modifiers::CTRL | Modifiers::SHIFT) && key == Key::T {
+        return Some(AddMidiTrack);
     }
     None
 }
@@ -138,6 +158,24 @@ mod tests {
     }
 
     #[test]
+    fn track_and_undo_keys_map() {
+        assert_eq!(
+            action_for(Key::T, Modifiers::CTRL),
+            Some(Action::AddAudioTrack)
+        );
+        assert_eq!(
+            action_for(Key::T, Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::AddMidiTrack)
+        );
+        assert_eq!(
+            action_for(Key::T, Modifiers::CTRL | Modifiers::ALT),
+            Some(Action::AddReturnTrack)
+        );
+        assert_eq!(action_for(Key::Z, Modifiers::CTRL), Some(Action::Undo));
+        assert_eq!(action_for(Key::Y, Modifiers::CTRL), Some(Action::Redo));
+    }
+
+    #[test]
     fn every_action_maps_to_a_registered_command() {
         let actions = [
             Action::ToggleView,
@@ -157,6 +195,11 @@ mod tests {
             Action::SetDetailPage(DetailPage::Device),
             Action::SelectSlot { track: 0, scene: 0 },
             Action::SelectTrack(0),
+            Action::AddAudioTrack,
+            Action::AddMidiTrack,
+            Action::AddReturnTrack,
+            Action::Undo,
+            Action::Redo,
         ];
         for action in actions {
             assert!(
