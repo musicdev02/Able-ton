@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         "secrets" => secrets(&root),
         "screenshots" => screenshots(&root),
         "headless" => headless(&root),
+        "a11y" => a11y(&root, &rest),
         "catalog" => catalog(&root, &rest),
         "ci" => {
             let mut ok = true;
@@ -71,6 +72,7 @@ xtask commands:
   secrets        scan tracked text files for token-like strings
   screenshots    render docs/images/session-*.png under Xvfb
   headless       render one frame under Xvfb and fail if no PNG appears
+  a11y [set]     print the accessibility tree of the shell
   catalog        check docs/live12 catalogs; --check fails on an empty or unsourced catalog
   ci             run every check in order
 ";
@@ -266,6 +268,28 @@ fn screenshots(root: &Path) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Print the accessibility tree of the shell, optionally for a saved Set.
+fn a11y(root: &Path, rest: &[String]) -> ExitCode {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(root)
+        .args(["run", "-q", "-p", "ableton-app", "--bin", "ableton", "--"])
+        .arg("--a11y");
+    if let Some(path) = rest.first() {
+        cmd.args(["--set", path]);
+    }
+    match cmd.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => {
+            eprintln!("a11y: app exited with {status}");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("a11y: cannot run the app: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 

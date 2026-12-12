@@ -18,6 +18,7 @@ Usage: ableton [options]
   --set <file.ablt>      open this Live Set at start
   --select <t>,<s>       select clip slot at track t, scene s (zero based)
   --launch               launch the selected clip slot at start
+  --a11y                 print the accessibility tree and exit
   -h, --help             show this text
 ";
 
@@ -34,6 +35,7 @@ pub struct Args {
     pub set: Option<PathBuf>,
     pub select: Option<(u16, u16)>,
     pub launch: bool,
+    pub a11y: bool,
 }
 
 impl Default for Args {
@@ -50,6 +52,7 @@ impl Default for Args {
             set: None,
             select: None,
             launch: false,
+            a11y: false,
         }
     }
 }
@@ -145,6 +148,7 @@ impl Args {
                     }
                 }
                 "--launch" => args.launch = true,
+                "--a11y" => args.a11y = true,
                 "--no-detail" => args.no_detail = true,
                 "--no-info" => args.no_info = true,
                 other => return Err(ParseError::Unknown(other.to_string())),

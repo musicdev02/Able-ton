@@ -20,4 +20,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M5 Chorus and stereo Reverb DSP | 76 tests; chorus dry path is bit-exact, wet path changes the signal | MIDI render |
 | 2026-12-12 | implementer | M4 MIDI clips render through a built-in sine voice | 77 tests; exported 2 s of `out/midi.ablt` at peak 0.167, RMS 0.089 | M2 accesskit |
 | 2026-12-12 | implementer | M5 Simpler and Drum Rack voices | 78 tests; Simpler volume scales the voice, drum hits decay | M2 accesskit |
+| 2026-12-12 | implementer | M2 accessibility tree with roles, labels, values and state | 80 tests; `xtask a11y out/midi.ablt` lists tracks, clips and mixer controls | cpal output |
 

@@ -80,6 +80,12 @@ fn main() -> eframe::Result<()> {
         }
     };
 
+    if args.a11y {
+        let app = App::new(&args);
+        print!("{}", ableton_ui::a11y_tree(&app.shell).dump());
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([args.width, args.height])
