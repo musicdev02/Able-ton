@@ -956,29 +956,55 @@ impl Shell {
             bar += 1;
         }
 
-        // Track headers and lanes.
+        // Track headers and lanes, from the Set.
         let lanes_top = ruler.bottom() + header_h;
         let mut y = lanes_top;
-        for t in 0..5 {
+        for (index, track) in self.set.state().tracks.iter().enumerate() {
             if y + 56.0 > area.bottom() - drop_h {
                 break;
             }
             let header = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(header_w, 56.0));
             p.rect_filled(header, 0.0, c.panel);
+            if index == self.selected_track {
+                p.rect_filled(
+                    Rect::from_min_size(header.min, Vec2::new(3.0, header.height())),
+                    0.0,
+                    c.selection,
+                );
+            }
             p.text(
                 Pos2::new(header.left() + 10.0, header.top() + 14.0),
                 Align2::LEFT_CENTER,
-                if t == 0 { "1 Drums" } else { "Audio" },
+                track.name.clone(),
                 FontId::proportional(m.font_body),
                 c.text,
             );
             p.text(
                 Pos2::new(header.left() + 10.0, header.top() + 32.0),
                 Align2::LEFT_CENTER,
-                "-- dB",
+                format!("{:.1} dB", track.volume),
                 FontId::proportional(m.font_small),
-                c.text_disabled,
+                c.text_dim,
             );
+            let lane = Rect::from_min_max(
+                Pos2::new(area.left() + header_w, y),
+                Pos2::new(area.right(), y + 56.0),
+            );
+            for clip in &track.clips {
+                let rect = clip_rect(lane, clip.start, clip.length);
+                if rect.left() > lane.right() {
+                    continue;
+                }
+                let color = c.track[clip.color as usize % c.track.len()];
+                p.rect_filled(rect, 2.0, color.gamma_multiply(0.85));
+                p.text(
+                    rect.left_center() + Vec2::new(5.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &clip.name,
+                    FontId::proportional(m.font_small),
+                    c.text,
+                );
+            }
             p.line_segment(
                 [
                     Pos2::new(area.left(), y + 56.0),
@@ -987,6 +1013,19 @@ impl Shell {
                 Stroke::new(1.0_f32, c.line),
             );
             y += 56.0;
+        }
+
+        // Playhead at the transport position.
+        let beats = self.transport.position as f64 / self.transport.sample_rate * self.tempo / 60.0;
+        let play_x = area.left() + header_w + beats as f32 * PX_PER_BEAT;
+        if play_x < area.right() {
+            p.line_segment(
+                [
+                    Pos2::new(play_x, ruler.top()),
+                    Pos2::new(play_x, area.bottom() - drop_h),
+                ],
+                Stroke::new(1.0_f32, c.play),
+            );
         }
 
         // Mixer drop area.
@@ -1048,13 +1087,22 @@ impl Shell {
                     [panel.right_top(), panel.right_bottom()],
                     Stroke::new(1.0_f32, c.line),
                 );
+                let selected_clip = self.selected.and_then(|(t, s)| {
+                    self.set
+                        .state()
+                        .tracks
+                        .get(t as usize)
+                        .and_then(|track| track.clips.get(s as usize))
+                });
+                let start = selected_clip.map(|c| c.start).unwrap_or(0.0);
+                let end = selected_clip.map(|c| c.start + c.length).unwrap_or(4.0);
                 let fields = [
-                    ("Start", "1.1.1"),
-                    ("End", "5.1.1"),
-                    ("Loop", "On"),
-                    ("Signature", "4/4"),
-                    ("Groove", "None"),
-                    ("Scale", "Off"),
+                    ("Start", bar_beat(start)),
+                    ("End", bar_beat(end)),
+                    ("Loop", "On".to_string()),
+                    ("Signature", "4/4".to_string()),
+                    ("Groove", "None".to_string()),
+                    ("Scale", "Off".to_string()),
                 ];
                 let mut fy = panel.top() + 10.0;
                 for (label, value) in fields {
@@ -1388,6 +1436,28 @@ fn seconds_text(seconds: f64) -> String {
     )
 }
 
+/// Pixels per quarter note in the Arrangement lanes.
+const PX_PER_BEAT: f32 = 24.0;
+
+/// Clip rectangle inside an Arrangement lane.
+fn clip_rect(lane: Rect, start: f64, length: f64) -> Rect {
+    let x = lane.left() + start.max(0.0) as f32 * PX_PER_BEAT;
+    let width = (length.max(0.0) as f32 * PX_PER_BEAT).max(6.0);
+    Rect::from_min_size(
+        Pos2::new(x, lane.top() + 8.0),
+        Vec2::new(width, lane.height() - 16.0),
+    )
+}
+
+/// Quarter notes to Live's bar.beat.sixteenth text, one based.
+fn bar_beat(beats: f64) -> String {
+    let beats = beats.max(0.0);
+    let bar = (beats / 4.0).floor() as u32 + 1;
+    let beat = (beats % 4.0).floor() as u32 + 1;
+    let sixteenth = ((beats % 1.0) * 4.0).floor() as u32 + 1;
+    format!("{bar}.{beat}.{sixteenth}")
+}
+
 fn separator(p: &Painter, x: f32, bar: Rect, color: Color32) -> f32 {
     p.line_segment(
         [
@@ -1441,6 +1511,17 @@ mod tests {
         s.advance(2.0);
         assert_eq!(s.time, [2, 1, 1, 0]);
         assert_eq!(seconds_text(61.0), "00:01:01");
+    }
+
+    #[test]
+    fn arrangement_clips_follow_start_and_length() {
+        let lane = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(800.0, 56.0));
+        let rect = clip_rect(lane, 4.0, 2.0);
+        assert_eq!(rect.left(), 100.0 + 4.0 * PX_PER_BEAT);
+        assert_eq!(rect.width(), 2.0 * PX_PER_BEAT);
+        assert_eq!(bar_beat(0.0), "1.1.1");
+        assert_eq!(bar_beat(4.0), "2.1.1");
+        assert_eq!(bar_beat(5.5), "2.2.3");
     }
 
     #[test]
