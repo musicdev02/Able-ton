@@ -29,6 +29,9 @@ Usage: ableton-cli <verb> [args]
   record <file.ablt> <track> [seconds] [freq] [punch_in punch_out]
                       record a generated tone onto an audio track; the punch
                       pair keeps only that range and sets the Set punch points
+  record-live <file.ablt> <track> [seconds] [punch_in punch_out]
+                      record from the live input device into a clip (fails
+                      honestly when no input device exists)
   midi-import <file.ablt> <track-id> <in.mid>
                       add a MIDI clip with the notes of the file
   midi-export <file.ablt> <clip-id> <out.mid>
@@ -300,6 +303,86 @@ fn main() -> ExitCode {
                     );
                     ExitCode::SUCCESS
                 }
+                Err(err) => fail(&err),
+            }
+        }
+        "record-live" => {
+            let (Some(set_path), Some(track)) = (args.next(), args.next()) else {
+                return usage();
+            };
+            let track: u64 = match track.parse() {
+                Ok(id) => id,
+                Err(_) => return fail("track id must be a number"),
+            };
+            let rest: Vec<String> = args.collect();
+            let seconds: f64 = rest.first().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+            let punch: Option<(f64, f64)> = if rest.len() >= 3 {
+                match (rest[1].parse::<f64>(), rest[2].parse::<f64>()) {
+                    (Ok(i), Ok(o)) => Some((i, o)),
+                    _ => return fail("punch in/out must be numbers"),
+                }
+            } else {
+                None
+            };
+            let monitor = match ableton_audio::device::InputMonitor::open() {
+                Ok(m) => m,
+                Err(reason) => {
+                    return fail(&format!(
+                        "no live input device available ({reason}); use `record` for the generated-tone path"
+                    ))
+                }
+            };
+            let want = (seconds * monitor.info.sample_rate as f64).round() as usize;
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_secs_f64(seconds + 1.0);
+            let mut samples: Vec<f32> = Vec::new();
+            while samples.len() < want && std::time::Instant::now() < deadline {
+                samples.extend(monitor.pull(1024));
+            }
+            samples.truncate(want);
+            let mut set = match load(&set_path) {
+                Ok(s) => s,
+                Err(err) => return fail(&err),
+            };
+            let (samples, clip_start) = match punch {
+                Some((i, o)) => {
+                    if let Err(err) = set.set_punch(Some(i), Some(o)) {
+                        return fail(&err.to_string());
+                    }
+                    (
+                        ableton_audio::slice_samples(&samples, monitor.info.sample_rate, i, o),
+                        i,
+                    )
+                }
+                None => (samples, 0.0),
+            };
+            let source = PathBuf::from(&set_path).with_file_name(format!(
+                "{}-track{track}-live.wav",
+                PathBuf::from(&set_path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("record")
+            ));
+            match ableton_audio::record_live_clip(
+                &mut set,
+                track,
+                "Live Recording",
+                &samples,
+                &source,
+                clip_start,
+            ) {
+                Ok(clip) => match write_set(PathBuf::from(&set_path), &set) {
+                    Ok(()) => {
+                        println!(
+                            "recorded live {:.2} s from {} to clip {clip}: {}",
+                            samples.len() as f64 / monitor.info.sample_rate as f64,
+                            monitor.info.name,
+                            source.display()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => fail(&err),
+                },
                 Err(err) => fail(&err),
             }
         }

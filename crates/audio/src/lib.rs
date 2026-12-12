@@ -1160,6 +1160,64 @@ pub fn render_set_with_input(
     out
 }
 
+/// Slice mono samples to a punch range in seconds (clamped to the buffer).
+pub fn slice_samples(samples: &[f32], sample_rate: u32, punch_in: f64, punch_out: f64) -> Vec<f32> {
+    let sr = sample_rate as f64;
+    let start = ((punch_in.max(0.0)) * sr).round() as usize;
+    let end = ((punch_out.max(0.0)) * sr).round() as usize;
+    if start >= samples.len() || end <= start {
+        return Vec::new();
+    }
+    samples[start..end.min(samples.len())].to_vec()
+}
+
+/// Record captured mono input samples into a new audio clip on `track_id`:
+/// writes the samples as a stereo WAV at `path`, creates the clip (armed,
+/// routed audio tracks only), sets its source and arm flag. Returns clip id.
+pub fn record_live_clip(
+    set: &mut LiveSet,
+    track_id: u64,
+    name: &str,
+    samples: &[f32],
+    path: &Path,
+    start_sec: f64,
+) -> Result<u64, String> {
+    use ableton_model::{TrackFlag, TrackKind};
+    let kind = set
+        .state()
+        .tracks
+        .iter()
+        .find(|t| t.id == track_id)
+        .map(|t| (t.kind, t.input.clone()))
+        .ok_or_else(|| format!("track {track_id} not found"))?;
+    if kind.0 != TrackKind::Audio {
+        return Err(format!(
+            "record-live needs an audio track, got {}",
+            kind.0.label()
+        ));
+    }
+    if kind.1 == "None" {
+        return Err("record-live needs a routed input (track input is None)".to_string());
+    }
+    if samples.is_empty() {
+        return Err("no input samples captured".to_string());
+    }
+    let mut mix = Mixdown::with_capacity(SAMPLE_RATE, samples.len());
+    mix.left.extend_from_slice(samples);
+    mix.right.extend_from_slice(samples);
+    write_wav(path, &mix).map_err(|e| e.to_string())?;
+    let length = samples.len() as f64 / SAMPLE_RATE as f64;
+    let clip = set
+        .add_clip(track_id, name, length)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_start(clip, start_sec)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    let _ = set.set_track_flag(track_id, TrackFlag::Arm, true);
+    Ok(clip)
+}
+
 /// Peak difference between two buffers, in dB. Identical buffers return -infinity.
 pub fn null_test(a: &Mixdown, b: &Mixdown) -> f64 {
     let frames = a.frames().min(b.frames());
@@ -2034,6 +2092,46 @@ mod tests {
             .iter()
             .fold(0.0f32, |a, x| a.max(x.abs()));
         assert_eq!(tail_peak, 0.0);
+    }
+
+    #[test]
+    fn recording_live_samples_creates_an_audible_clip() {
+        use ableton_model::TrackKind;
+        let dir = std::env::temp_dir().join("ableton-record-live");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("live-take.wav");
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        // Constant-ish captured input.
+        let samples: Vec<f32> = (0..22050)
+            .map(|i| (TAU * 440.0 * i as f64 / 44_100.0).sin() as f32 * 0.5)
+            .collect();
+        let clip = record_live_clip(&mut set, track, "Live Take", &samples, &path, 0.25).unwrap();
+        let stored = &set.state().tracks[0].clips[0];
+        assert_eq!(stored.id, clip);
+        assert_eq!(
+            stored.source.as_deref(),
+            Some(path.to_string_lossy().as_ref())
+        );
+        assert_eq!(stored.start, 0.25);
+        assert!(set.state().tracks[0].arm);
+        // The written WAV reads back and the clip renders audibly at 0.25 s.
+        let back = read_wav(&path).unwrap();
+        assert_eq!(back.frames(), 22050);
+        let mix = render_set(&set, 1.0, 44_100);
+        assert_eq!(mix.left[1000], 0.0);
+        assert!(mix.left[20_000..30_000].iter().any(|x| x.abs() > 0.1));
+        // Rejections: wrong track kind, no routed input, empty capture.
+        let midi = set.add_track(TrackKind::Midi);
+        assert!(record_live_clip(&mut set, midi, "x", &samples, &path, 0.0).is_err());
+        set.set_routing(track, "None", "Master").unwrap();
+        assert!(record_live_clip(&mut set, track, "x", &samples, &path, 0.0).is_err());
+        set.set_routing(track, "Ext-In", "Master").unwrap();
+        assert!(record_live_clip(&mut set, track, "x", &[], &path, 0.0).is_err());
+        // Punch slicing clamps to the buffer.
+        assert_eq!(slice_samples(&samples, 44_100, 0.1, 0.2).len(), 4410);
+        assert!(slice_samples(&samples, 44_100, 9.0, 10.0).is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
