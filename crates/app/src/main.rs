@@ -47,7 +47,7 @@ impl App {
         }
         let audio = match ableton_audio::device::probe() {
             Ok(info) => format!("audio: {} {} Hz", info.name, info.sample_rate),
-            Err(reason) => format!("no audio device: {reason}"),
+            Err(_) => "no audio device".to_string(),
         };
         shell.status = format!("{} · {audio}", shell.status);
         Self {

@@ -247,6 +247,13 @@ impl Processor {
         self.id
     }
 
+    /// Change one parameter while the device runs, for automation.
+    pub fn set_value(&mut self, index: usize, value: f32) {
+        if let Some(slot) = self.values.get_mut(index) {
+            *slot = value;
+        }
+    }
+
     /// Process a stereo block in place.
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32], sample_rate: u32) {
         if self.bypass {

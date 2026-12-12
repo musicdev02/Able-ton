@@ -236,9 +236,9 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
     if track.mute || track.clips.is_empty() {
         return mix;
     }
-    let (gl, gr) = pan_gains(track.pan);
     let voice = voice_for(track);
     let volume_lane = track.automation.iter().find(|l| l.target == "volume");
+    let pan_lane = track.automation.iter().find(|l| l.target == "pan");
     for clip in &track.clips {
         if clip.kind == ClipKind::Midi {
             render_notes(
@@ -246,8 +246,8 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
                 &mut mix,
                 frames,
                 sample_rate,
-                track.volume * gl,
-                track.volume * gr,
+                track.volume,
+                track.volume,
                 voice,
             );
             continue;
@@ -273,19 +273,68 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) 
             if out >= frames {
                 break;
             }
-            mix.left[out] += clip_audio.left[src] * track.volume * gl;
-            mix.right[out] += clip_audio.right[src] * track.volume * gr;
+            mix.left[out] += clip_audio.left[src] * track.volume;
+            mix.right[out] += clip_audio.right[src] * track.volume;
+        }
+    }
+    match pan_lane {
+        Some(lane) => apply_pan_automation(&mut mix, lane, sample_rate),
+        None => {
+            let (gl, gr) = pan_gains(track.pan);
+            for (l, r) in mix.left.iter_mut().zip(mix.right.iter_mut()) {
+                *l *= gl;
+                *r *= gr;
+            }
         }
     }
     if let Some(lane) = volume_lane {
         apply_volume_automation(&mut mix, lane, sample_rate);
     }
-    for device in &track.devices {
-        if let Some(mut processor) = Processor::new(device) {
+    for (index, device) in track.devices.iter().enumerate() {
+        let Some(mut processor) = Processor::new(device) else {
+            continue;
+        };
+        let lanes: Vec<(usize, &ableton_model::AutomationLane)> = track
+            .automation
+            .iter()
+            .filter_map(|lane| {
+                let rest = lane.target.strip_prefix(&format!("device:{index}:"))?;
+                rest.parse::<usize>().ok().map(|param| (param, lane))
+            })
+            .collect();
+        if lanes.is_empty() {
             processor.process(&mut mix.left, &mut mix.right, sample_rate);
+            continue;
+        }
+        let mut start = 0usize;
+        while start < frames {
+            let end = (start + BLOCK).min(frames);
+            let t = start as f64 / sample_rate as f64;
+            for (param, lane) in &lanes {
+                processor.set_value(*param, value_at(lane, t));
+            }
+            processor.process(
+                &mut mix.left[start..end],
+                &mut mix.right[start..end],
+                sample_rate,
+            );
+            start = end;
         }
     }
     mix
+}
+
+/// Move the stereo image by a pan lane, linearly between points.
+fn apply_pan_automation(mix: &mut Mixdown, lane: &ableton_model::AutomationLane, sample_rate: u32) {
+    if lane.points.is_empty() {
+        return;
+    }
+    let sr = sample_rate as f64;
+    for (frame, (l, r)) in mix.left.iter_mut().zip(mix.right.iter_mut()).enumerate() {
+        let (gl, gr) = pan_gains(value_at(lane, frame as f64 / sr));
+        *l *= gl;
+        *r *= gr;
+    }
 }
 
 /// Scale the track by a volume lane in dB, linearly between points.
@@ -488,6 +537,57 @@ pub fn write_wav(path: &Path, mix: &Mixdown) -> io::Result<()> {
 mod tests {
     use super::*;
     use ableton_model::TrackKind;
+
+    #[test]
+    fn pan_and_device_automation_move_the_signal() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hold", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        set.add_automation_point(track, "pan", 0.0, -1.0).unwrap();
+        set.add_automation_point(track, "pan", 1.0, 1.0).unwrap();
+        let mix = render_set(&set, 1.0, 44_100);
+        let energy = |s: &[f32]| s.iter().map(|x| x * x).sum::<f32>();
+        assert!(energy(&mix.left[..10_000]) > energy(&mix.right[..10_000]) * 4.0);
+        assert!(energy(&mix.right[40_000..]) > energy(&mix.left[40_000..]) * 4.0);
+
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hold", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        set.add_device(track, default_state("utility").unwrap())
+            .unwrap();
+        set.add_automation_point(track, "device:0:0", 0.0, 0.0)
+            .unwrap();
+        set.add_automation_point(track, "device:0:0", 1.0, -35.0)
+            .unwrap();
+        let mix = render_set(&set, 1.0, 44_100);
+        let head = mix.left[..4_000].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        let tail = mix.left[40_000..]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(tail < head * 0.1, "device gain did not follow the lane");
+    }
 
     #[test]
     fn volume_automation_fades_the_track() {

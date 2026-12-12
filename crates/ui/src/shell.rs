@@ -1006,6 +1006,22 @@ impl Shell {
                     c.text,
                 );
             }
+            if let Some(auto) = track.automation.iter().find(|l| l.target == "volume") {
+                let points: Vec<Pos2> = auto
+                    .points
+                    .iter()
+                    .map(|point| {
+                        let beats = point.time * self.tempo / 60.0;
+                        let x = lane.left() + beats as f32 * PX_PER_BEAT;
+                        let norm = (point.value.clamp(-60.0, 6.0) + 60.0) / 66.0;
+                        let y = lane.bottom() - 6.0 - norm * (lane.height() - 12.0);
+                        Pos2::new(x, y)
+                    })
+                    .collect();
+                if points.len() >= 2 {
+                    p.add(egui::Shape::line(points, Stroke::new(1.5_f32, c.accent)));
+                }
+            }
             p.line_segment(
                 [
                     Pos2::new(area.left(), y + 56.0),
