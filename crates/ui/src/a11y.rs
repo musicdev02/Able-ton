@@ -315,7 +315,13 @@ pub fn tree(shell: &Shell) -> Node {
                             .value(clip.warp_markers.len().to_string()),
                     )
                     .child(Node::new(Role::Text, "Signature").value("4/4"))
-                    .child(Node::new(Role::Text, "Groove").value("None"))
+                    .child(
+                        Node::new(Role::Text, "Groove").value(if clip.groove_amount > 0.0 {
+                            format!("{:.0}%", clip.groove_amount * 100.0)
+                        } else {
+                            "None".to_string()
+                        }),
+                    )
                     .child(Node::new(Role::Text, "Scale").value("Off"));
                 let mut notes = Node::new(Role::List, "Notes");
                 for note in &clip.notes {

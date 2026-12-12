@@ -379,8 +379,8 @@ fn render_clips_map(
                 &mut mix,
                 frames,
                 sample_rate,
-                track.volume,
-                track.volume,
+                tempo,
+                [track.volume, track.volume],
                 voice,
             );
             continue;
@@ -775,14 +775,16 @@ fn render_notes(
     mix: &mut Mixdown,
     frames: usize,
     sample_rate: u32,
-    gain_l: f32,
-    gain_r: f32,
+    tempo: f64,
+    gains: [f32; 2],
     voice: Voice,
 ) {
+    let [gain_l, gain_r] = gains;
     let sr = sample_rate as f64;
     let attack = (0.005 * sr).max(1.0);
     let release = (0.02 * sr).max(1.0);
-    for note in &clip.notes {
+    let step_sec = if tempo > 0.0 { 15.0 / tempo } else { 0.125 };
+    for (note_index, note) in clip.notes.iter().enumerate() {
         let (skip, span, gain) = match voice {
             Voice::Sine => (0.0, 1.0, 1.0),
             Voice::Simpler { start, end, gain } => {
@@ -803,8 +805,9 @@ fn render_notes(
             Voice::Analog { gain, .. } => (0.0, 1.0, gain),
         };
         let note_len = note.duration.max(0.01) * span as f64;
-        let start = ((clip.start + note.start + note.duration * skip as f64).max(0.0) * sr).round()
-            as usize;
+        let groove = groove_offset(note_index, clip.groove_amount, step_sec);
+        let start = ((clip.start + note.start + note.duration * skip as f64 + groove).max(0.0) * sr)
+            .round() as usize;
         let length = (note_len * sr).round() as usize;
         let freq = 440.0 * 2f64.powf((note.pitch as f64 - 69.0) / 12.0);
         let amp = 0.2 * (note.velocity as f32 / 127.0) * gain;
@@ -928,6 +931,13 @@ fn render_notes(
     }
 }
 
+/// Groove timing pattern in sixteenths, repeating every four steps.
+const GROOVE_PATTERN: [f64; 4] = [-0.5, 0.25, 0.5, -0.25];
+
+fn groove_offset(index: usize, amount: f64, step_sec: f64) -> f64 {
+    GROOVE_PATTERN[index % 4] * amount.clamp(0.0, 1.0) * step_sec
+}
+
 fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = x;
@@ -963,8 +973,13 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
     }
     let sr = sample_rate as f64;
     let count = clip.steps.len();
+    let rate = if clip.step_rate > 0.0 {
+        clip.step_rate
+    } else {
+        1.0
+    };
     let step_sec_at =
-        |position: usize| 15.0 / tempo_at(base_tempo, tempo_points, position as f64 * 0.25);
+        |position: usize| 15.0 / tempo_at(base_tempo, tempo_points, position as f64 * 0.25) / rate;
     // Cumulative start offset of each playback position under the tempo map.
     let mut cum_sec = vec![0.0f64; count];
     for position in 1..count {
@@ -1004,7 +1019,11 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         } else {
             0.0
         };
-        let start_sec = clip.start + cum_position + step.shift_beats * 4.0 * step_sec + swing_delay;
+        let start_sec = clip.start
+            + cum_position
+            + step.shift_beats * 4.0 * step_sec
+            + swing_delay
+            + groove_offset(position, clip.groove_amount, step_sec);
         let start = (start_sec.max(0.0) * sr).round() as usize;
         let gate_sec = step_sec * step.gate.clamp(0.01, 1.0);
         let repeats = step.repeat.clamp(1, 16) as usize;
@@ -1879,6 +1898,69 @@ mod tests {
         assert_ne!(chirp.left, noise.left);
         assert_ne!(chirp.left, square.left);
         assert!(noise.peak() > 0.05 && square.peak() > 0.05);
+    }
+
+    #[test]
+    fn groove_shifts_notes_and_step_rate_scales_steps() {
+        use ableton_model::{Note, Step, TrackKind};
+        // Groove: note index 2 has pattern +0.5 sixteenths; at 120 BPM a
+        // sixteenth is 0.125 s, so amount 1.0 moves it +62.5 ms late.
+        let build_notes = |groove: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            for i in 0..3 {
+                set.add_note(
+                    clip,
+                    Note {
+                        pitch: 69,
+                        start: i as f64 * 0.5,
+                        duration: 0.1,
+                        velocity: 127,
+                    },
+                )
+                .unwrap();
+            }
+            set.set_groove_amount(clip, groove).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b].iter().fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        let plain = build_notes(0.0);
+        assert!(peak(&plain, 0.99, 1.05) > 0.05, "third note on time");
+        let grooved = build_notes(1.0);
+        assert_eq!(peak(&grooved, 0.99, 1.05), 0.0, "third note moved late");
+        assert!(peak(&grooved, 1.05, 1.15) > 0.05, "third note lands late");
+
+        // Step rate 2: step 8 at 120 BPM moves from 1.0 s to 0.5 s.
+        let build_steps = |rate: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_step_clip(track, "Seq", 16).unwrap();
+            set.set_step(
+                clip,
+                8,
+                Step {
+                    pitch: Some(69),
+                    velocity: 127,
+                    gate: 0.9,
+                    repeat: 1,
+                    chance: 1.0,
+                    shift_beats: 0.0,
+                },
+            )
+            .unwrap();
+            set.set_step_rate(clip, rate).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        let normal = build_steps(1.0);
+        assert!(peak(&normal, 0.95, 1.15) > 0.05);
+        let doubled = build_steps(2.0);
+        assert!(peak(&doubled, 0.45, 0.65) > 0.05);
+        assert_eq!(peak(&doubled, 0.95, 1.15), 0.0);
     }
 
     #[test]

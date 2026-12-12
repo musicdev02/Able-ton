@@ -132,6 +132,8 @@ impl Imported {
                     step_seed: 1,
                     swing: 0.0,
                     step_reverse: false,
+                    step_rate: 1.0,
+                    groove_amount: 0.0,
                 });
                 next += 1;
             }

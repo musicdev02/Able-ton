@@ -36,6 +36,8 @@ pub mod id {
     pub const STEP_SET: &str = "step.set";
     pub const STEP_COUNT: &str = "step.count";
     pub const STEP_PLAYBACK: &str = "step.playback";
+    pub const STEP_RATE: &str = "step.rate";
+    pub const GROOVE_SET: &str = "groove.set";
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_WARP: &str = "clip.warp";
@@ -476,6 +478,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::STEP_RATE,
+        label: "Step Playback Rate",
+        shortcut: "",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::GROOVE_SET,
+        label: "Groove Amount",
+        shortcut: "",
+        section: "Clip",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::CLIP_REMOVE,
         label: "Delete Clip",
         shortcut: "Delete",
@@ -901,6 +917,33 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             note(format!(
                 "clip {clip} swing {swing} reverse {}",
                 parse_bool(reverse)?
+            ))
+        }
+        id::STEP_RATE => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [clip, rate] = parts.as_slice() else {
+                return Err("step.rate needs \"clip rate\"".to_string());
+            };
+            let clip: u64 = clip.parse().map_err(|_| "clip must be an id".to_string())?;
+            let rate: f64 = rate
+                .parse()
+                .map_err(|_| "rate must be a number".to_string())?;
+            set.set_step_rate(clip, rate).map_err(err)?;
+            note(format!("clip {clip} step rate {rate}"))
+        }
+        id::GROOVE_SET => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [clip, amount] = parts.as_slice() else {
+                return Err("groove.set needs \"clip amount\"".to_string());
+            };
+            let clip: u64 = clip.parse().map_err(|_| "clip must be an id".to_string())?;
+            let amount: f64 = amount
+                .parse()
+                .map_err(|_| "amount must be a number".to_string())?;
+            set.set_groove_amount(clip, amount).map_err(err)?;
+            note(format!(
+                "clip {clip} groove {:.0}%",
+                amount.clamp(0.0, 1.0) * 100.0
             ))
         }
         id::DEVICE_ADD => {
@@ -1735,6 +1778,22 @@ mod tests {
         assert_eq!(set.state().tempo_points.len(), 1);
         assert_eq!(set.state().signature_points[0].signature, (3, 4));
         assert!(apply(&mut set, id::SET_SIGNATURE_POINT, Some("0 4 3")).is_err());
+    }
+
+    #[test]
+    fn step_rate_and_groove_commands() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_step_clip(track, "Seq", 16).unwrap();
+        assert_eq!(
+            apply(&mut set, id::STEP_RATE, Some(&format!("{clip} 2"))).unwrap(),
+            format!("clip {clip} step rate 2")
+        );
+        assert_eq!(
+            apply(&mut set, id::GROOVE_SET, Some(&format!("{clip} 0.5"))).unwrap(),
+            format!("clip {clip} groove 50%")
+        );
+        assert!(apply(&mut set, id::STEP_RATE, Some(&format!("{clip} 9"))).is_err());
     }
 
     #[test]

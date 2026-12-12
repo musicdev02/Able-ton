@@ -2345,7 +2345,18 @@ impl Shell {
                     ),
                     ("Loop", "On".to_string()),
                     ("Signature", "4/4".to_string()),
-                    ("Groove", "None".to_string()),
+                    (
+                        "Groove",
+                        selected_clip
+                            .map(|c| {
+                                if c.groove_amount > 0.0 {
+                                    format!("{:.0}%", c.groove_amount * 100.0)
+                                } else {
+                                    "None".to_string()
+                                }
+                            })
+                            .unwrap_or_else(|| "None".to_string()),
+                    ),
                     ("Scale", "Off".to_string()),
                 ];
                 let mut fy = panel.top() + 10.0;

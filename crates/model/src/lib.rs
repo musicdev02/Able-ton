@@ -186,6 +186,16 @@ pub struct Clip {
     /// Play steps in reverse order.
     #[serde(default)]
     pub step_reverse: bool,
+    /// Step playback-rate multiplier (2.0 plays steps twice as fast).
+    #[serde(default = "default_step_rate")]
+    pub step_rate: f64,
+    /// Groove timing amount 0..1 applied to note starts at render time.
+    #[serde(default)]
+    pub groove_amount: f64,
+}
+
+fn default_step_rate() -> f64 {
+    1.0
 }
 
 fn default_bpm() -> f64 {
@@ -472,6 +482,7 @@ pub enum ModelError {
     BadStepCount,
     NotAStepClip(u64),
     BadSignature,
+    BadRate,
 }
 
 impl std::fmt::Display for ModelError {
@@ -499,6 +510,7 @@ impl std::fmt::Display for ModelError {
                 f,
                 "signature needs 1-32 beats and a power-of-two denominator 1-32"
             ),
+            Self::BadRate => write!(f, "step rate must be between 0.25 and 4"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -702,6 +714,8 @@ impl LiveSet {
                     step_seed: 1,
                     swing: 0.0,
                     step_reverse: false,
+                    step_rate: 1.0,
+                    groove_amount: 0.0,
                 });
             }
             id
@@ -749,6 +763,8 @@ impl LiveSet {
                     step_seed: 1,
                     swing: 0.0,
                     step_reverse: false,
+                    step_rate: 1.0,
+                    groove_amount: 0.0,
                 });
             }
             id
@@ -823,6 +839,45 @@ impl LiveSet {
                 if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
                     clip.swing = swing.clamp(0.0, 1.0);
                     clip.step_reverse = reverse;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Set a step clip's playback-rate multiplier (0.25..4).
+    pub fn set_step_rate(&mut self, clip_id: u64, rate: f64) -> Result<(), ModelError> {
+        if !(0.25..=4.0).contains(&rate) {
+            return Err(ModelError::BadRate);
+        }
+        self.step_clip_mut(clip_id)?;
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.step_rate = rate;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Set a clip's groove timing amount (0..1, clamped).
+    pub fn set_groove_amount(&mut self, clip_id: u64, amount: f64) -> Result<(), ModelError> {
+        if !amount.is_finite() {
+            return Err(ModelError::BadTime);
+        }
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.groove_amount = amount.clamp(0.0, 1.0);
                 }
             }
         });
@@ -2214,6 +2269,21 @@ mod tests {
         assert_eq!(set.tempo_at(15.0), 140.0);
         assert_eq!(set.tempo_at(16.0), 90.0);
         assert_eq!(set.tempo_at(1000.0), 90.0);
+    }
+
+    #[test]
+    fn step_rate_and_groove_amount_are_stored() {
+        let mut set = LiveSet::new();
+        let midi = set.add_track(TrackKind::Midi);
+        let clip = set.add_step_clip(midi, "Seq", 16).unwrap();
+        set.set_step_rate(clip, 2.0).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].step_rate, 2.0);
+        assert_eq!(set.set_step_rate(clip, 9.0), Err(ModelError::BadRate));
+        set.set_groove_amount(clip, 0.75).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].groove_amount, 0.75);
+        set.set_groove_amount(clip, 5.0).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].groove_amount, 1.0);
+        assert!(set.set_groove_amount(999, 0.5).is_err());
     }
 
     #[test]
