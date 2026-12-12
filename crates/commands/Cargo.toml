@@ -8,3 +8,4 @@ repository.workspace = true
 [dependencies]
 ableton-model.workspace = true
 ableton-devices.workspace = true
+ableton-midi.workspace = true

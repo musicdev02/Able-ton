@@ -192,6 +192,225 @@ fn read_track(body: &[u8], ppq: u16, notes: &mut Vec<Note>) -> Result<(), MidiEr
     Ok(())
 }
 
+/// Errors from a MIDI effect transform.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EffectError {
+    UnknownEffect(String),
+    BadParam(&'static str),
+}
+
+impl std::fmt::Display for EffectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownEffect(name) => write!(f, "unknown MIDI effect: {name}"),
+            Self::BadParam(what) => write!(f, "bad parameter: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for EffectError {}
+
+fn clamp_pitch(pitch: i32) -> u8 {
+    pitch.clamp(0, 127) as u8
+}
+
+fn param_or(params: &[f64], index: usize, fallback: f64) -> f64 {
+    params.get(index).copied().unwrap_or(fallback)
+}
+
+/// Apply one MIDI effect (devices catalog §3) to a clip's notes.
+///
+/// Times stay in the notes' own unit. Parameters per effect:
+/// `pitch` semitones; `velocity` percent scale; `length` percent scale;
+/// `delay` repeats, then interval; `chord` extra intervals in semitones
+/// (default +4, +7); `arpeggiator` step length, then chord intervals
+/// (default step 0.25 and 0, +4, +7, +12); `random` chance percent, then seed;
+/// `scale` root pitch class (0 = C), then scale intervals (default major).
+pub fn transform(notes: &[Note], effect: &str, params: &[f64]) -> Result<Vec<Note>, EffectError> {
+    let sorted = |mut out: Vec<Note>| {
+        out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        out
+    };
+    match effect {
+        "pitch" => {
+            let shift = param_or(params, 0, 12.0).round() as i32;
+            Ok(sorted(
+                notes
+                    .iter()
+                    .map(|n| Note {
+                        pitch: clamp_pitch(n.pitch as i32 + shift),
+                        ..n.clone()
+                    })
+                    .collect(),
+            ))
+        }
+        "velocity" => {
+            let scale = param_or(params, 0, 100.0) / 100.0;
+            Ok(sorted(
+                notes
+                    .iter()
+                    .map(|n| Note {
+                        velocity: ((n.velocity as f64 * scale).round() as i32).clamp(1, 127) as u8,
+                        ..n.clone()
+                    })
+                    .collect(),
+            ))
+        }
+        "length" => {
+            let scale = param_or(params, 0, 100.0) / 100.0;
+            if scale < 0.0 {
+                return Err(EffectError::BadParam("length scale must not be negative"));
+            }
+            Ok(sorted(
+                notes
+                    .iter()
+                    .map(|n| Note {
+                        duration: n.duration * scale,
+                        ..n.clone()
+                    })
+                    .collect(),
+            ))
+        }
+        "delay" => {
+            let repeats = param_or(params, 0, 3.0).round();
+            if !(0.0..=16.0).contains(&repeats) {
+                return Err(EffectError::BadParam("delay repeats must be 0-16"));
+            }
+            let interval = param_or(params, 1, 0.5);
+            let mut out: Vec<Note> = notes.to_vec();
+            for k in 1..=repeats as usize {
+                let decay = 0.8f64.powi(k as i32);
+                for note in notes {
+                    out.push(Note {
+                        start: note.start + interval * k as f64,
+                        velocity: ((note.velocity as f64 * decay).round() as i32).clamp(1, 127)
+                            as u8,
+                        ..note.clone()
+                    });
+                }
+            }
+            Ok(sorted(out))
+        }
+        "chord" => {
+            let intervals: Vec<i32> = if params.is_empty() {
+                vec![4, 7]
+            } else {
+                params.iter().map(|p| p.round() as i32).collect()
+            };
+            let mut out: Vec<Note> = notes.to_vec();
+            for note in notes {
+                for interval in &intervals {
+                    out.push(Note {
+                        pitch: clamp_pitch(note.pitch as i32 + interval),
+                        ..note.clone()
+                    });
+                }
+            }
+            Ok(sorted(out))
+        }
+        "arpeggiator" => {
+            let step = param_or(params, 0, 0.25);
+            if step <= 0.0 {
+                return Err(EffectError::BadParam("arpeggiator step must be positive"));
+            }
+            let intervals: Vec<i32> = if params.len() > 1 {
+                params[1..].iter().map(|p| p.round() as i32).collect()
+            } else {
+                vec![0, 4, 7, 12]
+            };
+            let mut out = Vec::new();
+            for note in notes {
+                for (i, interval) in intervals.iter().enumerate() {
+                    out.push(Note {
+                        pitch: clamp_pitch(note.pitch as i32 + interval),
+                        start: note.start + step * i as f64,
+                        duration: step * 0.9,
+                        ..note.clone()
+                    });
+                }
+            }
+            Ok(sorted(out))
+        }
+        "random" => {
+            let chance = param_or(params, 0, 50.0).clamp(0.0, 100.0);
+            let mut state = (param_or(params, 1, 1.0) as u32).max(1);
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state
+            };
+            Ok(sorted(
+                notes
+                    .iter()
+                    .map(|n| {
+                        let roll = (next() % 100) as f64;
+                        if roll < chance {
+                            let shift = (next() % 5) as i32 - 2;
+                            let vel = (next() % 41) as i32 - 20;
+                            Note {
+                                pitch: clamp_pitch(n.pitch as i32 + shift),
+                                velocity: ((n.velocity as i32 + vel).clamp(1, 127)) as u8,
+                                ..n.clone()
+                            }
+                        } else {
+                            n.clone()
+                        }
+                    })
+                    .collect(),
+            ))
+        }
+        "scale" => {
+            let root = param_or(params, 0, 0.0).round() as i32;
+            let scale: Vec<i32> = if params.len() > 1 {
+                params[1..].iter().map(|p| p.round() as i32).collect()
+            } else {
+                vec![0, 2, 4, 5, 7, 9, 11]
+            };
+            if scale.is_empty() {
+                return Err(EffectError::BadParam("scale needs at least one interval"));
+            }
+            let in_scale = |pitch: i32| scale.contains(&((pitch - root).rem_euclid(12)));
+            Ok(sorted(
+                notes
+                    .iter()
+                    .map(|n| {
+                        let mut best: Option<i32> = None;
+                        for offset in -6..=6 {
+                            let candidate = n.pitch as i32 + offset;
+                            if (0..=127).contains(&candidate)
+                                && in_scale(candidate)
+                                && best.is_none_or(|b| {
+                                    (candidate - n.pitch as i32).abs() < (b - n.pitch as i32).abs()
+                                })
+                            {
+                                best = Some(candidate);
+                            }
+                        }
+                        Note {
+                            pitch: clamp_pitch(best.unwrap_or(n.pitch as i32)),
+                            ..n.clone()
+                        }
+                    })
+                    .collect(),
+            ))
+        }
+        other => Err(EffectError::UnknownEffect(other.to_string())),
+    }
+}
+
+/// Names of the MIDI effects this crate provides.
+pub const EFFECTS: &[&str] = &[
+    "arpeggiator",
+    "chord",
+    "delay",
+    "length",
+    "pitch",
+    "random",
+    "scale",
+    "velocity",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +498,69 @@ mod tests {
     fn bad_input_is_rejected() {
         assert_eq!(read(b"short"), Err(MidiError::TooShort));
         assert_eq!(read(&[0u8; 20]), Err(MidiError::MissingHeader));
+    }
+
+    #[test]
+    fn pitch_velocity_and_length_transforms() {
+        let up = transform(&notes(), "pitch", &[12.0]).unwrap();
+        assert_eq!(up[0].pitch, 72);
+        let quiet = transform(&notes(), "velocity", &[50.0]).unwrap();
+        assert_eq!(quiet[0].velocity, 50);
+        let short = transform(&notes(), "length", &[50.0]).unwrap();
+        assert_eq!(short[0].duration, 0.5);
+        assert_eq!(short[2].duration, 1.0);
+        assert!(transform(&notes(), "length", &[-1.0]).is_err());
+        assert!(transform(&notes(), "nope", &[]).is_err());
+    }
+
+    #[test]
+    fn chord_and_delay_add_notes() {
+        let chord = transform(&notes()[..1], "chord", &[4.0, 7.0]).unwrap();
+        assert_eq!(chord.len(), 3);
+        assert_eq!(chord[2].pitch, 67);
+        let echoed = transform(&notes()[..1], "delay", &[2.0, 0.5]).unwrap();
+        assert_eq!(echoed.len(), 3);
+        assert_eq!(echoed[1].start, 0.5);
+        assert!(echoed[1].velocity < echoed[0].velocity);
+        assert!(echoed[2].velocity < echoed[1].velocity);
+    }
+
+    #[test]
+    fn arpeggiator_spreads_a_chord_over_steps() {
+        let out = transform(&notes()[..1], "arpeggiator", &[0.25]).unwrap();
+        assert_eq!(out.len(), 4);
+        let pitches: Vec<u8> = out.iter().map(|n| n.pitch).collect();
+        assert_eq!(pitches, [60, 64, 67, 72]);
+        assert_eq!(out[3].start, 0.75);
+        assert!(transform(&notes(), "arpeggiator", &[0.0]).is_err());
+    }
+
+    #[test]
+    fn scale_quantizes_to_the_major_scale() {
+        let off = vec![Note {
+            pitch: 61,
+            start: 0.0,
+            duration: 1.0,
+            velocity: 100,
+        }];
+        let out = transform(&off, "scale", &[0.0]).unwrap();
+        assert!(out[0].pitch == 60 || out[0].pitch == 62, "{}", out[0].pitch);
+        let in_scale = vec![Note {
+            pitch: 64,
+            start: 0.0,
+            duration: 1.0,
+            velocity: 100,
+        }];
+        assert_eq!(transform(&in_scale, "scale", &[0.0]).unwrap()[0].pitch, 64);
+    }
+
+    #[test]
+    fn random_is_deterministic_for_a_seed() {
+        let a = transform(&notes(), "random", &[100.0, 7.0]).unwrap();
+        let b = transform(&notes(), "random", &[100.0, 7.0]).unwrap();
+        assert_eq!(a, b);
+        let none = transform(&notes(), "random", &[0.0, 7.0]).unwrap();
+        assert_eq!(none, notes());
     }
 
     #[test]

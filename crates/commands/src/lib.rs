@@ -48,6 +48,7 @@ pub mod id {
     pub const NOTE_TRANSPOSE: &str = "note.transpose";
     pub const MIDI_IMPORT: &str = "midi.import";
     pub const MIDI_EXPORT: &str = "midi.export";
+    pub const MIDI_EFFECT: &str = "midi.effect";
     pub const SET_EXPORT: &str = "set.export";
     pub const EDIT_UNDO: &str = "edit.undo";
     pub const EDIT_REDO: &str = "edit.redo";
@@ -386,6 +387,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         section: "File",
         scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::MIDI_EFFECT,
+        label: "Apply MIDI Effect",
+        shortcut: "",
+        section: "MIDI",
+        scope: Scope::Model,
     },
     CommandSpec {
         id: id::SET_EXPORT,
@@ -936,6 +944,36 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.add_warp_marker(clip, beat, sample).map_err(err)?;
             note(format!("warp marker at beat {beat}"))
         }
+        id::MIDI_EFFECT => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            if parts.len() < 2 {
+                return Err("midi.effect needs \"clip effect [numbers...]\"".to_string());
+            }
+            let clip: u64 = parts[0]
+                .parse()
+                .map_err(|_| "clip must be an id".to_string())?;
+            let effect = parts[1];
+            let mut params: Vec<f64> = Vec::new();
+            for part in &parts[2..] {
+                params.push(
+                    part.parse()
+                        .map_err(|_| format!("parameter {part} must be a number"))?,
+                );
+            }
+            let notes: Vec<ableton_model::Note> = set
+                .state()
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .find(|c| c.id == clip)
+                .map(|c| c.notes.clone())
+                .ok_or_else(|| format!("clip {clip} not found"))?;
+            let transformed =
+                ableton_midi::transform(&notes, effect, &params).map_err(|e| e.to_string())?;
+            let count = transformed.len();
+            set.replace_notes(clip, transformed).map_err(err)?;
+            note(format!("{effect} on clip {clip}: {count} notes"))
+        }
         id::NOTE_QUANTIZE => {
             let (clip, grid) = split_id_text(arg)?;
             let grid: f64 = grid
@@ -1316,6 +1354,28 @@ mod tests {
             Some(&format!("{clip} 9"))
         )
         .is_err());
+    }
+
+    #[test]
+    fn midi_effect_command_transforms_clip_notes() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 4.0).unwrap();
+        apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60 0 1 100"))).unwrap();
+        assert_eq!(
+            apply(
+                &mut set,
+                id::MIDI_EFFECT,
+                Some(&format!("{clip} chord 4 7"))
+            )
+            .unwrap(),
+            format!("chord on clip {clip}: 3 notes")
+        );
+        assert_eq!(set.state().tracks[1].clips[0].notes.len(), 3);
+        assert!(apply(&mut set, id::MIDI_EFFECT, Some(&format!("{clip} nope"))).is_err());
+        assert!(apply(&mut set, id::MIDI_EFFECT, Some("999 pitch 12")).is_err());
+        set.undo();
+        assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
     }
 
     #[test]

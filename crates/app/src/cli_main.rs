@@ -33,6 +33,9 @@ Usage: ableton-cli <verb> [args]
                       add a MIDI clip with the notes of the file
   midi-export <file.ablt> <clip-id> <out.mid>
                       write the notes of a clip as a standard MIDI file
+  midi-effect <file.ablt> <clip-id> <effect> [numbers...]
+                      apply a MIDI effect to a clip (arpeggiator, chord, delay,
+                      length, pitch, random, scale, velocity)
   audio-info          print the default output device, or why there is none
   library <dir> [query]
                       list audio, MIDI and Set files under a folder
@@ -331,6 +334,33 @@ fn main() -> ExitCode {
                     println!("clip {clip}: {} notes from {file}", notes.len());
                     ExitCode::SUCCESS
                 }
+                Err(err) => fail(&err),
+            }
+        }
+        "midi-effect" => {
+            let (Some(set_path), Some(clip), Some(effect)) =
+                (args.next(), args.next(), args.next())
+            else {
+                return usage();
+            };
+            let rest: Vec<String> = args.collect();
+            let mut arg = format!("{clip} {effect}");
+            if !rest.is_empty() {
+                arg.push(' ');
+                arg.push_str(&rest.join(" "));
+            }
+            let mut set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            match cmd::apply(&mut set, cmd::id::MIDI_EFFECT, Some(&arg)) {
+                Ok(note) => match write_set(PathBuf::from(&set_path), &set) {
+                    Ok(()) => {
+                        println!("{note}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => fail(&err),
+                },
                 Err(err) => fail(&err),
             }
         }

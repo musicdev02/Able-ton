@@ -75,6 +75,7 @@ name = "ableton-commands"
 version = "0.1.0"
 dependencies = [
  "ableton-devices",
+ "ableton-midi",
  "ableton-model",
 ]
 
