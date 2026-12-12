@@ -121,6 +121,8 @@ impl Imported {
                     notes: clip.notes.clone(),
                     warp: false,
                     original_bpm: tempo,
+                    warp_mode: crate::WarpMode::Beats,
+                    warp_markers: Vec::new(),
                 });
                 next += 1;
             }

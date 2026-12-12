@@ -228,6 +228,44 @@ pub fn read_wav(path: &Path) -> io::Result<Mixdown> {
     Ok(mix)
 }
 
+/// Map an output frame to a source frame for a warped clip. Markers win over the tempo ratio.
+fn warped_source_frame(frame: usize, sample_rate: u32, tempo: f64, clip: &Clip) -> usize {
+    let beat = frame as f64 / sample_rate as f64 * tempo / 60.0;
+    let markers = &clip.warp_markers;
+    if markers.is_empty() {
+        let ratio = if clip.original_bpm > 0.0 {
+            tempo / clip.original_bpm
+        } else {
+            1.0
+        };
+        return (frame as f64 * ratio).round() as usize;
+    }
+    if markers.len() == 1 || beat <= markers[0].beat {
+        return markers[0].sample.max(0.0).round() as usize;
+    }
+    for pair in markers.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if beat <= b.beat {
+            let span = b.beat - a.beat;
+            let t = if span > 0.0 {
+                (beat - a.beat) / span
+            } else {
+                0.0
+            };
+            return (a.sample + (b.sample - a.sample) * t).max(0.0).round() as usize;
+        }
+    }
+    let last = markers.last().expect("markers are not empty");
+    let previous = &markers[markers.len() - 2];
+    let span = last.beat - previous.beat;
+    let slope = if span > 0.0 {
+        (last.sample - previous.sample) / span
+    } else {
+        0.0
+    };
+    (last.sample + (beat - last.beat) * slope).max(0.0).round() as usize
+}
+
 /// Lay the clips of a track on the timeline with track gain. No pan, automation or devices.
 fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
@@ -253,14 +291,12 @@ fn render_clips(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> M
         };
         let offset = (clip.start.max(0.0) * sample_rate as f64).round() as usize;
         let limit = (clip.length.max(0.0) * sample_rate as f64).round() as usize;
-        // Warped audio reads its source faster or slower so its beats land on the Set grid.
-        let ratio = if clip.warp && clip.original_bpm > 0.0 {
-            tempo / clip.original_bpm
-        } else {
-            1.0
-        };
         for frame in 0..limit {
-            let src = (frame as f64 * ratio).round() as usize;
+            let src = if clip.warp {
+                warped_source_frame(frame, sample_rate, tempo, clip)
+            } else {
+                frame
+            };
             if src >= clip_audio.frames() {
                 break;
             }
@@ -949,6 +985,19 @@ mod tests {
         assert_eq!(&bytes[8..12], b"WAVE");
         assert_eq!(bytes.len(), 44 + 100 * 4);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn warp_markers_map_beats_to_source_frames() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        let clip = set.add_clip(track, "Loop", 4.0).unwrap();
+        set.add_warp_marker(clip, 0.0, 0.0).unwrap();
+        set.add_warp_marker(clip, 4.0, 44_100.0).unwrap();
+        let clip = &set.state().tracks[1].clips[0];
+        assert_eq!(warped_source_frame(0, 44_100, 120.0, clip), 0);
+        assert_eq!(warped_source_frame(44_100, 44_100, 120.0, clip), 22_050);
+        assert_eq!(warped_source_frame(88_200, 44_100, 120.0, clip), 44_100);
     }
 
     #[test]

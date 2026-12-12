@@ -43,6 +43,57 @@ pub enum ClipKind {
     Midi,
 }
 
+/// How a warped clip stretches its audio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WarpMode {
+    #[default]
+    Beats,
+    Tones,
+    Texture,
+    RePitch,
+    Complex,
+    ComplexPro,
+}
+
+impl WarpMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Beats => "Beats",
+            Self::Tones => "Tones",
+            Self::Texture => "Texture",
+            Self::RePitch => "Re-Pitch",
+            Self::Complex => "Complex",
+            Self::ComplexPro => "Complex Pro",
+        }
+    }
+
+    pub fn from_label(text: &str) -> Option<Self> {
+        let key: String = text
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        match key.as_str() {
+            "beats" => Some(Self::Beats),
+            "tones" => Some(Self::Tones),
+            "texture" => Some(Self::Texture),
+            "repitch" => Some(Self::RePitch),
+            "complex" => Some(Self::Complex),
+            "complexpro" => Some(Self::ComplexPro),
+            _ => None,
+        }
+    }
+}
+
+/// One warp marker: a beat position and the source frame it plays from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WarpMarker {
+    pub beat: f64,
+    pub sample: f64,
+}
+
 /// One MIDI note. Times are in quarter notes from the clip start.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Note {
@@ -73,6 +124,11 @@ pub struct Clip {
     /// Tempo the audio was recorded at, in BPM.
     #[serde(default = "default_bpm")]
     pub original_bpm: f64,
+    #[serde(default)]
+    pub warp_mode: WarpMode,
+    /// Markers stay sorted by beat. An empty list uses the tempo ratio.
+    #[serde(default)]
+    pub warp_markers: Vec<WarpMarker>,
 }
 
 fn default_bpm() -> f64 {
@@ -414,6 +470,8 @@ impl LiveSet {
                     notes: Vec::new(),
                     warp: false,
                     original_bpm: 120.0,
+                    warp_mode: WarpMode::Beats,
+                    warp_markers: Vec::new(),
                 });
             }
             id
@@ -858,6 +916,55 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Set the warp mode of a clip.
+    pub fn set_clip_warp_mode(&mut self, clip_id: u64, mode: WarpMode) -> Result<(), ModelError> {
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.warp_mode = mode;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Add a warp marker. Markers stay sorted by beat.
+    pub fn add_warp_marker(
+        &mut self,
+        clip_id: u64,
+        beat: f64,
+        sample: f64,
+    ) -> Result<(), ModelError> {
+        if beat < 0.0 || sample < 0.0 {
+            return Err(ModelError::BadTime);
+        }
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.warp_markers.push(WarpMarker { beat, sample });
+                    clip.warp_markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub fn set_clip_source(
         &mut self,
         clip_id: u64,
@@ -1157,6 +1264,29 @@ mod tests {
         assert!(clip.warp);
         assert_eq!(clip.original_bpm, 100.0);
         assert!(set.set_clip_warp(clip.id, 5.0).is_err());
+    }
+
+    #[test]
+    fn warp_modes_and_markers_are_stored() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        let clip = set.add_clip(track, "Loop", 4.0).unwrap();
+        set.set_clip_warp_mode(clip, WarpMode::Texture).unwrap();
+        set.add_warp_marker(clip, 4.0, 44_100.0).unwrap();
+        set.add_warp_marker(clip, 0.0, 0.0).unwrap();
+        let state = set.state();
+        let stored = &state.tracks[1].clips[0];
+        assert_eq!(stored.warp_mode, WarpMode::Texture);
+        assert_eq!(stored.warp_markers[0].beat, 0.0);
+        assert_eq!(stored.warp_markers[1].sample, 44_100.0);
+        assert!(set.add_warp_marker(clip, -1.0, 0.0).is_err());
+        assert!(set.set_clip_warp_mode(999, WarpMode::Beats).is_err());
+        assert_eq!(
+            WarpMode::from_label("complex pro"),
+            Some(WarpMode::ComplexPro)
+        );
+        assert_eq!(WarpMode::from_label("Re-Pitch"), Some(WarpMode::RePitch));
+        assert_eq!(WarpMode::from_label("nope"), None);
     }
 
     #[test]

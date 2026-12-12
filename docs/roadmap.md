@@ -11,7 +11,7 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | M4 | Audio engine | 1 kHz tone plays sample-accurate; null test -120 dB | partial: offline engine, audio and MIDI clip playback, export, device probe; the stream plays silence |
 | M5 | Devices, part 1 | 12 device panels match catalogs; state round-trips | partial: 13 specs with DSP, panel draws; the rest of the Suite list is open |
 | M6 | MIDI | MIDI file round-trip with no data loss | partial: notes, piano roll, SMF read/write; tools and quantize pending |
-| M7 | Warping | warped click stays within 5 ms over 3 minutes | partial: tempo warp by resampling; a 3-click test lands within 5 ms; no warp markers or modes yet |
+| M7 | Warping | warped click stays within 5 ms over 3 minutes | partial: tempo warp, six warp modes and beat-to-sample markers drive playback; a 3-click test lands within 5 ms; no marker editing UI |
 | M8 | Record, route, export | headless 4-track record and export | partial: 4-track headless record of generated input and export; sends feed return tracks; no live input, punch/loop record or routing menus |
 | M9 | Racks, macros, modulation, automation | automation writes and plays back | partial: automation renders, macros map device parameters, a rack runs a nested chain, a sine modulator moves a parameter; no MIDI-effect racks or drum-pad view |
 | M10 | Library and content | 1000+ items indexed under a second | partial: index and search, 1000 items in 0.04 s, shown in the Browser; no packs or tags yet |

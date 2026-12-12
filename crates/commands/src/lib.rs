@@ -1,7 +1,7 @@
 //! The command registry. Every menu item, key binding, CLI verb and control message runs one of
 //! these commands, so the UI can never do something the registry does not know about.
 
-use ableton_model::{LiveSet, ModelError, TrackFlag, TrackKind};
+use ableton_model::{LiveSet, ModelError, TrackFlag, TrackKind, WarpMode};
 
 /// Command ids. The UI, the CLI and the JSON channel use the same strings.
 pub mod id {
@@ -24,6 +24,8 @@ pub mod id {
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_WARP: &str = "clip.warp";
+    pub const CLIP_WARP_MODE: &str = "clip.warp_mode";
+    pub const CLIP_WARP_MARKER: &str = "clip.warp_marker";
     pub const AUTOMATION_ADD: &str = "automation.add";
     pub const RACK_DEVICE_ADD: &str = "rack.device.add";
     pub const MODULATION_ADD: &str = "modulation.add";
@@ -227,6 +229,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Set Macro Value",
         shortcut: "",
         section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_WARP_MODE,
+        label: "Warp Mode",
+        shortcut: "",
+        section: "Clip",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_WARP_MARKER,
+        label: "Add Warp Marker",
+        shortcut: "",
+        section: "Clip",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -728,6 +744,28 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_clip_warp(clip, bpm).map_err(err)?;
             note(format!("clip {clip} warped from {bpm} BPM"))
         }
+        id::CLIP_WARP_MODE => {
+            let (clip, mode) = split_id_text(arg)?;
+            let mode =
+                WarpMode::from_label(mode).ok_or_else(|| format!("unknown warp mode {mode}"))?;
+            set.set_clip_warp_mode(clip, mode).map_err(err)?;
+            note(format!("clip {clip} warp mode {}", mode.label()))
+        }
+        id::CLIP_WARP_MARKER => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [clip, beat, sample] = parts.as_slice() else {
+                return Err("expected: clip beat sample".to_string());
+            };
+            let clip: u64 = clip.parse().map_err(|_| "clip must be an id".to_string())?;
+            let beat: f64 = beat
+                .parse()
+                .map_err(|_| "beat must be a number".to_string())?;
+            let sample: f64 = sample
+                .parse()
+                .map_err(|_| "sample must be a number".to_string())?;
+            set.add_warp_marker(clip, beat, sample).map_err(err)?;
+            note(format!("warp marker at beat {beat}"))
+        }
         id::NOTE_QUANTIZE => {
             let (clip, grid) = split_id_text(arg)?;
             let grid: f64 = grid
@@ -981,6 +1019,31 @@ mod tests {
         .unwrap();
         assert_eq!(set.state().tracks[1].automation[0].points.len(), 2);
         assert!(apply(&mut set, id::AUTOMATION_ADD, Some("x")).is_err());
+    }
+
+    #[test]
+    fn warp_mode_and_marker_commands() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        let clip = set.add_clip(track, "Loop", 4.0).unwrap();
+        assert_eq!(
+            apply(
+                &mut set,
+                id::CLIP_WARP_MODE,
+                Some(&format!("{clip} texture"))
+            )
+            .unwrap(),
+            format!("clip {clip} warp mode Texture")
+        );
+        apply(&mut set, id::CLIP_WARP_MARKER, Some(&format!("{clip} 0 0"))).unwrap();
+        apply(
+            &mut set,
+            id::CLIP_WARP_MARKER,
+            Some(&format!("{clip} 4 44100")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].warp_markers.len(), 2);
+        assert!(apply(&mut set, id::CLIP_WARP_MODE, Some(&format!("{clip} nope"))).is_err());
     }
 
     #[test]

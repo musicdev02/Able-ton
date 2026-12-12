@@ -1160,6 +1160,12 @@ impl Shell {
                             "Off".to_string()
                         },
                     ),
+                    (
+                        "Mode",
+                        selected_clip
+                            .map(|c| c.warp_mode.label().to_string())
+                            .unwrap_or_else(|| "Beats".to_string()),
+                    ),
                     ("Loop", "On".to_string()),
                     ("Signature", "4/4".to_string()),
                     ("Groove", "None".to_string()),
