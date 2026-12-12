@@ -860,7 +860,7 @@ impl Shell {
                 let main_inner = main_rect.shrink2(Vec2::new(5.0, 6.0));
                 out.push(Hit {
                     rect: Rect::from_min_size(
-                        Pos2::new(main_inner.left(), main_inner.bottom() - 3.0),
+                        Pos2::new(main_inner.left(), main_inner.bottom() - 20.0 + 17.0),
                         Vec2::new(52.0, 13.0),
                     ),
                     action: Action::UnsoloAll,
@@ -1519,7 +1519,7 @@ impl Shell {
         }
         if view.main {
             let button = Rect::from_min_size(
-                Pos2::new(inner.left(), inner.bottom() - 3.0),
+                Pos2::new(inner.left(), buttons_y + 17.0),
                 Vec2::new(52.0, 13.0),
             );
             p.rect_filled(button, 2.0, c.panel_alt);
@@ -1532,13 +1532,8 @@ impl Shell {
             );
         }
 
-        let label_x = if view.main {
-            inner.left() + 56.0
-        } else {
-            inner.left()
-        };
         p.text(
-            Pos2::new(label_x, inner.bottom() - 4.0),
+            Pos2::new(inner.left(), inner.bottom() - 4.0),
             Align2::LEFT_BOTTOM,
             if view.main { "Main" } else { "A" },
             FontId::proportional(9.0),
