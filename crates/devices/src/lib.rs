@@ -260,7 +260,8 @@ impl Processor {
             "limiter" => self.limiter(left, right, frames),
             "saturator" => self.saturator(left, right, frames),
             "autofilter" => self.filter(left, right, frames, sample_rate),
-            "delay" | "chorus" => self.delay(left, right, frames, sample_rate),
+            "delay" => self.delay(left, right, frames, sample_rate),
+            "chorus" => self.chorus(left, right, frames, sample_rate),
             "reverb" => self.reverb(left, right, frames),
             _ => {}
         }
@@ -365,16 +366,55 @@ impl Processor {
         }
     }
 
+    /// Two modulated delay taps, 90 degrees apart, around a 12 ms base delay.
+    fn chorus(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let rate = self.values[0].clamp(0.05, 8.0);
+        let depth = self.values[1].clamp(0.0, 20.0) / 1000.0;
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        if mix <= 0.0 {
+            return;
+        }
+        let sr = sample_rate as f32;
+        let base = 0.012 * sr;
+        let depth_samples = depth * sr;
+        let step = std::f32::consts::TAU * rate / sr;
+        let len = self.buffer.len();
+        for i in 0..frames {
+            self.buffer[self.write] = left[i];
+            self.buffer[(self.write + 1) % len] = right[i];
+            let dl = base + depth_samples * self.phase.sin();
+            let dr = base + depth_samples * (self.phase + std::f32::consts::FRAC_PI_2).sin();
+            let wl = self.read_delay(dl, len);
+            let wr = self.read_delay(dr, len);
+            left[i] = left[i] * (1.0 - mix) + wl * mix;
+            right[i] = right[i] * (1.0 - mix) + wr * mix;
+            self.write = (self.write + 2) % len;
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
+    }
+
+    /// Linear-interpolated read `delay` samples behind the write head.
+    fn read_delay(&self, delay: f32, len: usize) -> f32 {
+        let delay = delay.clamp(1.0, (len / 2 - 2) as f32);
+        let whole = delay.floor();
+        let frac = delay - whole;
+        let a = (self.write + len - whole as usize * 2) % len;
+        let b = (a + len - 2) % len;
+        self.buffer[a] * (1.0 - frac) + self.buffer[b] * frac
+    }
+
     fn reverb(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
         let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
         let decay = (0.35 + self.values[0] / 25.0).clamp(0.35, 0.98);
         let len = self.buffer.len();
         for i in 0..frames {
-            let read = (self.write + len - 1103) % len;
-            let dl = self.buffer[read];
-            self.buffer[self.write] = left[i] + dl * decay;
+            let read_l = (self.write + len - 1103) % len;
+            let read_r = (self.write + len - 1277) % len;
+            let dl = self.buffer[read_l];
+            let dr = self.buffer[read_r];
+            self.buffer[self.write] = (left[i] + right[i]) * 0.5 + (dl + dr) * 0.5 * decay;
             left[i] = left[i] * (1.0 - mix) + dl * mix;
-            right[i] = right[i] * (1.0 - mix) + dl * mix;
+            right[i] = right[i] * (1.0 - mix) + dr * mix;
             self.write = (self.write + 1) % len;
         }
         let _ = self.phase;
@@ -406,6 +446,32 @@ mod tests {
 
     fn rms(s: &[f32]) -> f32 {
         (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn chorus_modulates_only_when_wet() {
+        let input = sine(4410, 440.0, 44_100);
+        let dry = run("chorus", &[(2, 0.0)], &input);
+        assert_eq!(dry, input);
+        let wet = run("chorus", &[(2, 100.0), (1, 8.0)], &input);
+        assert!(wet.iter().all(|x| x.is_finite()));
+        assert!(rms(&wet) > 0.01);
+        let diff: f32 = wet.iter().zip(&input).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 1.0, "chorus did not change the signal");
+    }
+
+    #[test]
+    fn reverb_tail_is_stereo_and_finite() {
+        let input = sine(8820, 220.0, 44_100);
+        let mut state = default_state("reverb").unwrap();
+        state.values[1] = 100.0;
+        let mut processor = Processor::new(&state).unwrap();
+        let mut left = input.clone();
+        let mut right = input.clone();
+        processor.process(&mut left, &mut right, 44_100);
+        assert!(left.iter().chain(&right).all(|x| x.is_finite()));
+        let diff: f32 = left.iter().zip(&right).map(|(a, b)| (a - b).abs()).sum();
+        assert!(diff > 0.1, "reverb output is mono");
     }
 
     #[test]
