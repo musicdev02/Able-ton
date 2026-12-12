@@ -26,14 +26,14 @@ view shows a piano roll for MIDI clips, and `ableton-cli` can build, edit, rende
 | M2 Shell | done |
 | M3 Model and commands | done |
 | M4 Audio engine | partial (offline only, plus device probe) |
-| M5 Devices | partial (28 device specs with DSP, including racks and instruments) |
-| M6 MIDI | partial (notes, piano roll, SMF with tempo/signature export, step clips, 8 MIDI effects) |
+| M5 Devices | partial (47 device specs with DSP, including racks, instruments and Live 13 devices) |
+| M6 MIDI | partial (notes, piano roll, SMF with tempo/signature lanes, step clips with rate/groove, 9 MIDI effects) |
 | M7 Warping | partial (tempo warp, six modes, markers drawn and click-to-added) |
 | M8 Arrangement | partial (4-track headless record, punch/loop record, routing, sends/returns, export, demo song) |
 | M9 Racks and automation | partial (rack/multiband/mid-side/patcher chains, 32 macros with curves/buttons/reorder, macro modulation) |
 | M10 Library | partial (index, search, Browser load onto tracks) |
 | M11 Plugins | partial (CLAP host with chain device and state restore, patcher, ARA-style host layer) |
-| M12 Live 13 delta | partial (14 rows shipped, 8 partial, 11 gaps recorded) |
+| M12 Live 13 delta | partial (18 rows shipped, 9 partial, 6 gaps recorded) |
 | M13 Push, Link, `.als` | partial (read-only `.als` import, loopback tempo/beat sync, project-defined push mapping) |
 | M14 Polish | partial (Settings dialog, full keyboard path, clickable mixer; text entry and drag editing pending) |
 
