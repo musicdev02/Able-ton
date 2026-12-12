@@ -22,20 +22,20 @@ view shows a piano roll for MIDI clips, and `ableton-cli` can build, edit, rende
 | Milestone | State |
 |---|---|
 | M0 Bootstrap | done |
-| M1 Research catalogs | partial |
+| M1 Research catalogs | partial (17 catalogs checked by `xtask catalog --check`) |
 | M2 Shell | done |
 | M3 Model and commands | done |
-| M4 Audio engine | partial (offline only) |
-| M5 Devices | partial (13 specs with DSP) |
-| M6 MIDI | partial (notes, piano roll, SMF) |
-| M7 Warping | partial (tempo warp, modes, markers) |
-| M8 Arrangement | partial (4-track headless record, sends/returns, export) |
-| M9 Racks and automation | partial |
-| M10 Library | partial (index and search) |
-| M11 Plugins | partial (CLAP host, stub plugin only) |
-| M12 Live 13 delta | partial (catalog) |
-| M13 Push, Link, `.als` | partial (read-only `.als` import) |
-| M14 Polish | not started |
+| M4 Audio engine | partial (offline only, plus device probe) |
+| M5 Devices | partial (28 device specs with DSP, including racks and instruments) |
+| M6 MIDI | partial (notes, piano roll, SMF with tempo/signature export, step clips, 8 MIDI effects) |
+| M7 Warping | partial (tempo warp, six modes, markers drawn and click-to-added) |
+| M8 Arrangement | partial (4-track headless record, punch/loop record, routing, sends/returns, export, demo song) |
+| M9 Racks and automation | partial (rack/multiband/mid-side/patcher chains, 32 macros with curves/buttons/reorder, macro modulation) |
+| M10 Library | partial (index, search, Browser load onto tracks) |
+| M11 Plugins | partial (CLAP host with chain device and state restore, patcher, ARA-style host layer) |
+| M12 Live 13 delta | partial (14 rows shipped, 8 partial, 11 gaps recorded) |
+| M13 Push, Link, `.als` | partial (read-only `.als` import, loopback tempo/beat sync, project-defined push mapping) |
+| M14 Polish | partial (Settings dialog, full keyboard path, clickable mixer; text entry and drag editing pending) |
 
 See [`docs/roadmap.md`](docs/roadmap.md) and [`able-ton-spec.md`](able-ton-spec.md).
 
