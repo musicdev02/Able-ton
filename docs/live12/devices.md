@@ -87,12 +87,12 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 |---|---|---|---|
 | 1 | Audio Effect Rack | runs its chain, then Volume | chain cells |
 | 2 | Utility | gain and pan | Gain, Pan, Width bars |
-| 3 | EQ Eight | broadband tilt from 8 gains | 8 gain bars |
+| 3 | EQ Eight | one peaking biquad per band (Q=1), cascaded | 8 gain bars |
 | 4 | Compressor | peak detector, attack, release, makeup | 5 bars |
 | 5 | Glue Compressor | same detector with its own defaults | 3 bars |
 | 6 | Limiter | ceiling clamp | Ceiling bar |
 | 7 | Saturator | tanh drive | 2 bars |
-| 8 | Auto Filter | one-pole low pass | Frequency, Resonance |
+| 8 | Auto Filter | resonant biquad low-pass, Resonance sets Q | Frequency, Resonance |
 | 9 | Delay | stereo delay with feedback | 3 bars |
 | 10 | Chorus-Ensemble | two modulated taps, 90 degrees apart | 3 bars |
 | 11 | Reverb | two-tap stereo tail | 2 bars |
@@ -112,6 +112,14 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 24 | Drum Synth | pitch-dropping chirp voice, Decay/Tone/Volume | instrument |
 | 25 | Looplet | up to four detuned playheads of one voice, Spread/Volume | instrument |
 | 26 | Patcher | our own serial node-chain host (the Max-for-Live equivalent) between Input/Output gains | chain cells |
+| 27 | Multiband Rack | three-band split (200 Hz / 2 kHz), chain per band, recombined | chain cells |
+| 28 | Mid-Side Rack | mid/side encode, chain per component as dual mono, decode | chain cells |
+| 29 | Operator | FM voice: carrier modulated at Mod Ratio with Mod Index | instrument |
+| 30 | Wavetable | harmonic morph sine-to-saw by Position | instrument |
+| 31 | Analog | sine/saw/square oscillator with Detune | instrument |
+| 32 | Amp | tanh drive, then bass/treble split with flat mid | 3 bars |
+| 33 | Overdrive | asymmetric soft clip into a Tone low-pass, blended by Mix | 3 bars |
+| 34 | Corpus | feedback comb resonator tuned by Frequency, Decay feedback | 2 bars |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

@@ -677,6 +677,20 @@ enum Voice {
         spread: f32,
         gain: f32,
     },
+    Operator {
+        ratio: f32,
+        index: f32,
+        gain: f32,
+    },
+    Wavetable {
+        position: f32,
+        gain: f32,
+    },
+    Analog {
+        wave: f32,
+        detune: f32,
+        gain: f32,
+    },
 }
 
 fn voice_for(track: &Track) -> Voice {
@@ -706,6 +720,26 @@ fn voice_for(track: &Track) -> Voice {
                 return Voice::Looplet {
                     heads: (value(0).round() as usize).clamp(1, 4),
                     spread: value(1).clamp(0.0, 100.0),
+                    gain: db_gain(value(2)),
+                }
+            }
+            "operator" => {
+                return Voice::Operator {
+                    ratio: value(0).clamp(0.1, 10.0),
+                    index: value(1).clamp(0.0, 10.0),
+                    gain: db_gain(value(2)),
+                }
+            }
+            "wavetable" => {
+                return Voice::Wavetable {
+                    position: value(0).clamp(0.0, 100.0) / 100.0,
+                    gain: db_gain(value(1)),
+                }
+            }
+            "analog" => {
+                return Voice::Analog {
+                    wave: value(0).round().clamp(0.0, 2.0),
+                    detune: value(1).clamp(-100.0, 100.0),
                     gain: db_gain(value(2)),
                 }
             }
@@ -742,6 +776,9 @@ fn render_notes(
             Voice::Drum { gain } => (0.0, 1.0, gain),
             Voice::DrumSynth { gain, .. } => (0.0, 1.0, gain),
             Voice::Looplet { gain, .. } => (0.0, 1.0, gain),
+            Voice::Operator { gain, .. } => (0.0, 1.0, gain),
+            Voice::Wavetable { gain, .. } => (0.0, 1.0, gain),
+            Voice::Analog { gain, .. } => (0.0, 1.0, gain),
         };
         let note_len = note.duration.max(0.01) * span as f64;
         let start = ((clip.start + note.start + note.duration * skip as f64).max(0.0) * sr).round()
@@ -787,6 +824,41 @@ fn render_notes(
                         sum += (TAU * freq * detune * i as f64 / sr).sin() as f32;
                     }
                     sum / heads.max(1) as f32 * amp * env
+                }
+                Voice::Operator { ratio, index, .. } => {
+                    // FM: carrier phase modulated by a sine at ratio x freq.
+                    let phase = TAU * freq * i as f64 / sr;
+                    let mod_phase = TAU * freq * ratio as f64 * i as f64 / sr;
+                    (phase + index as f64 * mod_phase.sin()).sin() as f32 * amp * env
+                }
+                Voice::Wavetable { position, .. } => {
+                    // Harmonic morph: pure sine at 0, saw-like 1/k stack at 1.
+                    let pos = position as f64;
+                    let mut sum = 0.0f64;
+                    let mut norm = 0.0f64;
+                    for k in 1..=8usize {
+                        let amp_k = (1.0 - pos) * if k == 1 { 1.0 } else { 0.0 } + pos / k as f64;
+                        sum += amp_k * (TAU * freq * k as f64 * i as f64 / sr).sin();
+                        norm += amp_k;
+                    }
+                    (sum / norm.max(1e-6)) as f32 * amp * env
+                }
+                Voice::Analog { wave, detune, .. } => {
+                    let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
+                    let cycles = detuned * i as f64 / sr;
+                    let frac = cycles.fract();
+                    let v = match wave as i32 {
+                        0 => (TAU * cycles).sin(),
+                        2 => {
+                            if frac < 0.5 {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
+                        _ => 2.0 * frac - 1.0,
+                    };
+                    v as f32 * amp * env
                 }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
@@ -844,6 +916,9 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Drum { gain } => gain,
         Voice::DrumSynth { gain, .. } => gain,
         Voice::Looplet { gain, .. } => gain,
+        Voice::Operator { gain, .. } => gain,
+        Voice::Wavetable { gain, .. } => gain,
+        Voice::Analog { gain, .. } => gain,
     };
     for (position, &cum_position) in cum_sec.iter().enumerate() {
         let index = if clip.step_reverse {
@@ -1659,6 +1734,53 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn operator_wavetable_and_analog_voices_differ_from_sine() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |device: Option<(&str, &[(usize, f32)])>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            if let Some((id, values)) = device {
+                let mut state = default_state(id).unwrap();
+                for (i, v) in values {
+                    state.values[*i] = *v;
+                }
+                set.add_device(track, state).unwrap();
+            }
+            render_set(&set, 1.0, 44_100)
+        };
+        let plain = build(None);
+        // Operator at index 0 is the plain sine; index 5 adds FM sidebands.
+        let fm0 = build(Some(("operator", &[(1, 0.0)])));
+        assert!((fm0.peak() - plain.peak()).abs() < 1e-5);
+        let fm = build(Some(("operator", &[(1, 5.0)])));
+        assert_ne!(fm.left, plain.left);
+        assert!(fm.peak() > 0.05);
+        // Wavetable at position 0 is sine; at 100 it is saw-like (brighter).
+        let wt0 = build(Some(("wavetable", &[(0, 0.0)])));
+        assert!((wt0.peak() - plain.peak()).abs() < 0.02 * plain.peak() + 1e-6);
+        let wt100 = build(Some(("wavetable", &[(0, 100.0)])));
+        assert_ne!(wt100.left, plain.left);
+        // Analog square differs from sine and stays bounded.
+        let square = build(Some(("analog", &[(0, 2.0)])));
+        assert_ne!(square.left, plain.left);
+        assert!(square.peak() <= plain.peak() * 1.05 + 0.01);
+        let saw = build(Some(("analog", &[(0, 1.0), (1, 0.0)])));
+        assert_ne!(saw.left, square.left);
     }
 
     #[test]

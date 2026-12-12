@@ -175,6 +175,40 @@ pub const PATCHER_PARAMS: &[ParamSpec] = &[
 pub const MULTIBAND_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
 pub const MIDSIDE_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
 
+pub const OPERATOR_PARAMS: &[ParamSpec] = &[
+    p("Mod Ratio", "x", 0.1, 10.0, 1.0),
+    p("Mod Index", "", 0.0, 10.0, 2.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
+    p("Position", "%", 0.0, 100.0, 25.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const ANALOG_PARAMS: &[ParamSpec] = &[
+    p("Wave", "", 0.0, 2.0, 1.0),
+    p("Detune", "ct", -100.0, 100.0, 0.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const AMP_PARAMS: &[ParamSpec] = &[
+    p("Drive", "dB", 0.0, 36.0, 12.0),
+    p("Bass", "dB", -15.0, 15.0, 3.0),
+    p("Treble", "dB", -15.0, 15.0, 0.0),
+];
+
+pub const OVERDRIVE_PARAMS: &[ParamSpec] = &[
+    p("Drive", "dB", 0.0, 36.0, 12.0),
+    p("Tone", "Hz", 500.0, 12000.0, 4000.0),
+    p("Mix", "%", 0.0, 100.0, 100.0),
+];
+
+pub const CORPUS_PARAMS: &[ParamSpec] = &[
+    p("Frequency", "Hz", 50.0, 2000.0, 220.0),
+    p("Decay", "%", 0.0, 95.0, 60.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -352,6 +386,42 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Audio Effects",
         params: MIDSIDE_PARAMS,
     },
+    DeviceSpec {
+        id: "operator",
+        name: "Operator",
+        category: "Instruments",
+        params: OPERATOR_PARAMS,
+    },
+    DeviceSpec {
+        id: "wavetable",
+        name: "Wavetable",
+        category: "Instruments",
+        params: WAVETABLE_PARAMS,
+    },
+    DeviceSpec {
+        id: "analog",
+        name: "Analog",
+        category: "Instruments",
+        params: ANALOG_PARAMS,
+    },
+    DeviceSpec {
+        id: "amp",
+        name: "Amp",
+        category: "Audio Effects",
+        params: AMP_PARAMS,
+    },
+    DeviceSpec {
+        id: "overdrive",
+        name: "Overdrive",
+        category: "Audio Effects",
+        params: OVERDRIVE_PARAMS,
+    },
+    DeviceSpec {
+        id: "corpus",
+        name: "Corpus",
+        category: "Audio Effects",
+        params: CORPUS_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -458,6 +528,9 @@ impl Processor {
             "patcher" => self.patcher(left, right, frames, sample_rate),
             "multiband" => self.multiband(left, right, frames, sample_rate),
             "midside" => self.midside(left, right, frames, sample_rate),
+            "amp" => self.amp(left, right, frames, sample_rate),
+            "overdrive" => self.overdrive(left, right, frames, sample_rate),
+            "corpus" => self.corpus(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -563,6 +636,75 @@ impl Processor {
         for i in 0..frames {
             left[i] = (mid[i] + side[i]) * gain;
             right[i] = (mid[i] - side[i]) * gain;
+        }
+    }
+
+    fn amp(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Drive into tanh, then a bass/treble split at 200 Hz / 2 kHz (mid flat).
+        let drive = db_to_gain(self.values[0]);
+        let norm = 1.0 / drive.sqrt().max(1.0);
+        let sr = sample_rate as f32;
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+        let gbass = db_to_gain(self.values[1]);
+        let gtreble = db_to_gain(self.values[2]);
+        for i in 0..frames {
+            for (ch, state) in self.filt_state.iter_mut().enumerate() {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let driven = (input * drive).tanh() * norm;
+                state[0] += a_low * (driven - state[0]);
+                state[1] += a_high * (driven - state[1]);
+                let low = state[0];
+                let mid = state[1] - low;
+                let high = driven - state[1];
+                let out = low * gbass + mid + high * gtreble;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn overdrive(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Asymmetric soft clip, then a one-pole tone low-pass, blended by Mix.
+        let drive = db_to_gain(self.values[0]);
+        let tone = self.values[1].clamp(100.0, sample_rate as f32 * 0.45);
+        let a = 1.0 - (-std::f32::consts::TAU * tone / sample_rate as f32).exp();
+        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
+        let norm = 1.0 / drive.sqrt().max(1.0);
+        for i in 0..frames {
+            for (ch, lp) in self.lp.iter_mut().enumerate() {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                let shaped = (input * drive).tanh() * norm + (input * drive * 0.1).tanh() * 0.1;
+                *lp += a * (shaped - *lp);
+                let out = input * (1.0 - mix) + *lp * mix;
+                if ch == 0 {
+                    left[i] = out;
+                } else {
+                    right[i] = out;
+                }
+            }
+        }
+    }
+
+    fn corpus(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Feedback comb resonator tuned to Frequency: a stereo delay line
+        // whose length is one period, fed back by Decay.
+        let freq = self.values[0].clamp(20.0, 4000.0);
+        let decay = (self.values[1] / 100.0).clamp(0.0, 0.95);
+        let period = ((sample_rate as f32 / freq).round() as usize).clamp(1, 2000);
+        let len = self.buffer.len();
+        for i in 0..frames {
+            let read = (self.write + len - period * 2) % len;
+            let dl = self.buffer[read];
+            let dr = self.buffer[(read + 1) % len];
+            self.buffer[self.write] = left[i] * 0.5 + dl * decay;
+            self.buffer[(self.write + 1) % len] = right[i] * 0.5 + dr * decay;
+            left[i] += dl * (1.0 - decay * 0.5);
+            right[i] += dr * (1.0 - decay * 0.5);
+            self.write = (self.write + 2) % len;
         }
     }
 
@@ -1086,7 +1228,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 28);
+        assert_eq!(DEVICES.len(), 34);
     }
 
     #[test]
@@ -1363,6 +1505,38 @@ mod tests {
         // Empty chains pass audio through (modulo filter settling in multiband).
         let empty_ms = run_rack("midside");
         assert!(rms(&empty_ms) > 0.01);
+    }
+
+    #[test]
+    fn amp_overdrive_and_corpus_shape_the_signal() {
+        let low = sine(8000, 100.0, 44_100);
+        let amped = run("amp", &[(0, 0.0), (1, 12.0), (2, 0.0)], &low);
+        assert!(rms(&amped[4000..]) > rms(&low[4000..]) * 1.4);
+        let loud = sine(8000, 220.0, 44_100)
+            .iter()
+            .map(|x| x * 1.8)
+            .collect::<Vec<_>>();
+        let driven = run("overdrive", &[(0, 24.0), (2, 100.0)], &loud);
+        assert!(driven.iter().all(|x| x.is_finite() && x.abs() <= 1.05));
+        assert_ne!(driven, loud);
+        // Corpus: a burst at the resonant frequency rings into the quiet tail
+        // longer than the same burst off-resonance.
+        let burst = |freq: f32| {
+            let mut v = vec![0.0f32; 44_100];
+            for (i, x) in v.iter_mut().take(4410).enumerate() {
+                *x = (std::f32::consts::TAU * freq * i as f32 / 44_100.0).sin() * 0.8;
+            }
+            v
+        };
+        let resonant = run("corpus", &[(0, 220.0), (1, 90.0)], &burst(220.0));
+        let off = run("corpus", &[(0, 220.0), (1, 90.0)], &burst(330.0));
+        let tail = |v: &[f32]| rms(&v[20_000..30_000]);
+        assert!(
+            tail(&resonant) > tail(&off) * 1.5,
+            "res {} off {}",
+            tail(&resonant),
+            tail(&off)
+        );
     }
 
     #[test]
