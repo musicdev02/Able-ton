@@ -109,7 +109,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 
 | 22 | Transient Shaper | fast/slow envelope difference boosts onsets; Sustain scales the tail | 2 bars |
 | 23 | Clipper | tanh soft clip bounded by Threshold, with Drive | 2 bars |
-| 24 | Drum Synth | pitch-dropping chirp voice, Decay/Tone/Volume | instrument |
+| 24 | Drum Synth | three engines (pitch-drop chirp, noise burst, square blip), Decay/Tone/Volume/Engine | instrument |
 | 25 | Looplet | up to four detuned playheads of one voice, Spread/Volume | instrument |
 | 26 | Patcher | our own serial node-chain host (the Max-for-Live equivalent) between Input/Output gains | chain cells |
 | 27 | Multiband Rack | three-band split (200 Hz / 2 kHz), chain per band, recombined | chain cells |
@@ -120,6 +120,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 32 | Amp | tanh drive, then bass/treble split with flat mid | 3 bars |
 | 33 | Overdrive | asymmetric soft clip into a Tone low-pass, blended by Mix | 3 bars |
 | 34 | Corpus | feedback comb resonator tuned by Frequency, Decay feedback | 2 bars |
+| 35 | Sampler | Start/End window with a Loop Start that repeats to the note end | instrument |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

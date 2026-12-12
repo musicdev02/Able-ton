@@ -159,6 +159,7 @@ pub const DRUMSYNTH_PARAMS: &[ParamSpec] = &[
     p("Decay", "s", 0.01, 2.0, 0.15),
     p("Tone", "Hz", 40.0, 1000.0, 180.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Engine", "", 0.0, 2.0, 0.0),
 ];
 
 pub const LOOPLET_PARAMS: &[ParamSpec] = &[
@@ -207,6 +208,13 @@ pub const OVERDRIVE_PARAMS: &[ParamSpec] = &[
 pub const CORPUS_PARAMS: &[ParamSpec] = &[
     p("Frequency", "Hz", 50.0, 2000.0, 220.0),
     p("Decay", "%", 0.0, 95.0, 60.0),
+];
+
+pub const SAMPLER_PARAMS: &[ParamSpec] = &[
+    p("Start", "%", 0.0, 100.0, 0.0),
+    p("End", "%", 0.0, 100.0, 100.0),
+    p("Loop Start", "%", 0.0, 100.0, 50.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
 ];
 
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
@@ -421,6 +429,12 @@ pub const DEVICES: &[DeviceSpec] = &[
         name: "Corpus",
         category: "Audio Effects",
         params: CORPUS_PARAMS,
+    },
+    DeviceSpec {
+        id: "sampler",
+        name: "Sampler",
+        category: "Instruments",
+        params: SAMPLER_PARAMS,
     },
 ];
 
@@ -1228,7 +1242,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 34);
+        assert_eq!(DEVICES.len(), 35);
     }
 
     #[test]

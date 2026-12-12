@@ -42,6 +42,7 @@ Usage: ableton-cli <verb> [args]
   ara-demo            apply an ARA-style gain edit to a generated tone and report
   library <dir> [query]
                       list audio, MIDI and Set files under a folder
+  library-demo <dir>  generate our own demo content (samples, MIDI, a Set) into a folder
   plugin-scan <file.clap>
                       list the CLAP plugins in a library
   plugin-scan-folder <dir>
@@ -639,6 +640,64 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
             }
+        }
+        "library-demo" => {
+            let Some(dir) = args.next() else {
+                return usage();
+            };
+            let root = PathBuf::from(&dir);
+            if let Err(err) = std::fs::create_dir_all(&root) {
+                return fail(&err.to_string());
+            }
+            let sr = ableton_audio::SAMPLE_RATE;
+            // Kick loop: decaying 150 Hz bursts on the beat.
+            let frames = sr as usize;
+            let mut kick = ableton_audio::Mixdown::with_capacity(sr, frames);
+            kick.left.resize(frames, 0.0);
+            kick.right.resize(frames, 0.0);
+            for beat in 0..2 {
+                let at = beat * sr as usize / 2;
+                for i in 0..(0.12 * sr as f64) as usize {
+                    let decay = (-(i as f64) / (0.04 * sr as f64)).exp() as f32;
+                    let s = (2.0 * std::f64::consts::PI * 150.0 * i as f64 / sr as f64).sin()
+                        as f32
+                        * 0.8
+                        * decay;
+                    kick.left[at + i] = s;
+                    kick.right[at + i] = s;
+                }
+            }
+            if let Err(err) = ableton_audio::write_wav(&root.join("kick.wav"), &kick) {
+                return fail(&err.to_string());
+            }
+            let (pad, _) =
+                ableton_audio::render_tone(220.0, sr as usize, sr, 0.35, ableton_audio::BLOCK);
+            if let Err(err) = ableton_audio::write_wav(&root.join("pad.wav"), &pad) {
+                return fail(&err.to_string());
+            }
+            let notes: Vec<ableton_model::Note> = [36u8, 39, 41, 43]
+                .iter()
+                .enumerate()
+                .map(|(i, p)| ableton_model::Note {
+                    pitch: *p,
+                    start: i as f64 * 0.5,
+                    duration: 0.45,
+                    velocity: 100,
+                })
+                .collect();
+            if let Err(err) = std::fs::write(root.join("bass.mid"), ableton_midi::write(&notes)) {
+                return fail(&format!("bass.mid: {err}"));
+            }
+            match build_demo(root.join("demo.ablt")) {
+                Ok(_) => {}
+                Err(err) => return fail(&err),
+            }
+            let items = ableton_model::library::index(&root);
+            println!(
+                "library-demo: generated {} files under {dir} (kick.wav, pad.wav, bass.mid, demo.ablt)",
+                items.len()
+            );
+            ExitCode::SUCCESS
         }
         "ara-demo" => {
             let mut doc = ableton_ara::Document::new();

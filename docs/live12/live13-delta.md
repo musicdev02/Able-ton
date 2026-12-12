@@ -15,7 +15,7 @@ Target names the milestone that would close the gap.
 |---|---|---|---|---|
 | 1 | Step Sequencer | Step Sequencer clips with 8 to 128 steps, per-lane step count, playback rate, direction and swing, and per-step pitch, velocity, timing, chance, length and repeat | partial: step clips (8–128 steps, 16ths at Set tempo) with per-step pitch/velocity/gate/repeat/chance/shift, clip swing and reverse playback, a step grid in Clip View, and click-to-toggle steps shipped; per-lane playback-rate multipliers are pending | M12 |
 | 2 | ARA 2 | ARA 2 plug-ins edit audio inside Live; Suite includes Melodyne essential | partial: our own ARA-style host layer (`ableton-ara`: sources, musical context, selections, gain/mute edits, JSON document) shipped and demoed headlessly; no ARA SDK or plug-in exchange (licence-gated) | M11 |
-| 3 | Drum Synth | Percussion instrument with more than 20 drum engines | partial: one pitch-dropping chirp engine (Decay/Tone/Volume) shipped; the remaining engines are pending | M5 |
+| 3 | Drum Synth | Percussion instrument with more than 20 drum engines | partial: three engines shipped (pitch-drop chirp, noise burst, square blip) with Decay/Tone/Volume/Engine; the remaining engines are pending | M5 |
 | 4 | Capture Automation | Turns recent control gestures into editable automation | partial: with Capture Automation on (Settings), device-parameter drags write automation points at the current transport position; playback-captured tweaks from twisting during a pass are pending | M9 |
 | 5 | Contextual Browsing | Load devices and swap presets from the device chain and the mixer | partial: Browser rows load audio/MIDI files onto a suitable track; loading from the device chain is pending | M10 |
 | 6 | Rack Macros | Up to 32 Macros per Rack | shipped: the model caps a track at 32 macros and the strip draws as many as fit | M9 |
@@ -31,7 +31,7 @@ Target names the milestone that would close the gap.
 | 16 | Multiband Rack | New Rack type that splits by band | shipped: three-band split (200 Hz / 2 kHz) with the chain run per band and recombined | M9 |
 | 17 | Mid-Side Rack | New Rack type that splits mid and side | shipped: mid/side encode, chain per component as dual mono, decode | M9 |
 | 18 | Device Slots | Shows each track's devices in the mixer | shipped: mixer strips list device names when Device Slots are on in Settings | M2 |
-| 19 | Core Library updates | New Drum Racks, instrument presets, Audio Effect Racks, samples and MIDI clips | gap | M10 |
+| 19 | Core Library updates | New Drum Racks, instrument presets, Audio Effect Racks, samples and MIDI clips | partial: `library-demo` generates our own kick/pad samples, a bass MIDI clip and a demo set into a folder the Browser indexes; a full core library is pending | M10 |
 | 20 | Softube Pack | Classic Dynamics & EQ Pack by Softube in Suite | gap: third-party content, no licence to ship | none |
 | 21 | Link Arrangement Sync | Synchronizes arrangement playback positions over Link | gap | M13 |
 | 22 | Tempo automation export | Exports tempo automation | shipped: tempo points (`set.tempo_point`) export as tempo meta events merged by tick; the offline render still plays at the single Set tempo | M8 |

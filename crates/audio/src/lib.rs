@@ -671,6 +671,13 @@ enum Voice {
         decay: f32,
         tone: f32,
         gain: f32,
+        engine: u8,
+    },
+    Sampler {
+        start: f32,
+        end: f32,
+        loop_start: f32,
+        gain: f32,
     },
     Looplet {
         heads: usize,
@@ -714,6 +721,15 @@ fn voice_for(track: &Track) -> Voice {
                     decay: value(0).clamp(0.01, 2.0),
                     tone: value(1).clamp(40.0, 1000.0),
                     gain: db_gain(value(2)),
+                    engine: value(3).round().clamp(0.0, 2.0) as u8,
+                }
+            }
+            "sampler" => {
+                return Voice::Sampler {
+                    start: value(0).clamp(0.0, 100.0),
+                    end: value(1).clamp(0.0, 100.0),
+                    loop_start: value(2).clamp(0.0, 100.0),
+                    gain: db_gain(value(3)),
                 }
             }
             "looplet" => {
@@ -775,6 +791,12 @@ fn render_notes(
             }
             Voice::Drum { gain } => (0.0, 1.0, gain),
             Voice::DrumSynth { gain, .. } => (0.0, 1.0, gain),
+            Voice::Sampler {
+                start, end, gain, ..
+            } => {
+                let span = ((end - start) / 100.0).clamp(0.01, 1.0);
+                (start / 100.0, span, gain)
+            }
             Voice::Looplet { gain, .. } => (0.0, 1.0, gain),
             Voice::Operator { gain, .. } => (0.0, 1.0, gain),
             Voice::Wavetable { gain, .. } => (0.0, 1.0, gain),
@@ -807,14 +829,52 @@ fn render_notes(
                 }
             };
             let sample = match voice {
-                Voice::DrumSynth { decay, tone, .. } => {
-                    // Pitch-dropping chirp: tone falls toward tone/4 with the
-                    // same time constant as the amplitude decay.
+                Voice::DrumSynth {
+                    decay,
+                    tone,
+                    engine,
+                    ..
+                } => {
                     let tau = (decay as f64 * sr).max(1.0);
                     let cycles = tone as f64
                         * (0.25 * i as f64 + 0.75 * tau * (1.0 - (-(i as f64) / tau).exp()))
                         / sr;
-                    (TAU * cycles).sin() as f32 * amp * env
+                    match engine {
+                        // 0: pitch-dropping chirp toward tone/4.
+                        0 => (TAU * cycles).sin() as f32 * amp * env,
+                        // 1: filtered-noise burst (deterministic per sample).
+                        1 => {
+                            let h = splitmix64(i as u64 ^ 0x5eed_u64);
+                            let noise = ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0;
+                            (noise * 0.7 + (TAU * cycles).sin() * 0.3) as f32 * amp * env
+                        }
+                        // 2: square blip at the chirp pitch.
+                        _ => {
+                            let v = if cycles.fract() < 0.5 { 1.0 } else { -1.0 };
+                            v as f32 * amp * env
+                        }
+                    }
+                }
+                Voice::Sampler {
+                    start,
+                    end,
+                    loop_start,
+                    ..
+                } => {
+                    // Play the start..end window; after Loop Start the window
+                    // loops back to Loop Start for the rest of the note.
+                    let span = ((end - start) / 100.0).clamp(0.01, 1.0) as f64;
+                    let loop_at = (loop_start / 100.0).clamp(0.0, 1.0) as f64 * span;
+                    let rel = span * i as f64 / (length.max(1) as f64);
+                    let window_pos = if rel <= loop_at {
+                        rel
+                    } else {
+                        let loop_len = (span - loop_at).max(0.001);
+                        loop_at + (rel - loop_at) % loop_len
+                    };
+                    // window_pos is a fraction of the note; note_len is seconds.
+                    let phase = TAU * freq * (start as f64 / 100.0 + window_pos) * note_len;
+                    phase.sin() as f32 * amp * env
                 }
                 Voice::Looplet { heads, spread, .. } => {
                     // `heads` detuned playheads of the same voice, averaged.
@@ -915,6 +975,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Simpler { gain, .. } => gain,
         Voice::Drum { gain } => gain,
         Voice::DrumSynth { gain, .. } => gain,
+        Voice::Sampler { gain, .. } => gain,
         Voice::Looplet { gain, .. } => gain,
         Voice::Operator { gain, .. } => gain,
         Voice::Wavetable { gain, .. } => gain,
@@ -1781,6 +1842,43 @@ mod tests {
         assert!(square.peak() <= plain.peak() * 1.05 + 0.01);
         let saw = build(Some(("analog", &[(0, 1.0), (1, 0.0)])));
         assert_ne!(saw.left, square.left);
+    }
+
+    #[test]
+    fn sampler_loops_and_synth_engines_differ() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |device: &str, values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state(device).unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let plain = build("simpler", &[]);
+        let looped = build("sampler", &[(2, 50.0)]);
+        assert!(looped.peak() > 0.05);
+        assert_ne!(looped.left, plain.left);
+        let chirp = build("drumsynth", &[(3, 0.0)]);
+        let noise = build("drumsynth", &[(3, 1.0)]);
+        let square = build("drumsynth", &[(3, 2.0)]);
+        assert_ne!(chirp.left, noise.left);
+        assert_ne!(chirp.left, square.left);
+        assert!(noise.peak() > 0.05 && square.peak() > 0.05);
     }
 
     #[test]
