@@ -1044,7 +1044,10 @@ impl LiveSet {
             .devices
             .get(rack_index)
             .ok_or(ModelError::DeviceNotFound(rack_index))?;
-        if rack.id != "rack" && rack.id != "patcher" {
+        if !matches!(
+            rack.id.as_str(),
+            "rack" | "patcher" | "multiband" | "midside"
+        ) {
             return Err(ModelError::NotARack(rack_index));
         }
         Ok(self.edit(|s| {

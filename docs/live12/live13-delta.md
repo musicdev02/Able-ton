@@ -28,14 +28,14 @@ Target names the milestone that would close the gap.
 | 13 | Transient Shaper | Shapes attack and sustain separately | shipped: fast/slow envelope difference boosts onsets, Sustain scales the settled tail | M5 |
 | 14 | Clipper | Tames peaks or drives into soft clip | shipped: tanh soft clip bounded by Threshold with Drive | M5 |
 | 15 | Envelope Clips | Automate and modulate effects on return tracks | shipped: automation lanes on return tracks process the send bus in the render (clip-owned envelope clips remain a UI gap) | M9 |
-| 16 | Multiband Rack | New Rack type that splits by band | gap | M9 |
-| 17 | Mid-Side Rack | New Rack type that splits mid and side | gap | M9 |
+| 16 | Multiband Rack | New Rack type that splits by band | shipped: three-band split (200 Hz / 2 kHz) with the chain run per band and recombined | M9 |
+| 17 | Mid-Side Rack | New Rack type that splits mid and side | shipped: mid/side encode, chain per component as dual mono, decode | M9 |
 | 18 | Device Slots | Shows each track's devices in the mixer | shipped: mixer strips list device names when Device Slots are on in Settings | M2 |
 | 19 | Core Library updates | New Drum Racks, instrument presets, Audio Effect Racks, samples and MIDI clips | gap | M10 |
 | 20 | Softube Pack | Classic Dynamics & EQ Pack by Softube in Suite | gap: third-party content, no licence to ship | none |
 | 21 | Link Arrangement Sync | Synchronizes arrangement playback positions over Link | gap | M13 |
-| 22 | Tempo automation export | Exports tempo automation | gap | M8 |
-| 23 | Signature export | Exports time signature changes | gap | M8 |
+| 22 | Tempo automation export | Exports tempo automation | partial: MIDI export carries the Set tempo as a tempo meta event; a tempo automation lane is pending | M8 |
+| 23 | Signature export | Exports time signature changes | partial: MIDI export carries the Set signature as a signature meta event; signature changes over time are pending | M8 |
 | 24 | MIDI export timing | 480 ticks per quarter note, up from 96 | shipped: our SMF writer uses 480 PPQ | done |
 | 25 | Send sliders | Sends use sliders in the mixer | partial: send levels are drawn as bars in mixer strips and exposed as sliders in the accessibility tree; drag editing is pending | M2 |
 | 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | shipped: Settings toggles mixer sections (sends, device slots, mixer, views) | M2 |

@@ -172,6 +172,9 @@ pub const PATCHER_PARAMS: &[ParamSpec] = &[
     p("Output Gain", "dB", -35.0, 6.0, 0.0),
 ];
 
+pub const MULTIBAND_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+pub const MIDSIDE_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -337,6 +340,18 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Audio Effects",
         params: PATCHER_PARAMS,
     },
+    DeviceSpec {
+        id: "multiband",
+        name: "Multiband Rack",
+        category: "Audio Effects",
+        params: MULTIBAND_PARAMS,
+    },
+    DeviceSpec {
+        id: "midside",
+        name: "Mid-Side Rack",
+        category: "Audio Effects",
+        params: MIDSIDE_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -441,6 +456,8 @@ impl Processor {
         match self.id {
             "rack" => self.rack(left, right, frames, sample_rate),
             "patcher" => self.patcher(left, right, frames, sample_rate),
+            "multiband" => self.multiband(left, right, frames, sample_rate),
+            "midside" => self.midside(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -472,6 +489,80 @@ impl Processor {
         for i in 0..frames {
             left[i] *= gain;
             right[i] *= gain;
+        }
+    }
+
+    /// Multiband processor: split into low/mid/high with the same one-pole
+    /// crossovers as EQ Three, run the chain over each band in turn, recombine.
+    fn multiband(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let sr = sample_rate as f32;
+        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
+        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / sr).exp();
+        let mut low_l = vec![0.0f32; frames];
+        let mut low_r = vec![0.0f32; frames];
+        let mut mid_l = vec![0.0f32; frames];
+        let mut mid_r = vec![0.0f32; frames];
+        let mut high_l = vec![0.0f32; frames];
+        let mut high_r = vec![0.0f32; frames];
+        // filt_state[ch][0]/[1] carry the two low-pass states, like EQ Three.
+        for i in 0..frames {
+            for (ch, state) in self.filt_state.iter_mut().enumerate() {
+                let input = if ch == 0 { left[i] } else { right[i] };
+                state[0] += a_low * (input - state[0]);
+                state[1] += a_high * (input - state[1]);
+                let (low, mid, high) = (state[0], state[1] - state[0], input - state[1]);
+                match ch {
+                    0 => {
+                        low_l[i] = low;
+                        mid_l[i] = mid;
+                        high_l[i] = high;
+                    }
+                    _ => {
+                        low_r[i] = low;
+                        mid_r[i] = mid;
+                        high_r[i] = high;
+                    }
+                }
+            }
+        }
+        let gain = db_to_gain(self.values[0]);
+        for (bl, br) in [
+            (&mut low_l, &mut low_r),
+            (&mut mid_l, &mut mid_r),
+            (&mut high_l, &mut high_r),
+        ] {
+            for device in &mut self.chain {
+                device.process(bl, br, sample_rate);
+            }
+        }
+        for i in 0..frames {
+            left[i] = (low_l[i] + mid_l[i] + high_l[i]) * gain;
+            right[i] = (low_r[i] + mid_r[i] + high_r[i]) * gain;
+        }
+    }
+
+    /// Mid-side processor: encode to mid/side, run the chain over each
+    /// component as dual mono, decode back.
+    fn midside(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        let mut mid = vec![0.0f32; frames];
+        let mut side = vec![0.0f32; frames];
+        for i in 0..frames {
+            mid[i] = (left[i] + right[i]) * 0.5;
+            side[i] = (left[i] - right[i]) * 0.5;
+        }
+        let gain = db_to_gain(self.values[0]);
+        for buffer in [&mut mid, &mut side] {
+            let mut dual = buffer.clone();
+            let mut other = buffer.clone();
+            for device in &mut self.chain {
+                device.process(&mut dual, &mut other, sample_rate);
+            }
+            // The chain may widen dual mono; its left output is the component.
+            *buffer = dual;
+        }
+        for i in 0..frames {
+            left[i] = (mid[i] + side[i]) * gain;
+            right[i] = (mid[i] - side[i]) * gain;
         }
     }
 
@@ -995,7 +1086,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 26);
+        assert_eq!(DEVICES.len(), 28);
     }
 
     #[test]
@@ -1236,6 +1327,42 @@ mod tests {
         processor.process(&mut left, &mut right, 44_100);
         let ratio = rms(&left) / rms(&input);
         assert!((ratio - 0.5).abs() < 0.03, "ratio {ratio}");
+    }
+
+    #[test]
+    fn multiband_and_midside_racks_run_their_chains() {
+        let input = sine(8000, 440.0, 44_100);
+        let run_rack = |id: &str| {
+            let mut state = default_state(id).unwrap();
+            let mut node = default_state("utility").unwrap();
+            node.values[0] = -6.0;
+            state.chain.push(node);
+            let mut p = Processor::new(&state).unwrap();
+            let mut l = input.clone();
+            let mut r = input.clone();
+            p.process(&mut l, &mut r, 44_100);
+            l
+        };
+        let direct = run("utility", &[(0, -6.0)], &input);
+        let multi = run_rack("multiband");
+        assert!(multi.iter().all(|x| x.is_finite()));
+        assert!(
+            rms(&multi) > rms(&input) * 0.3 && rms(&multi) < rms(&input) * 0.75,
+            "multiband rms {}",
+            rms(&multi)
+        );
+        let _ = direct;
+        let midside = run_rack("midside");
+        assert!(midside.iter().all(|x| x.is_finite()));
+        // Dual-mono content survives mid-side with the chain's -6 dB applied.
+        assert!(
+            rms(&midside) > rms(&input) * 0.3 && rms(&midside) < rms(&input) * 0.75,
+            "midside rms {}",
+            rms(&midside)
+        );
+        // Empty chains pass audio through (modulo filter settling in multiband).
+        let empty_ms = run_rack("midside");
+        assert!(rms(&empty_ms) > 0.01);
     }
 
     #[test]

@@ -53,8 +53,15 @@ fn read_vlq(bytes: &[u8], pos: &mut usize) -> Option<u32> {
     None
 }
 
-/// Write notes to a standard MIDI file.
+/// Write notes to a standard MIDI file at 120 BPM in 4/4.
 pub fn write(notes: &[Note]) -> Vec<u8> {
+    write_ex(notes, 120.0, (4, 4))
+}
+
+/// Write notes to a standard MIDI file carrying the given tempo and time
+/// signature as meta events (Live 13 delta rows 22/23, single values rather
+/// than automation lanes).
+pub fn write_ex(notes: &[Note], tempo_bpm: f64, signature: (u8, u8)) -> Vec<u8> {
     let mut events: Vec<(u32, u8, u8, u8)> = Vec::with_capacity(notes.len() * 2);
     for note in notes {
         let start = (note.start.max(0.0) * PPQ as f64).round() as u32;
@@ -67,8 +74,27 @@ pub fn write(notes: &[Note]) -> Vec<u8> {
     events.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
     let mut track = Vec::new();
-    // Tempo: 500000 us per quarter note (120 BPM).
-    track.extend_from_slice(&[0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20]);
+    // Tempo meta: microseconds per quarter note, from the requested BPM.
+    let bpm = if tempo_bpm > 0.0 && tempo_bpm.is_finite() {
+        tempo_bpm
+    } else {
+        120.0
+    };
+    let micros = (60_000_000.0 / bpm).round() as u32;
+    track.extend_from_slice(&[0x00, 0xff, 0x51, 0x03]);
+    track.extend_from_slice(&micros.to_be_bytes()[1..]);
+    // Time signature meta: nn dd 24 8 (24 clocks per click, 8 32nds per quarter).
+    let dd: u8 = match signature.1 {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        8 => 3,
+        16 => 4,
+        32 => 5,
+        _ => 2,
+    };
+    let nn = if signature.0 == 0 { 4 } else { signature.0 };
+    track.extend_from_slice(&[0x00, 0xff, 0x58, 0x04, nn, dd, 24, 8]);
     // Track name.
     let name = b"Able-ton";
     track.push(0x00);
@@ -561,6 +587,28 @@ mod tests {
         assert_eq!(a, b);
         let none = transform(&notes(), "random", &[0.0, 7.0]).unwrap();
         assert_eq!(none, notes());
+    }
+
+    #[test]
+    fn export_carries_tempo_and_signature() {
+        let bytes = write_ex(&notes(), 140.0, (3, 4));
+        // 140 BPM = 428571 us per quarter = 0x068A1B.
+        let tempo_meta: &[u8] = &[0xff, 0x51, 0x03, 0x06, 0x8a, 0x1b];
+        assert!(
+            bytes.windows(tempo_meta.len()).any(|w| w == tempo_meta),
+            "tempo meta missing"
+        );
+        let sig_meta: &[u8] = &[0xff, 0x58, 0x04, 0x03, 0x02, 24, 8];
+        assert!(
+            bytes.windows(sig_meta.len()).any(|w| w == sig_meta),
+            "signature meta missing"
+        );
+        // Notes still round-trip through the extended writer.
+        assert_eq!(read(&bytes).unwrap(), notes());
+        // The plain writer keeps 120 BPM / 4/4.
+        let plain = write(&notes());
+        let plain_tempo: &[u8] = &[0xff, 0x51, 0x03, 0x07, 0xa1, 0x20];
+        assert!(plain.windows(plain_tempo.len()).any(|w| w == plain_tempo));
     }
 
     #[test]

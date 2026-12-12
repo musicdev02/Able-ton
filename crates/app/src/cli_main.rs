@@ -390,7 +390,8 @@ fn main() -> ExitCode {
                 .find(|c| c.id == clip)
                 .map(|c| c.notes.clone())
                 .unwrap_or_default();
-            if let Err(err) = std::fs::write(&file, ableton_midi::write(&notes)) {
+            let bytes = ableton_midi::write_ex(&notes, set.state().tempo, set.state().signature);
+            if let Err(err) = std::fs::write(&file, bytes) {
                 return fail(&format!("{file}: {err}"));
             }
             println!("{file}: {} notes", notes.len());
