@@ -1077,7 +1077,61 @@ impl Shell {
                 );
             }
             Action::SelectTrack(track) => {
+                if (track as usize) < self.set.state().tracks.len() {
+                    self.selected_track = track as usize;
+                }
                 self.info_text = format!("Track {} selected.", track + 1);
+            }
+            Action::CycleRouting { output } => {
+                let state = self.set.state();
+                match state.tracks.get(self.selected_track) {
+                    Some(track) => {
+                        let track_id = track.id;
+                        let kind = track.kind;
+                        let (input, out) = (track.input.clone(), track.output.clone());
+                        let inputs: Vec<String> = match kind {
+                            ableton_model::TrackKind::Audio => {
+                                ["None", "Ext-In", "Ext-In-1", "Ext-In-2"]
+                                    .iter()
+                                    .map(|s| s.to_string())
+                                    .collect()
+                            }
+                            ableton_model::TrackKind::Midi => ["None", "All-Ins", "MIDI-In-1"]
+                                .iter()
+                                .map(|s| s.to_string())
+                                .collect(),
+                            _ => vec!["None".to_string()],
+                        };
+                        let mut outputs = vec!["Master".to_string(), "None".to_string()];
+                        for (i, t) in state
+                            .tracks
+                            .iter()
+                            .filter(|t| t.kind == ableton_model::TrackKind::Return)
+                            .enumerate()
+                        {
+                            let _ = t;
+                            outputs.push(format!("Return-{}", i + 1));
+                        }
+                        let next = |options: &[String], current: &str| -> String {
+                            let at = options
+                                .iter()
+                                .position(|o| o == current)
+                                .unwrap_or(usize::MAX);
+                            if at == usize::MAX {
+                                options[0].clone()
+                            } else {
+                                options[(at + 1) % options.len()].clone()
+                            }
+                        };
+                        let arg = if output {
+                            format!("{track_id} {input} {}", next(&outputs, &out))
+                        } else {
+                            format!("{track_id} {} {out}", next(&inputs, &input))
+                        };
+                        self.run_model(ableton_commands::id::TRACK_ROUTE, Some(&arg));
+                    }
+                    None => self.info_text = "No track selected for routing.".to_string(),
+                }
             }
             Action::LaunchSelected => {
                 let Some((track, scene)) = self.selected else {
@@ -1279,6 +1333,17 @@ impl Shell {
         if self.screen == Screen::Session {
             let grid = session_grid(r, &self.theme.metrics, self.mixer_open);
             let track_count = self.set.state().tracks.len();
+            let header_h = self.theme.metrics.track_header;
+            let track_w = self.theme.metrics.track_width.max(44.0);
+            for col in 0..track_count.min(grid.columns) {
+                out.push(Hit {
+                    rect: Rect::from_min_size(
+                        Pos2::new(r.view.left() + col as f32 * track_w, r.view.top()),
+                        Vec2::new(track_w, header_h),
+                    ),
+                    action: Action::SelectTrack(col as u16),
+                });
+            }
             for (track, scene, rect) in grid.slots.iter().filter(|(t, _, _)| *t < track_count) {
                 out.push(Hit {
                     rect: *rect,
@@ -1334,6 +1399,37 @@ impl Shell {
                     action: Action::LoadLibraryItem(index),
                 });
             }
+        }
+
+        if self.screen == Screen::Arrangement {
+            let lanes_top = r.view.top() + 16.0 + 24.0 + 26.0;
+            for (index, _) in self.set.state().tracks.iter().enumerate() {
+                let y = lanes_top + index as f32 * 56.0;
+                if y + 56.0 > r.view.bottom() - 34.0 {
+                    break;
+                }
+                out.push(Hit {
+                    rect: Rect::from_min_size(Pos2::new(r.view.left(), y), Vec2::new(190.0, 56.0)),
+                    action: Action::SelectTrack(index as u16),
+                });
+            }
+        }
+
+        if self.detail_open && self.set.state().tracks.get(self.selected_track).is_some() {
+            out.push(Hit {
+                rect: Rect::from_min_size(
+                    Pos2::new(r.detail.right() - 252.0, r.detail.top() + 5.0),
+                    Vec2::new(120.0, 20.0),
+                ),
+                action: Action::CycleRouting { output: false },
+            });
+            out.push(Hit {
+                rect: Rect::from_min_size(
+                    Pos2::new(r.detail.right() - 132.0, r.detail.top() + 5.0),
+                    Vec2::new(120.0, 20.0),
+                ),
+                action: Action::CycleRouting { output: true },
+            });
         }
 
         if self.detail_open && self.detail_page == DetailPage::Clip {
@@ -2179,6 +2275,24 @@ impl Shell {
                 } else {
                     c.text_dim
                 },
+            );
+        }
+
+        if let Some(track) = self.set.state().tracks.get(self.selected_track) {
+            let cy = area.top() + 15.0;
+            p.text(
+                Pos2::new(area.right() - 132.0, cy),
+                Align2::RIGHT_CENTER,
+                format!("In: {}", track.input),
+                FontId::proportional(m.font_small),
+                c.text_dim,
+            );
+            p.text(
+                Pos2::new(area.right() - 12.0, cy),
+                Align2::RIGHT_CENTER,
+                format!("Out: {}", track.output),
+                FontId::proportional(m.font_small),
+                c.text_dim,
             );
         }
 
@@ -3241,6 +3355,43 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn routing_cycles_and_header_selection() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::AddMidiTrack);
+        s.apply(Action::SelectTrack(0));
+        assert_eq!(s.selected_track, 0);
+        // Audio input cycles Ext-In -> Ext-In-1 -> Ext-In-2 -> None -> Ext-In.
+        assert_eq!(s.set.state().tracks[0].input, "Ext-In");
+        s.apply(Action::CycleRouting { output: false });
+        assert_eq!(s.set.state().tracks[0].input, "Ext-In-1");
+        s.apply(Action::CycleRouting { output: false });
+        s.apply(Action::CycleRouting { output: false });
+        assert_eq!(s.set.state().tracks[0].input, "None");
+        // Output cycles Master -> None -> Return-1 once a return exists.
+        s.apply(Action::AddReturnTrack);
+        s.apply(Action::CycleRouting { output: true });
+        assert_eq!(s.set.state().tracks[0].output, "None");
+        s.apply(Action::CycleRouting { output: true });
+        assert_eq!(s.set.state().tracks[0].output, "Return-1");
+        // Header hits exist for the Session view.
+        s.screen = Screen::Session;
+        let r = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let hits = s.hits(&r);
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::SelectTrack(0))));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::CycleRouting { output: true })));
     }
 
     #[test]

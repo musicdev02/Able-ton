@@ -582,7 +582,23 @@ fn render_track_map(
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
     mix.right.resize(frames, 0.0);
-    if track.mute || track.clips.is_empty() {
+    if track.mute {
+        return mix;
+    }
+    if track.clips.is_empty() {
+        // Input monitoring: an armed audio track with a routed input passes
+        // its input through. Headlessly the input is a generated tone (the
+        // same stand-in the record verb uses); it still flows through pan
+        // and the device chain like any other signal.
+        if track.arm && track.kind == TrackKind::Audio && track.input != "None" {
+            let mut tone = Tone::new(440.0, sample_rate, track.volume);
+            for frame in 0..frames {
+                let sample = tone.sample();
+                mix.left[frame] = sample;
+                mix.right[frame] = sample;
+            }
+            process_track(track, &mut mix, sample_rate);
+        }
         return mix;
     }
     mix = render_clips_map(track, frames, sample_rate, tempo, tempo_points);
@@ -1623,6 +1639,26 @@ mod tests {
         let slow = build(true);
         assert_eq!(peak(&slow, 0.9, 1.2), 0.0);
         assert!(peak(&slow, 1.9, 2.2) > 0.05);
+    }
+
+    #[test]
+    fn armed_empty_audio_track_monitors_its_input() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        // Disarmed: silent even though the default input is Ext-In.
+        assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+        // Armed with an input: the monitor tone sounds.
+        set.set_track_flag(track, ableton_model::TrackFlag::Arm, true)
+            .unwrap();
+        assert!(render_set(&set, 0.5, 44_100).peak() > 0.1);
+        // Armed but input None: silent.
+        set.set_routing(track, "None", "Master").unwrap();
+        assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+        // Muted armed track: silent.
+        set.set_routing(track, "Ext-In", "Master").unwrap();
+        set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
+            .unwrap();
+        assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
     }
 
     #[test]

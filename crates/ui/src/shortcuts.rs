@@ -85,6 +85,9 @@ pub enum Action {
         fraction: f32,
     },
     ToggleCapture,
+    CycleRouting {
+        output: bool,
+    },
 }
 
 impl Action {
@@ -139,6 +142,7 @@ impl Action {
             DragClipTo { .. } => c::CLIP_START,
             SetDeviceParamDrag { .. } => c::DEVICE_PARAM,
             ToggleCapture => c::AUTOMATION_CAPTURE,
+            CycleRouting { .. } => c::TRACK_ROUTE,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -441,6 +445,7 @@ mod tests {
                 fraction: 0.5,
             },
             Action::ToggleCapture,
+            Action::CycleRouting { output: true },
         ];
         for action in actions {
             assert!(
