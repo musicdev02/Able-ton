@@ -145,6 +145,28 @@ pub const PHASER_PARAMS: &[ParamSpec] = &[
     p("Dry/Wet", "%", 0.0, 100.0, 50.0),
 ];
 
+pub const TRANSIENT_PARAMS: &[ParamSpec] = &[
+    p("Attack", "%", 0.0, 100.0, 50.0),
+    p("Sustain", "%", -80.0, 100.0, 0.0),
+];
+
+pub const CLIPPER_PARAMS: &[ParamSpec] = &[
+    p("Threshold", "dB", -24.0, 0.0, -3.0),
+    p("Drive", "dB", 0.0, 24.0, 6.0),
+];
+
+pub const DRUMSYNTH_PARAMS: &[ParamSpec] = &[
+    p("Decay", "s", 0.01, 2.0, 0.15),
+    p("Tone", "Hz", 40.0, 1000.0, 180.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const LOOPLET_PARAMS: &[ParamSpec] = &[
+    p("Playheads", "", 1.0, 4.0, 4.0),
+    p("Spread", "%", 0.0, 100.0, 30.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -280,6 +302,30 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Audio Effects",
         params: PHASER_PARAMS,
     },
+    DeviceSpec {
+        id: "transient",
+        name: "Transient Shaper",
+        category: "Audio Effects",
+        params: TRANSIENT_PARAMS,
+    },
+    DeviceSpec {
+        id: "clipper",
+        name: "Clipper",
+        category: "Audio Effects",
+        params: CLIPPER_PARAMS,
+    },
+    DeviceSpec {
+        id: "drumsynth",
+        name: "Drum Synth",
+        category: "Instruments",
+        params: DRUMSYNTH_PARAMS,
+    },
+    DeviceSpec {
+        id: "looplet",
+        name: "Looplet",
+        category: "Instruments",
+        params: LOOPLET_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -400,6 +446,8 @@ impl Processor {
             "flanger" => self.flanger(left, right, frames, sample_rate),
             "erosion" => self.erosion(left, right, frames),
             "phaser" => self.phaser(left, right, frames, sample_rate),
+            "transient" => self.transient(left, right, frames, sample_rate),
+            "clipper" => self.clipper(left, right, frames),
             _ => {}
         }
     }
@@ -784,6 +832,36 @@ impl Processor {
         }
     }
 
+    fn transient(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        // Fast vs slow envelope followers: their difference marks onsets.
+        // Attack boosts onsets; Sustain scales the settled tail.
+        let attack_amt = (self.values[0] / 100.0).clamp(0.0, 1.0);
+        let sustain_gain = 1.0 + (self.values[1] / 100.0).clamp(-0.8, 1.0) * 0.5;
+        let fast_coeff = (-1.0 / (sample_rate as f32 * 0.001).max(1.0)).exp();
+        let slow_coeff = (-1.0 / (sample_rate as f32 * 0.05).max(1.0)).exp();
+        for i in 0..frames {
+            let level = left[i].abs().max(right[i].abs());
+            self.env = fast_coeff * self.env + (1.0 - fast_coeff) * level;
+            let slow = &mut self.filt_state[0][0];
+            *slow = slow_coeff * *slow + (1.0 - slow_coeff) * level;
+            let onset = (self.env - *slow).max(0.0);
+            let gain = (1.0 + attack_amt * onset * 4.0).clamp(0.25, 3.0) * sustain_gain;
+            left[i] *= gain;
+            right[i] *= gain;
+        }
+    }
+
+    fn clipper(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
+        // Soft clipping bounded by the threshold level, driven into tanh.
+        let ceiling = db_to_gain(self.values[0]).min(1.0);
+        let drive = db_to_gain(self.values[1]);
+        for i in 0..frames {
+            for slot in [&mut left[i], &mut right[i]] {
+                *slot = ceiling * (*slot * drive / ceiling.max(1e-6)).tanh();
+            }
+        }
+    }
+
     fn reverb(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
         let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
         let decay = (0.35 + self.values[0] / 25.0).clamp(0.35, 0.98);
@@ -886,7 +964,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 21);
+        assert_eq!(DEVICES.len(), 25);
     }
 
     #[test]
@@ -1080,6 +1158,37 @@ mod tests {
         let eroded_b = run("erosion", &[(1, 80.0)], &input);
         assert_eq!(eroded_a, eroded_b);
         assert_ne!(eroded_a, input);
+    }
+
+    #[test]
+    fn transient_shaper_boosts_onsets_and_clipper_bounds_peaks() {
+        // Burst: loud attack, then a quieter settled tail.
+        let mut input = vec![0.0f32; 22_050];
+        for (i, x) in input.iter_mut().enumerate() {
+            let amp = if i < 2000 { 0.8 } else { 0.2 };
+            *x = (std::f32::consts::TAU * 220.0 * i as f32 / 44_100.0).sin() * amp;
+        }
+        let shaped = run("transient", &[(0, 100.0), (1, 0.0)], &input);
+        let head_in = input[..2000].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        let head_out = shaped[..2000].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(head_out > head_in * 1.3, "onset {head_out} vs {head_in}");
+        let dulled = run("transient", &[(0, 0.0), (1, -80.0)], &input);
+        let tail = |v: &[f32]| rms(&v[20_000..]);
+        assert!(
+            tail(&dulled) < tail(&input) * 0.8,
+            "tail {} vs {}",
+            tail(&dulled),
+            tail(&input)
+        );
+
+        let loud = sine(4000, 220.0, 44_100)
+            .iter()
+            .map(|x| x * 2.0)
+            .collect::<Vec<_>>();
+        let clipped = run("clipper", &[(0, -6.0), (1, 12.0)], &loud);
+        let ceiling = db_to_gain(-6.0);
+        assert!(clipped.iter().all(|x| x.abs() <= ceiling * 1.001));
+        assert_ne!(clipped, loud);
     }
 
     #[test]

@@ -107,6 +107,11 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 20 | Erosion | deterministic noise blend, Frequency/Amount | 2 bars |
 | 21 | Phaser-Flanger | three cascaded allpass stages, LFO coefficient | 4 bars |
 
+| 22 | Transient Shaper | fast/slow envelope difference boosts onsets; Sustain scales the tail | 2 bars |
+| 23 | Clipper | tanh soft clip bounded by Threshold, with Drive | 2 bars |
+| 24 | Drum Synth | pitch-dropping chirp voice, Decay/Tone/Volume | instrument |
+| 25 | Looplet | up to four detuned playheads of one voice, Spread/Volume | instrument |
+
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and
 Auto Filter is a resonant biquad low-pass whose Resonance sets Q.

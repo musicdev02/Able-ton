@@ -614,8 +614,24 @@ fn value_at(lane: &ableton_model::AutomationLane, time: f64) -> f32 {
 #[derive(Clone, Copy, Debug)]
 enum Voice {
     Sine,
-    Simpler { start: f32, end: f32, gain: f32 },
-    Drum { gain: f32 },
+    Simpler {
+        start: f32,
+        end: f32,
+        gain: f32,
+    },
+    Drum {
+        gain: f32,
+    },
+    DrumSynth {
+        decay: f32,
+        tone: f32,
+        gain: f32,
+    },
+    Looplet {
+        heads: usize,
+        spread: f32,
+        gain: f32,
+    },
 }
 
 fn voice_for(track: &Track) -> Voice {
@@ -632,6 +648,20 @@ fn voice_for(track: &Track) -> Voice {
             "drumrack" => {
                 return Voice::Drum {
                     gain: db_gain(value(0)),
+                }
+            }
+            "drumsynth" => {
+                return Voice::DrumSynth {
+                    decay: value(0).clamp(0.01, 2.0),
+                    tone: value(1).clamp(40.0, 1000.0),
+                    gain: db_gain(value(2)),
+                }
+            }
+            "looplet" => {
+                return Voice::Looplet {
+                    heads: (value(0).round() as usize).clamp(1, 4),
+                    spread: value(1).clamp(0.0, 100.0),
+                    gain: db_gain(value(2)),
                 }
             }
             _ => {}
@@ -665,6 +695,8 @@ fn render_notes(
                 (start / 100.0, span, gain)
             }
             Voice::Drum { gain } => (0.0, 1.0, gain),
+            Voice::DrumSynth { gain, .. } => (0.0, 1.0, gain),
+            Voice::Looplet { gain, .. } => (0.0, 1.0, gain),
         };
         let note_len = note.duration.max(0.01) * span as f64;
         let start = ((clip.start + note.start + note.duration * skip as f64).max(0.0) * sr).round()
@@ -679,6 +711,9 @@ fn render_notes(
             }
             let env = match voice {
                 Voice::Drum { .. } => (-(i as f64) / (0.12 * sr)).exp() as f32,
+                Voice::DrumSynth { decay, .. } => {
+                    (-(i as f64) / (decay as f64 * sr).max(1.0)).exp() as f32
+                }
                 _ => {
                     (if (i as f64) < attack {
                         i as f64 / attack
@@ -689,7 +724,27 @@ fn render_notes(
                     }) as f32
                 }
             };
-            let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
+            let sample = match voice {
+                Voice::DrumSynth { decay, tone, .. } => {
+                    // Pitch-dropping chirp: tone falls toward tone/4 with the
+                    // same time constant as the amplitude decay.
+                    let tau = (decay as f64 * sr).max(1.0);
+                    let cycles = tone as f64
+                        * (0.25 * i as f64 + 0.75 * tau * (1.0 - (-(i as f64) / tau).exp()))
+                        / sr;
+                    (TAU * cycles).sin() as f32 * amp * env
+                }
+                Voice::Looplet { heads, spread, .. } => {
+                    // `heads` detuned playheads of the same voice, averaged.
+                    let mut sum = 0.0f32;
+                    for h in 0..heads {
+                        let detune = 1.0 + (spread as f64 / 100.0) * 0.5 * h as f64 / 3.0;
+                        sum += (TAU * freq * detune * i as f64 / sr).sin() as f32;
+                    }
+                    sum / heads.max(1) as f32 * amp * env
+                }
+                _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
+            };
             mix.left[out] += sample * gain_l;
             mix.right[out] += sample * gain_r;
         }
@@ -725,6 +780,8 @@ fn render_steps(
         Voice::Sine => 1.0,
         Voice::Simpler { gain, .. } => gain,
         Voice::Drum { gain } => gain,
+        Voice::DrumSynth { gain, .. } => gain,
+        Voice::Looplet { gain, .. } => gain,
     };
     for position in 0..count {
         let index = if clip.step_reverse {
@@ -1437,6 +1494,50 @@ mod tests {
         // Chance 0 never sounds.
         let muted = build(false, 0.0);
         assert_eq!(muted.peak(), 0.0);
+    }
+
+    #[test]
+    fn drum_synth_decay_and_looplet_heads_shape_the_voice() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |device: &str, values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Hit", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 36,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state(device).unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let peak = |m: &Mixdown, range: std::ops::Range<usize>| {
+            m.left[range].iter().fold(0.0f32, |a, x| a.max(x.abs()))
+        };
+        let short = build("drumsynth", &[(0, 0.05)]);
+        let long = build("drumsynth", &[(0, 1.0)]);
+        assert!(peak(&short, 0..4000) > 0.05);
+        assert!(
+            peak(&long, 20_000..24_000) > peak(&short, 20_000..24_000) * 3.0,
+            "long decay tail {} vs short {}",
+            peak(&long, 20_000..24_000),
+            peak(&short, 20_000..24_000)
+        );
+        let looped = build("looplet", &[(0, 4.0), (1, 60.0)]);
+        let plain = build("looplet", &[(0, 1.0), (1, 0.0)]);
+        assert!(looped.peak() > 0.05);
+        assert_ne!(looped.left, plain.left);
+        assert!(looped.left.iter().all(|x| x.is_finite()));
     }
 
     #[test]

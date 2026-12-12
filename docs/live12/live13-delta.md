@@ -15,7 +15,7 @@ Target names the milestone that would close the gap.
 |---|---|---|---|---|
 | 1 | Step Sequencer | Step Sequencer clips with 8 to 128 steps, per-lane step count, playback rate, direction and swing, and per-step pitch, velocity, timing, chance, length and repeat | shipped: step clips (8–128 steps, 16ths at Set tempo) with per-step pitch/velocity/gate/repeat/chance/shift, clip swing and reverse playback, a step grid in Clip View, and click-to-toggle steps; per-lane playback-rate multipliers are pending | M12 |
 | 2 | ARA 2 | ARA 2 plug-ins edit audio inside Live; Suite includes Melodyne essential | gap | M11 |
-| 3 | Drum Synth | Percussion instrument with more than 20 drum engines | gap | M5 |
+| 3 | Drum Synth | Percussion instrument with more than 20 drum engines | partial: one pitch-dropping chirp engine (Decay/Tone/Volume) shipped; the remaining engines are pending | M5 |
 | 4 | Capture Automation | Turns recent control gestures into editable automation | gap | M9 |
 | 5 | Contextual Browsing | Load devices and swap presets from the device chain and the mixer | partial: Browser rows load audio/MIDI files onto a suitable track; loading from the device chain is pending | M10 |
 | 6 | Rack Macros | Up to 32 Macros per Rack | shipped: the model caps a track at 32 macros and the strip draws as many as fit | M9 |
@@ -24,9 +24,9 @@ Target names the milestone that would close the gap.
 | 9 | Macro buttons | Buttons for Macros | shipped: button macros snap to 0/1, draw filled when on, and expose a toggle in the accessibility tree | M9 |
 | 10 | Macro order | Reorder Macros | shipped: `macro.move` reorders a track's macros and remaps its mappings | M9 |
 | 11 | Round Robin | Cycle notes through chains | gap | M9 |
-| 12 | Looplet | Layers and loops one sample with four playheads | gap | M5 |
-| 13 | Transient Shaper | Shapes attack and sustain separately | gap | M5 |
-| 14 | Clipper | Tames peaks or drives into soft clip | gap | M5 |
+| 12 | Looplet | Layers and loops one sample with four playheads | partial: four detuned playheads of the synth voice with Spread/Volume shipped; sample-backed playheads are pending | M5 |
+| 13 | Transient Shaper | Shapes attack and sustain separately | shipped: fast/slow envelope difference boosts onsets, Sustain scales the settled tail | M5 |
+| 14 | Clipper | Tames peaks or drives into soft clip | shipped: tanh soft clip bounded by Threshold with Drive | M5 |
 | 15 | Envelope Clips | Automate and modulate effects on return tracks | shipped: automation lanes on return tracks process the send bus in the render (clip-owned envelope clips remain a UI gap) | M9 |
 | 16 | Multiband Rack | New Rack type that splits by band | gap | M9 |
 | 17 | Mid-Side Rack | New Rack type that splits mid and side | gap | M9 |
