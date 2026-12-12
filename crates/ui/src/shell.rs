@@ -1274,6 +1274,14 @@ impl Shell {
                     .get(self.selected_track)
                     .map(|t| t.devices.as_slice())
                     .unwrap_or(&[]);
+                let macros = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(self.selected_track)
+                    .map(|t| t.macros.as_slice())
+                    .unwrap_or(&[]);
+                let strip_h = if macros.is_empty() { 0.0 } else { 54.0 };
                 if devices.is_empty() {
                     let chain = Rect::from_min_size(
                         body.left_top() + Vec2::new(10.0, 10.0),
@@ -1292,7 +1300,7 @@ impl Shell {
                     for device in devices {
                         let cell = Rect::from_min_size(
                             Pos2::new(x, body.top() + 8.0),
-                            Vec2::new(170.0, body.height() - 16.0),
+                            Vec2::new(170.0, body.height() - 16.0 - strip_h),
                         );
                         p.rect_filled(cell, 3.0, c.panel);
                         p.rect_filled(
@@ -1358,6 +1366,46 @@ impl Shell {
                             }
                         }
                         x += 178.0;
+                    }
+                }
+                if !macros.is_empty() {
+                    let strip = Rect::from_min_max(
+                        Pos2::new(body.left(), body.bottom() - strip_h),
+                        body.max,
+                    );
+                    p.rect_filled(strip, 0.0, c.panel_alt);
+                    p.line_segment(
+                        [strip.left_top(), strip.right_top()],
+                        Stroke::new(1.0_f32, c.line),
+                    );
+                    let mut mx = strip.left() + 8.0;
+                    for (index, mac) in macros.iter().take(8).enumerate() {
+                        let cell = Rect::from_min_size(
+                            Pos2::new(mx, strip.top() + 4.0),
+                            Vec2::new(64.0, strip_h - 8.0),
+                        );
+                        p.rect_filled(cell, 2.0, c.panel);
+                        p.text(
+                            cell.left_top() + Vec2::new(4.0, 9.0),
+                            Align2::LEFT_CENTER,
+                            format!("{} {}", index + 1, mac.name),
+                            FontId::proportional(m.font_small),
+                            c.text_dim,
+                        );
+                        let bar = Rect::from_min_size(
+                            Pos2::new(cell.left() + 4.0, cell.bottom() - 10.0),
+                            Vec2::new(cell.width() - 8.0, 4.0),
+                        );
+                        p.rect_filled(bar, 1.0, c.recessed);
+                        p.rect_filled(
+                            Rect::from_min_size(
+                                bar.min,
+                                Vec2::new(bar.width() * mac.value.clamp(0.0, 1.0), 4.0),
+                            ),
+                            1.0,
+                            c.accent,
+                        );
+                        mx += 70.0;
                     }
                 }
             }

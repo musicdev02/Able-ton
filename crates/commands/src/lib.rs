@@ -24,6 +24,9 @@ pub mod id {
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_WARP: &str = "clip.warp";
     pub const AUTOMATION_ADD: &str = "automation.add";
+    pub const MACRO_ADD: &str = "macro.add";
+    pub const MACRO_MAP: &str = "macro.map";
+    pub const MACRO_SET: &str = "macro.set";
     pub const CLIP_START: &str = "clip.start";
     pub const NOTE_ADD: &str = "note.add";
     pub const NOTE_REMOVE: &str = "note.remove";
@@ -179,6 +182,27 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Insert Clip",
         shortcut: "",
         section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MACRO_ADD,
+        label: "Add Macro",
+        shortcut: "",
+        section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MACRO_MAP,
+        label: "Map Macro to Parameter",
+        shortcut: "",
+        section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MACRO_SET,
+        label: "Set Macro Value",
+        shortcut: "",
+        section: "Racks",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -541,6 +565,62 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_note(clip, index).map_err(err)?;
             note(format!("note {index} removed"))
         }
+        id::MACRO_ADD => {
+            let (track, name) = split_id_text(arg)?;
+            let index = set.add_macro(track, name).map_err(err)?;
+            note(format!("macro {index} added"))
+        }
+        id::MACRO_MAP => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, mac, device, param, min, max] = parts.as_slice() else {
+                return Err("expected: track macro device param min max".to_string());
+            };
+            let parse = |text: &str, what: &str| {
+                text.parse::<f32>()
+                    .map_err(|_| format!("{what} must be a number"))
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let mac: usize = mac
+                .parse()
+                .map_err(|_| "macro must be an index".to_string())?;
+            let device: usize = device
+                .parse()
+                .map_err(|_| "device must be an index".to_string())?;
+            let param: usize = param
+                .parse()
+                .map_err(|_| "param must be an index".to_string())?;
+            set.map_macro(
+                track,
+                mac,
+                device,
+                param,
+                parse(min, "min")?,
+                parse(max, "max")?,
+            )
+            .map_err(err)?;
+            note(format!(
+                "macro {mac} mapped to device {device} param {param}"
+            ))
+        }
+        id::MACRO_SET => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, mac, value] = parts.as_slice() else {
+                return Err("expected: track macro value".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let mac: usize = mac
+                .parse()
+                .map_err(|_| "macro must be an index".to_string())?;
+            let value: f32 = value
+                .parse()
+                .map_err(|_| "value must be a number".to_string())?;
+            set.set_macro(track, mac, value).map_err(err)?;
+            note(format!("macro {mac} = {value}"))
+        }
         id::AUTOMATION_ADD => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
             let [track, target, time, value] = parts.as_slice() else {
@@ -747,6 +827,25 @@ mod tests {
         apply(&mut set, id::NOTE_REMOVE, Some(&format!("{clip} 0"))).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
         assert!(apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60"))).is_err());
+    }
+
+    #[test]
+    fn macro_commands_add_map_and_turn() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} utility"))).unwrap();
+        apply(&mut set, id::MACRO_ADD, Some(&format!("{track} Tone"))).unwrap();
+        apply(
+            &mut set,
+            id::MACRO_MAP,
+            Some(&format!("{track} 0 0 0 -35 0")),
+        )
+        .unwrap();
+        apply(&mut set, id::MACRO_SET, Some(&format!("{track} 0 1"))).unwrap();
+        let state = set.state();
+        assert_eq!(state.tracks[1].macros[0].value, 1.0);
+        assert_eq!(state.tracks[1].devices[0].values[0], 0.0);
+        assert!(apply(&mut set, id::MACRO_SET, Some("x")).is_err());
     }
 
     #[test]

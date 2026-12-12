@@ -28,4 +28,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M9 pan and device parameter automation, envelope in Arrangement | 89 tests; pan sweeps left to right, Utility gain follows its lane; screenshot shows the line | M10 library |
 | 2026-12-12 | implementer | M10 folder index and search, `library` CLI verb | 91 tests; `library out .wav` finds 4 of 20 files | M10 Browser wiring |
 | 2026-12-12 | implementer | M10 Browser lists the library, `--library` and `--library-query` | 92 tests; 1000 files index in 0.04 s; screenshot shows 4 wav files | M9 racks |
+| 2026-12-12 | implementer | M9 macros: add, map and turn device parameters; Device view strip | 95 tests; a macro at 0.5 sets Utility gain to -17.5 dB; screenshot shows the strip | M9 racks |
 

@@ -102,6 +102,23 @@ pub struct AutomationLane {
     pub points: Vec<AutomationPoint>,
 }
 
+/// One macro knob on a track. Value runs from 0 to 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Macro {
+    pub name: String,
+    pub value: f32,
+}
+
+/// A macro knob mapped to one device parameter over a range.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MacroMapping {
+    pub macro_index: usize,
+    pub device: usize,
+    pub param: usize,
+    pub min: f32,
+    pub max: f32,
+}
+
 /// One track with its mixer values and clips.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -119,6 +136,10 @@ pub struct Track {
     pub devices: Vec<DeviceState>,
     #[serde(default)]
     pub automation: Vec<AutomationLane>,
+    #[serde(default)]
+    pub macros: Vec<Macro>,
+    #[serde(default)]
+    pub macro_mappings: Vec<MacroMapping>,
 }
 
 impl Track {
@@ -136,6 +157,8 @@ impl Track {
             clips: Vec::new(),
             devices: Vec::new(),
             automation: Vec::new(),
+            macros: Vec::new(),
+            macro_mappings: Vec::new(),
         }
     }
 }
@@ -210,6 +233,7 @@ pub enum ModelError {
     NotAMidiClip(u64),
     NoteNotFound(usize),
     BadTime,
+    MacroNotFound(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -222,6 +246,7 @@ impl std::fmt::Display for ModelError {
             }
             Self::BadTempo => write!(f, "tempo must be between 20 and 999"),
             Self::BadTime => write!(f, "time must not be negative"),
+            Self::MacroNotFound(index) => write!(f, "macro {index} not found"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -399,6 +424,100 @@ impl LiveSet {
                 };
                 lane.points.push(AutomationPoint { time, value });
                 lane.points.sort_by(|a, b| a.time.total_cmp(&b.time));
+            }
+        });
+        Ok(())
+    }
+
+    /// Add a macro knob and return its index.
+    pub fn add_macro(&mut self, track_id: u64, name: &str) -> Result<usize, ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+            return Err(ModelError::TrackNotFound(track_id));
+        }
+        Ok(self.edit(|s| {
+            let track = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .expect("checked");
+            track.macros.push(Macro {
+                name: name.to_string(),
+                value: 0.0,
+            });
+            track.macros.len() - 1
+        }))
+    }
+
+    /// Map a macro to a device parameter. The macro sweeps the parameter from `min` to `max`.
+    pub fn map_macro(
+        &mut self,
+        track_id: u64,
+        macro_index: usize,
+        device: usize,
+        param: usize,
+        min: f32,
+        max: f32,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if macro_index >= track.macros.len() {
+            return Err(ModelError::MacroNotFound(macro_index));
+        }
+        let device_state = track
+            .devices
+            .get(device)
+            .ok_or(ModelError::DeviceNotFound(device))?;
+        if param >= device_state.values.len() {
+            return Err(ModelError::ParamNotFound(param));
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.macro_mappings.push(MacroMapping {
+                    macro_index,
+                    device,
+                    param,
+                    min,
+                    max,
+                });
+            }
+        });
+        Ok(())
+    }
+
+    /// Turn a macro knob and move every parameter mapped to it.
+    pub fn set_macro(&mut self, track_id: u64, index: usize, value: f32) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if index >= track.macros.len() {
+            return Err(ModelError::MacroNotFound(index));
+        }
+        let value = value.clamp(0.0, 1.0);
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                if let Some(mac) = track.macros.get_mut(index) {
+                    mac.value = value;
+                }
+                let mappings: Vec<MacroMapping> = track
+                    .macro_mappings
+                    .iter()
+                    .filter(|m| m.macro_index == index)
+                    .cloned()
+                    .collect();
+                for mapping in mappings {
+                    if let Some(device) = track.devices.get_mut(mapping.device) {
+                        if let Some(slot) = device.values.get_mut(mapping.param) {
+                            *slot = mapping.min + (mapping.max - mapping.min) * value;
+                        }
+                    }
+                }
             }
         });
         Ok(())
@@ -805,6 +924,28 @@ mod tests {
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn a_macro_sweeps_a_device_parameter() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        let device = DeviceState {
+            id: "utility".to_string(),
+            name: "Utility".to_string(),
+            values: vec![0.0, 0.0, 100.0],
+            bypass: false,
+        };
+        set.add_device(track, device).unwrap();
+        let mac = set.add_macro(track, "Tone").unwrap();
+        set.map_macro(track, mac, 0, 0, -35.0, 0.0).unwrap();
+        set.set_macro(track, mac, 0.5).unwrap();
+        let state = set.state();
+        assert_eq!(state.tracks[1].macros[0].value, 0.5);
+        assert!((state.tracks[1].devices[0].values[0] + 17.5).abs() < 0.01);
+        set.set_macro(track, mac, 2.0).unwrap();
+        assert_eq!(set.state().tracks[1].macros[0].value, 1.0);
+        assert!(set.set_macro(track, 9, 0.5).is_err());
     }
 
     #[test]
