@@ -1,0 +1,117 @@
+# Devices catalog — Live 12 Suite
+
+**Source:** Ableton Live 12 Reference Manual, `https://www.ableton.com/en/live-manual/12/`,
+chapters 29 “Live Audio Effect Reference”, 30 “Live MIDI Effect Reference”, 31 “Live Instrument
+Reference”, and the Suite edition comparison page.
+**Coverage:** stub. Names below are confirmed by the manual table of contents. Parameter lists are
+filled per device in M5, one commit per device.
+**Rule:** no Ableton preset, artwork or parameter mapping file is used. Panels are drawn from the
+manual's description of each control.
+
+## 1. Instruments (named in chapter 31)
+
+| # | Device | Panel state | Parameter catalog | Tag |
+|---|---|---|---|---|
+| 1 | Analog | stub | not started | documented |
+| 2 | Collision | stub | not started | documented |
+| 3 | Drift | stub | not started | documented |
+| 4 | Drum Rack | stub | not started | documented |
+| 5 | Electric | stub | not started | documented |
+| 6 | External Instrument | stub | not started | documented |
+| 7 | Impulse | stub | not started | documented |
+| 8 | Instrument Rack | stub | not started | documented |
+| 9 | Meld | stub | not started | documented |
+| 10 | Operator | stub | not started | documented |
+| 11 | Sampler | stub | not started | documented |
+| 12 | Simpler | stub | not started | documented |
+| 13 | Tension | stub | not started | documented |
+| 14 | Wavetable | stub | not started | documented |
+
+The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
+plus the CV tools. The gap is recorded as unknown #5 below.
+
+## 2. Audio effects (named in chapter 29)
+
+| Device | Notes | Tag |
+|---|---|---|
+| Amp | guitar amplifier model | documented |
+| Auto Filter | filter with LFO | documented |
+| Auto Pan | panning modulation | documented |
+| Beat Repeat | buffer repeat | documented |
+| Cabinet | speaker cabinet | documented |
+| Channel EQ | Live 12 EQ | documented |
+| Chorus-Ensemble | chorus | documented |
+| Compressor | dynamics | documented |
+| Corpus | resonator | documented |
+| Delay | delay | documented |
+| Drum Buss | drum bus processor | documented |
+| Dynamic Tube | tube saturation | documented |
+| Echo | delay with character | documented |
+| EQ Eight | 8-band EQ | documented |
+| EQ Three | 3-band DJ EQ | documented |
+| Erosion | noise and ring modulation | documented |
+| External Audio Effect | outboard send/return | documented |
+| Filter Delay | three-band delay | documented |
+| Flanger | flanger | documented |
+| Frequency Shifter | frequency shifting | documented |
+| Gate | noise gate | documented |
+| Glue Compressor | bus compressor | documented |
+| Grain Delay | granular delay | documented |
+| Hybrid Reverb | convolution and algorithmic reverb | documented |
+| Limiter | peak limiter | documented |
+| Looper | loop recorder | documented |
+| Multiband Dynamics | multiband compressor | documented |
+| Overdrive | distortion | documented |
+| Pedal | pedal distortion | documented |
+| Phaser-Flanger | modulation | documented |
+| Pitch Hack | pitch-shifting delay | documented |
+| Redux | bit and sample reduction | documented |
+| Resonators | tuned resonators | documented |
+| Reverb | reverb | documented |
+| Saturator | saturation | documented |
+| Shifter | pitch and frequency shifter | documented |
+| Spectral Blur | spectral smear | documented |
+| Spectral Resonator | spectral resonator | documented |
+| Spectrum | analyser | documented |
+| Tuner | tuner | documented |
+| Utility | gain, pan, mono, DC, phase | documented |
+| Vinyl Distortion | vinyl simulation | documented |
+| Vocoder | vocoder | documented |
+
+The Suite count is 58 audio effects on the edition comparison page. Names above are the ones the
+manual chapter names; the rest are Live 12 additions to be added per device in M5.
+
+## 3. MIDI effects (chapter 30)
+
+| Device | Tag |
+|---|---|
+| Arpeggiator | documented |
+| Chord | documented |
+| Delay | documented |
+| Note Length | documented |
+| Pitch | documented |
+| Random | documented |
+| Scale | documented |
+| Velocity | documented |
+
+The Suite count is 14 MIDI effects. The manual names 8; the difference is Max for Live MIDI effects
+and Live 12 MIDI tools, counted separately on the edition page.
+
+## 4. Racks and modulators
+
+| Device | Tag |
+|---|---|
+| Audio Effect Rack | documented |
+| Instrument Rack | documented |
+| Drum Rack | documented |
+| MIDI Effect Rack | documented |
+| LFO (Max for Live) | documented |
+| Envelope Follower | documented |
+| Shaper | documented |
+| Align Delay | documented |
+
+## 5. Unknowns
+
+5. The exact Suite instrument list (20) is not enumerated on one manual page. Resolve from the
+   edition comparison page in M1 follow-up, one row per instrument.
+6. Exact panel pixel sizes per device are not published; each device's panel is `inferred` in M5.

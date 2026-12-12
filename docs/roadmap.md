@@ -4,9 +4,9 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 
 | # | Milestone | Gate (short) | State |
 |---|---|---|---|
-| M0 | Bootstrap | tests + clippy pass, PNG under Xvfb, first push | in progress |
-| M1 | Research catalogs | every catalog non-empty and sourced | not started |
-| M2 | Shell | 1920×1080 screenshot matches geometry within 1 px | not started |
+| M0 | Bootstrap | tests + clippy pass, PNG under Xvfb, first push | done |
+| M1 | Research catalogs | every catalog non-empty and sourced | partial: 8 catalogs; devices still stubs |
+| M2 | Shell | 1920×1080 screenshot matches geometry within 1 px | in progress |
 | M3 | Model and commands | every panel action is a command | not started |
 | M4 | Audio engine | 1 kHz tone plays sample-accurate; null test -120 dB | not started |
 | M5 | Devices, part 1 | 12 device panels match catalogs; state round-trips | not started |
