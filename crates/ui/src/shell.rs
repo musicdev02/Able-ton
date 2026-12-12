@@ -194,6 +194,46 @@ impl Shell {
                         });
                     }
                 }
+                let drag_hits = self.drag_hits(&regions);
+                for (i, hit) in drag_hits.iter().enumerate() {
+                    let response = ui.interact(
+                        hit.rect,
+                        egui::Id::new(("ableton-drag", i)),
+                        egui::Sense::drag(),
+                    );
+                    let Some(pos) = response.interact_pointer_pos() else {
+                        continue;
+                    };
+                    let fraction =
+                        ((pos.x - hit.span.left()) / hit.span.width().max(1.0)).clamp(0.0, 1.0);
+                    match hit.kind {
+                        DragKind::WarpMarker(index) => {
+                            if response.dragged() {
+                                self.info_text =
+                                    format!("Warp marker {}… release to move.", index + 1);
+                            }
+                            if response.drag_stopped() {
+                                clicked = Some(Action::MoveWarpMarkerAt { index, fraction });
+                            }
+                        }
+                        DragKind::Send { track, send } => {
+                            if response.dragged() {
+                                self.info_text = format!(
+                                    "Send {}: {:.0}%",
+                                    if send == 0 { "A" } else { "B" },
+                                    fraction * 100.0
+                                );
+                            }
+                            if response.drag_stopped() {
+                                clicked = Some(Action::SetSendFromDrag {
+                                    track,
+                                    send,
+                                    fraction,
+                                });
+                            }
+                        }
+                    }
+                }
                 if let Some(action) = clicked {
                     self.apply(action);
                 }
@@ -862,6 +902,39 @@ impl Shell {
                 None => self.info_text = "No track selected for a MIDI clip.".to_string(),
             },
             Action::LoadLibraryItem(index) => self.load_library_item(index),
+            Action::MoveWarpMarkerAt { index, fraction } => {
+                let clip = self.selected.and_then(|(t, s)| {
+                    self.set
+                        .state()
+                        .tracks
+                        .get(t as usize)
+                        .and_then(|track| track.clips.get(s as usize))
+                        .filter(|c| c.kind == ClipKind::Audio)
+                        .map(|c| (c.id, c.length, c.original_bpm))
+                });
+                match clip {
+                    Some((clip_id, length, original_bpm)) => {
+                        let (beat, sample) =
+                            beat_sample_at_fraction(fraction, length, self.tempo, original_bpm);
+                        let arg = format!("{clip_id} {index} {beat} {sample}");
+                        self.run_model(ableton_commands::id::CLIP_WARP_MARKER_MOVE, Some(&arg));
+                    }
+                    None => {
+                        self.info_text = "Drag a warp marker on a selected audio clip.".to_string()
+                    }
+                }
+            }
+            Action::SetSendFromDrag {
+                track,
+                send,
+                fraction,
+            } => match self.set.state().tracks.get(track as usize) {
+                Some(found) => {
+                    let arg = format!("{} {} {:.3}", found.id, send, fraction.clamp(0.0, 1.0));
+                    self.run_model(ableton_commands::id::SEND_SET, Some(&arg));
+                }
+                None => self.info_text = "No such track for that send.".to_string(),
+            },
             Action::WaveClick(fraction) => {
                 let clip = self.selected.and_then(|(t, s)| {
                     self.set
@@ -873,14 +946,8 @@ impl Shell {
                 });
                 match clip {
                     Some((clip_id, ClipKind::Audio, length, original_bpm)) => {
-                        let seconds = fraction.clamp(0.0, 1.0) as f64 * length.max(0.0);
-                        let beat = seconds * self.tempo / 60.0;
-                        let bpm = if original_bpm > 0.0 {
-                            original_bpm
-                        } else {
-                            120.0
-                        };
-                        let sample = beat * 60.0 / bpm * ableton_audio::SAMPLE_RATE as f64;
+                        let (beat, sample) =
+                            beat_sample_at_fraction(fraction, length, self.tempo, original_bpm);
                         let arg = format!("{clip_id} {beat} {sample}");
                         self.run_model(ableton_commands::id::CLIP_WARP_MARKER, Some(&arg));
                     }
@@ -969,6 +1036,77 @@ impl Shell {
                 self.run_model(command, None);
             }
         }
+    }
+
+    /// Draggable surfaces for this frame: warp-marker handles on the Clip
+    /// waveform and send bars in the Session mixer. Rects mirror the painter.
+    fn drag_hits(&self, r: &Regions) -> Vec<DragHit> {
+        let mut out = Vec::new();
+        if self.detail_open && self.detail_page == DetailPage::Clip {
+            if let Some(clip) = self.selected.and_then(|(t, s)| {
+                self.set
+                    .state()
+                    .tracks
+                    .get(t as usize)
+                    .and_then(|track| track.clips.get(s as usize))
+            }) {
+                if clip.kind == ClipKind::Audio {
+                    let wave = clip_wave_rect(r.detail);
+                    for (index, marker) in clip.warp_markers.iter().enumerate() {
+                        let seconds = marker.beat * 60.0 / self.tempo.max(1.0);
+                        let frac = (seconds / clip.length.max(0.25)).clamp(0.0, 1.0) as f32;
+                        let x = wave.left() + frac * wave.width();
+                        out.push(DragHit {
+                            rect: Rect::from_min_size(
+                                Pos2::new(x - 6.0, wave.top()),
+                                Vec2::new(12.0, 18.0),
+                            ),
+                            span: wave,
+                            kind: DragKind::WarpMarker(index as u16),
+                        });
+                    }
+                }
+            }
+        }
+        if self.screen == Screen::Session && self.mixer_open && self.show_sends {
+            let grid = session_grid(r, &self.theme.metrics, self.mixer_open);
+            let track_w = self.theme.metrics.track_width.max(44.0);
+            for (col, track) in self
+                .set
+                .state()
+                .tracks
+                .iter()
+                .take(grid.columns)
+                .enumerate()
+            {
+                let x0 = r.view.left() + col as f32 * track_w;
+                let strip = Rect::from_min_max(
+                    Pos2::new(x0, grid.scenes_bottom),
+                    Pos2::new(x0 + track_w, r.view.bottom()),
+                );
+                let inner = strip.shrink2(Vec2::new(5.0, 6.0));
+                let mut y = inner.bottom() - 20.0 + 17.0;
+                for (send, _) in track.sends.iter().take(2).enumerate() {
+                    let bar = Rect::from_min_size(
+                        Pos2::new(inner.left() + 9.0, y),
+                        Vec2::new((inner.width() - 12.0).max(6.0), 5.0),
+                    );
+                    out.push(DragHit {
+                        rect: Rect::from_min_size(
+                            Pos2::new(bar.left(), bar.top() - 3.0),
+                            Vec2::new(bar.width(), 12.0),
+                        ),
+                        span: bar,
+                        kind: DragKind::Send {
+                            track: col as u16,
+                            send: send as u8,
+                        },
+                    });
+                    y += 8.0;
+                }
+            }
+        }
+        out
     }
 
     /// Clickable rectangles for this frame. The same helpers draw them, so hit and paint agree.
@@ -2301,6 +2439,21 @@ struct Hit {
     action: Action,
 }
 
+/// What a dragged surface controls.
+#[derive(Clone, Copy, Debug)]
+enum DragKind {
+    WarpMarker(u16),
+    Send { track: u16, send: u8 },
+}
+
+/// A draggable rectangle; fractions are computed across `span`.
+#[derive(Clone, Copy, Debug)]
+struct DragHit {
+    rect: Rect,
+    span: Rect,
+    kind: DragKind,
+}
+
 /// What one mixer strip shows.
 #[derive(Clone, Debug)]
 struct ChannelView {
@@ -2445,6 +2598,25 @@ fn detail_tab_rects(area: Rect) -> [Rect; 2] {
         Vec2::new(52.0, 20.0),
     );
     [clip, device]
+}
+
+/// Beat and source sample at a fraction along a clip, for warp-marker
+/// click-add and drag-move (same mapping both ways).
+fn beat_sample_at_fraction(
+    fraction: f32,
+    length: f64,
+    tempo: f64,
+    original_bpm: f64,
+) -> (f64, f64) {
+    let seconds = fraction.clamp(0.0, 1.0) as f64 * length.max(0.0);
+    let beat = seconds * tempo / 60.0;
+    let bpm = if original_bpm > 0.0 {
+        original_bpm
+    } else {
+        120.0
+    };
+    let sample = beat * 60.0 / bpm * ableton_audio::SAMPLE_RATE as f64;
+    (beat, sample)
 }
 
 fn seconds_text(seconds: f64) -> String {
@@ -2789,6 +2961,68 @@ mod tests {
         assert_eq!(s.mixer_scale, 0.4);
         s.apply(Action::ResizeMixer(-1));
         assert_eq!(s.mixer_scale, 0.4);
+    }
+
+    #[test]
+    fn drag_actions_move_markers_and_sends() {
+        assert_eq!(
+            beat_sample_at_fraction(0.5, 4.0, 120.0, 120.0),
+            (4.0, 88_200.0)
+        );
+        assert_eq!(beat_sample_at_fraction(0.0, 4.0, 120.0, 60.0), (0.0, 0.0));
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        let clip = s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.set.set_clip_warp(clip, 120.0).unwrap();
+        s.set.add_warp_marker(clip, 0.0, 0.0).unwrap();
+        s.set.add_warp_marker(clip, 4.0, 88_200.0).unwrap();
+        s.apply(Action::SelectSlot { track: 0, scene: 0 });
+        s.apply(Action::MoveWarpMarkerAt {
+            index: 1,
+            fraction: 0.25,
+        });
+        let marker = &s.set.state().tracks[0].clips[0].warp_markers[1];
+        assert_eq!(marker.beat, 2.0);
+        assert_eq!(marker.sample, 44_100.0);
+        s.apply(Action::Undo);
+        assert_eq!(s.set.state().tracks[0].clips[0].warp_markers[1].beat, 4.0);
+
+        let ret = s.set.add_track(ableton_model::TrackKind::Return);
+        let _ = ret;
+        s.apply(Action::SetSendFromDrag {
+            track: 0,
+            send: 0,
+            fraction: 0.75,
+        });
+        assert_eq!(s.set.state().tracks[0].sends, [0.75]);
+    }
+
+    #[test]
+    fn drag_hits_cover_markers_and_sends() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        let clip = s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.set.add_warp_marker(clip, 0.0, 0.0).unwrap();
+        s.set.add_warp_marker(clip, 2.0, 44_100.0).unwrap();
+        s.set.add_track(ableton_model::TrackKind::Return);
+        s.set.set_send(track, 0, 0.5).unwrap();
+        s.detail_page = DetailPage::Clip;
+        s.detail_open = true;
+        s.apply(Action::SelectSlot { track: 0, scene: 0 });
+        let r = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let drags = s.drag_hits(&r);
+        assert!(drags
+            .iter()
+            .any(|d| matches!(d.kind, DragKind::WarpMarker(1))));
+        assert!(drags
+            .iter()
+            .any(|d| matches!(d.kind, DragKind::Send { track: 0, send: 0 })));
     }
 
     #[test]

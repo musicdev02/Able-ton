@@ -56,6 +56,8 @@ pub enum Action {
     BeginTempoEntry(char),
     SubmitTextEntry,
     ResizeMixer(i8),
+    MoveWarpMarkerAt { index: u16, fraction: f32 },
+    SetSendFromDrag { track: u16, send: u8, fraction: f32 },
 }
 
 impl Action {
@@ -105,6 +107,8 @@ impl Action {
             WaveClick(_) => c::CLIP_WARP_MARKER,
             BeginRename => c::TRACK_RENAME,
             BeginTempoEntry(_) | SubmitTextEntry => c::SET_TEMPO,
+            MoveWarpMarkerAt { .. } => c::CLIP_WARP_MARKER_MOVE,
+            SetSendFromDrag { .. } => c::SEND_SET,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -387,6 +391,15 @@ mod tests {
             Action::BeginTempoEntry('1'),
             Action::SubmitTextEntry,
             Action::ResizeMixer(1),
+            Action::MoveWarpMarkerAt {
+                index: 0,
+                fraction: 0.5,
+            },
+            Action::SetSendFromDrag {
+                track: 0,
+                send: 0,
+                fraction: 0.5,
+            },
         ];
         for action in actions {
             assert!(

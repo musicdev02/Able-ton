@@ -2,7 +2,7 @@
 
 Ordered. Take the top item. Never leave this list empty.
 
-1. M14 follow-up: text entry for rename/tempo fields, drag editing (sends, warp markers, clips), mixer resize (Live 13 row 27).
+1. M14 follow-up: drag clips in Arrangement lanes and drag device parameters; text entry, send/marker drags and mixer resize have shipped.
 2. M8 follow-up: live input monitoring through the audio device, routing menus in the UI, tempo and signature lanes (Live 13 rows 22/23 completion).
 3. M12 remainder: Capture Automation (row 4), Round Robin chains (row 11), generated core-library content (row 19), Phaser-Flanger panel (row 29), step playback-rate multipliers (row 1).
 4. M7 follow-up: drag-to-move warp markers in the waveform, per-mode DSP refinement beyond Beats/Re-Pitch slicing.
