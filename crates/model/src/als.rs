@@ -83,6 +83,9 @@ impl Imported {
             signature: self.signature,
             tracks: Vec::new(),
             main: Track::new(0, "Main".to_string(), TrackKind::Main, 7),
+            loop_brace: crate::LoopBrace::default(),
+            punch_in: None,
+            punch_out: None,
             next_id: 1,
         };
         let mut next = self.tracks.len() as u64 + 1;

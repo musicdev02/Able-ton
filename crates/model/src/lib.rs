@@ -189,6 +189,32 @@ pub struct MacroMapping {
     pub max: f32,
 }
 
+fn default_input() -> String {
+    "None".to_string()
+}
+
+fn default_output() -> String {
+    "Master".to_string()
+}
+
+/// The arrangement loop brace, in quarter notes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LoopBrace {
+    pub enabled: bool,
+    pub start_beats: f64,
+    pub length_beats: f64,
+}
+
+impl Default for LoopBrace {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_beats: 0.0,
+            length_beats: 16.0,
+        }
+    }
+}
+
 /// One track with its mixer values and clips.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -196,6 +222,15 @@ pub struct Track {
     pub name: String,
     pub kind: TrackKind,
     pub color: u8,
+    /// Group this track belongs to, if any. Grouping is structural only.
+    #[serde(default)]
+    pub group_id: Option<u64>,
+    /// Input routing label: a source token such as `Ext-In`, `All-Ins` or `None`.
+    #[serde(default = "default_input")]
+    pub input: String,
+    /// Output routing label: `Master`, a return name, or `None` for no direct output.
+    #[serde(default = "default_output")]
+    pub output: String,
     pub volume: f32,
     pub pan: f32,
     /// Send levels to the return tracks, in return-track order. 0 is off, 1 is unity.
@@ -224,6 +259,13 @@ impl Track {
             name,
             kind,
             color,
+            group_id: None,
+            input: match kind {
+                TrackKind::Audio => "Ext-In".to_string(),
+                TrackKind::Midi => "All-Ins".to_string(),
+                _ => "None".to_string(),
+            },
+            output: default_output(),
             volume: 0.85,
             pan: 0.0,
             sends: Vec::new(),
@@ -248,6 +290,15 @@ pub struct SetState {
     pub signature: (u8, u8),
     pub tracks: Vec<Track>,
     pub main: Track,
+    /// Arrangement loop brace.
+    #[serde(default)]
+    pub loop_brace: LoopBrace,
+    /// Punch-in point in seconds for arrangement recording, if set.
+    #[serde(default)]
+    pub punch_in: Option<f64>,
+    /// Punch-out point in seconds for arrangement recording, if set.
+    #[serde(default)]
+    pub punch_out: Option<f64>,
     next_id: u64,
 }
 
@@ -259,6 +310,9 @@ impl Default for SetState {
             signature: (4, 4),
             tracks: Vec::new(),
             main: Track::new(0, "Main".to_string(), TrackKind::Main, 7),
+            loop_brace: LoopBrace::default(),
+            punch_in: None,
+            punch_out: None,
             next_id: 1,
         };
         state.push_track(TrackKind::Audio);
@@ -313,6 +367,10 @@ pub enum ModelError {
     MacroNotFound(usize),
     NotARack(usize),
     ReturnNotFound(usize),
+    BadLoop,
+    BadPunch,
+    BadRouting,
+    WarpMarkerNotFound(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -328,6 +386,10 @@ impl std::fmt::Display for ModelError {
             Self::MacroNotFound(index) => write!(f, "macro {index} not found"),
             Self::NotARack(index) => write!(f, "device {index} is not a rack"),
             Self::ReturnNotFound(index) => write!(f, "return track {index} not found"),
+            Self::BadLoop => write!(f, "loop needs a non-negative start and a positive length"),
+            Self::BadPunch => write!(f, "punch needs 0 <= in < out"),
+            Self::BadRouting => write!(f, "routing labels must not be empty"),
+            Self::WarpMarkerNotFound(index) => write!(f, "warp marker {index} not found"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -538,6 +600,195 @@ impl LiveSet {
                     track.sends.resize(returns, 0.0);
                 }
                 track.sends[return_index] = level;
+            }
+        });
+        Ok(())
+    }
+
+    /// Set the arrangement loop brace. Turning it off keeps the last range.
+    pub fn set_loop(
+        &mut self,
+        enabled: bool,
+        start_beats: f64,
+        length_beats: f64,
+    ) -> Result<(), ModelError> {
+        if start_beats < 0.0 || length_beats <= 0.0 {
+            return Err(ModelError::BadLoop);
+        }
+        self.edit(|s| {
+            s.loop_brace = LoopBrace {
+                enabled,
+                start_beats,
+                length_beats,
+            };
+        });
+        Ok(())
+    }
+
+    /// Set or clear the punch range for arrangement recording, in seconds.
+    pub fn set_punch(
+        &mut self,
+        punch_in: Option<f64>,
+        punch_out: Option<f64>,
+    ) -> Result<(), ModelError> {
+        match (punch_in, punch_out) {
+            (None, None) => {}
+            (Some(i), Some(o)) if i >= 0.0 && o > i => {}
+            _ => return Err(ModelError::BadPunch),
+        }
+        self.edit(|s| {
+            s.punch_in = punch_in;
+            s.punch_out = punch_out;
+        });
+        Ok(())
+    }
+
+    /// Set a track's input and output routing labels.
+    pub fn set_routing(
+        &mut self,
+        track_id: u64,
+        input: &str,
+        output: &str,
+    ) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+            return Err(ModelError::TrackNotFound(track_id));
+        }
+        let input = input.trim().to_string();
+        let output = output.trim().to_string();
+        if input.is_empty() || output.is_empty() {
+            return Err(ModelError::BadRouting);
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.input = input;
+                track.output = output;
+            }
+        });
+        Ok(())
+    }
+
+    /// Group the named tracks under a fresh group id and return it.
+    pub fn group_tracks(&mut self, ids: &[u64]) -> Result<u64, ModelError> {
+        if ids.is_empty() {
+            return Err(ModelError::TrackNotFound(0));
+        }
+        for id in ids {
+            if !self.state.tracks.iter().any(|t| t.id == *id) {
+                return Err(ModelError::TrackNotFound(*id));
+            }
+        }
+        let owned: Vec<u64> = ids.to_vec();
+        Ok(self.edit(|s| {
+            let group = s.next_id();
+            for track in &mut s.tracks {
+                if owned.contains(&track.id) {
+                    track.group_id = Some(group);
+                }
+            }
+            group
+        }))
+    }
+
+    /// Remove grouping from the named tracks.
+    pub fn ungroup_tracks(&mut self, ids: &[u64]) -> Result<(), ModelError> {
+        for id in ids {
+            if !self.state.tracks.iter().any(|t| t.id == *id) {
+                return Err(ModelError::TrackNotFound(*id));
+            }
+        }
+        let owned: Vec<u64> = ids.to_vec();
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if owned.contains(&track.id) {
+                    track.group_id = None;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Clear solo on every track.
+    pub fn unsolo_all(&mut self) {
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                track.solo = false;
+            }
+            s.main.solo = false;
+        });
+    }
+
+    /// Replace every note of a MIDI clip, sorted by start then pitch.
+    pub fn replace_notes(&mut self, clip_id: u64, mut notes: Vec<Note>) -> Result<(), ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if clip.kind != ClipKind::Midi {
+            return Err(ModelError::NotAMidiClip(clip_id));
+        }
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.notes = notes.clone();
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Remove one warp marker by its sorted index.
+    pub fn remove_warp_marker(&mut self, clip_id: u64, index: usize) -> Result<(), ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if index >= clip.warp_markers.len() {
+            return Err(ModelError::WarpMarkerNotFound(index));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.warp_markers.remove(index);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Move one warp marker to a new beat/sample pair, keeping markers sorted.
+    pub fn move_warp_marker(
+        &mut self,
+        clip_id: u64,
+        index: usize,
+        beat: f64,
+        sample: f64,
+    ) -> Result<(), ModelError> {
+        if beat < 0.0 || sample < 0.0 {
+            return Err(ModelError::BadTime);
+        }
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if index >= clip.warp_markers.len() {
+            return Err(ModelError::WarpMarkerNotFound(index));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.warp_markers[index] = WarpMarker { beat, sample };
+                    clip.warp_markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                }
             }
         });
         Ok(())
@@ -1335,6 +1586,79 @@ mod tests {
         assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 127);
         set.transpose_notes(clip, -24).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 103);
+    }
+
+    #[test]
+    fn loop_brace_and_punch_are_validated_and_undo() {
+        let mut set = LiveSet::new();
+        set.set_loop(true, 4.0, 8.0).unwrap();
+        assert!(set.state().loop_brace.enabled);
+        assert_eq!(set.state().loop_brace.start_beats, 4.0);
+        assert_eq!(set.set_loop(true, -1.0, 8.0), Err(ModelError::BadLoop));
+        assert_eq!(set.set_loop(true, 0.0, 0.0), Err(ModelError::BadLoop));
+        set.set_punch(Some(1.0), Some(3.0)).unwrap();
+        assert_eq!(set.state().punch_in, Some(1.0));
+        assert_eq!(
+            set.set_punch(Some(3.0), Some(3.0)),
+            Err(ModelError::BadPunch)
+        );
+        assert_eq!(set.set_punch(Some(1.0), None), Err(ModelError::BadPunch));
+        set.set_punch(None, None).unwrap();
+        assert_eq!(set.state().punch_out, None);
+        assert!(set.undo());
+        assert_eq!(set.state().punch_in, Some(1.0));
+    }
+
+    #[test]
+    fn routing_grouping_and_unsolo_are_stored() {
+        let mut set = LiveSet::new();
+        let a = set.state().tracks[0].id;
+        let b = set.add_track(TrackKind::Midi);
+        assert_eq!(set.state().tracks[0].input, "Ext-In");
+        assert_eq!(set.state().tracks[1].input, "All-Ins");
+        set.set_routing(a, "Ext-In-1", "A").unwrap();
+        assert_eq!(set.state().tracks[0].output, "A");
+        assert_eq!(set.set_routing(a, "", "A"), Err(ModelError::BadRouting));
+        assert!(set.set_routing(999, "x", "y").is_err());
+        let group = set.group_tracks(&[a, b]).unwrap();
+        assert_eq!(set.state().tracks[0].group_id, Some(group));
+        assert_eq!(set.state().tracks[1].group_id, Some(group));
+        assert!(set.group_tracks(&[999]).is_err());
+        set.ungroup_tracks(&[a]).unwrap();
+        assert_eq!(set.state().tracks[0].group_id, None);
+        set.set_track_flag(a, TrackFlag::Solo, true).unwrap();
+        set.set_track_flag(b, TrackFlag::Solo, true).unwrap();
+        set.unsolo_all();
+        assert!(set.state().tracks.iter().all(|t| !t.solo));
+    }
+
+    #[test]
+    fn warp_markers_move_and_remove_and_notes_replace() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "M", 4.0).unwrap();
+        set.add_warp_marker(clip, 0.0, 0.0).unwrap();
+        set.add_warp_marker(clip, 4.0, 44_100.0).unwrap();
+        set.move_warp_marker(clip, 1, 2.0, 22_050.0).unwrap();
+        let markers = &set.state().tracks[1].clips[0].warp_markers;
+        assert_eq!(markers[1].beat, 2.0);
+        assert_eq!(markers[1].sample, 22_050.0);
+        set.remove_warp_marker(clip, 0).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].warp_markers.len(), 1);
+        assert!(set.remove_warp_marker(clip, 9).is_err());
+        assert!(set.move_warp_marker(clip, 9, 0.0, 0.0).is_err());
+        set.replace_notes(
+            clip,
+            vec![Note {
+                pitch: 64,
+                start: 1.0,
+                duration: 0.5,
+                velocity: 90,
+            }],
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
+        assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 64);
     }
 
     #[test]

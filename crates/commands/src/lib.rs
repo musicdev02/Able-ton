@@ -11,6 +11,15 @@ pub mod id {
     pub const TRANSPORT_METRONOME: &str = "transport.metronome";
     pub const SET_TEMPO: &str = "set.tempo";
     pub const SET_NAME: &str = "set.name";
+    pub const SET_LOOP: &str = "set.loop";
+    pub const SET_PUNCH: &str = "set.punch";
+    pub const TRACK_GROUP: &str = "track.group";
+    pub const TRACK_UNGROUP: &str = "track.ungroup";
+    pub const TRACK_ROUTE: &str = "track.route";
+    pub const TRACK_UNSOLO: &str = "track.unsolo";
+    pub const CLIP_WARP_MARKER_REMOVE: &str = "clip.warp_marker_remove";
+    pub const CLIP_WARP_MARKER_MOVE: &str = "clip.warp_marker_move";
+    pub const VIEW_THEME: &str = "view.theme";
     pub const TRACK_ADD_AUDIO: &str = "track.add_audio";
     pub const TRACK_ADD_MIDI: &str = "track.add_midi";
     pub const TRACK_ADD_RETURN: &str = "track.add_return";
@@ -125,6 +134,69 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         section: "Control Bar",
         scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_LOOP,
+        label: "Loop Brace",
+        shortcut: "Ctrl L",
+        section: "Arrangement",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_PUNCH,
+        label: "Punch In/Out",
+        shortcut: "",
+        section: "Arrangement",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_GROUP,
+        label: "Group Tracks",
+        shortcut: "Ctrl G",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_UNGROUP,
+        label: "Ungroup Tracks",
+        shortcut: "Ctrl Shift G",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_ROUTE,
+        label: "Track Routing",
+        shortcut: "",
+        section: "Mixer",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_UNSOLO,
+        label: "Unsolo",
+        shortcut: "",
+        section: "Mixer",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_WARP_MARKER_REMOVE,
+        label: "Remove Warp Marker",
+        shortcut: "Delete",
+        section: "Clip",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_WARP_MARKER_MOVE,
+        label: "Move Warp Marker",
+        shortcut: "",
+        section: "Clip",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::VIEW_THEME,
+        label: "Toggle Theme",
+        shortcut: "",
+        section: "View",
+        scope: Scope::View,
     },
     CommandSpec {
         id: id::TRACK_ADD_AUDIO,
@@ -481,6 +553,104 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_tempo(tempo).map_err(err)?;
             note(format!("tempo {tempo}"))
         }
+        id::SET_LOOP => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [on, start, length] = parts.as_slice() else {
+                return Err("set.loop needs \"on|off start_beats length_beats\"".to_string());
+            };
+            let start: f64 = start
+                .parse()
+                .map_err(|_| "loop start must be a number".to_string())?;
+            let length: f64 = length
+                .parse()
+                .map_err(|_| "loop length must be a number".to_string())?;
+            set.set_loop(parse_bool(on)?, start, length).map_err(err)?;
+            note(format!(
+                "loop {} at {start} beats, length {length}",
+                parse_bool(on)?
+            ))
+        }
+        id::SET_PUNCH => {
+            let text = arg.unwrap_or("").trim();
+            if text == "off" {
+                set.set_punch(None, None).map_err(err)?;
+                note("punch cleared".to_string())
+            } else {
+                let parts: Vec<&str> = text.split_whitespace().collect();
+                let [i, o] = parts.as_slice() else {
+                    return Err("set.punch needs \"in out\" or \"off\"".to_string());
+                };
+                let i: f64 = i
+                    .parse()
+                    .map_err(|_| "punch in must be a number".to_string())?;
+                let o: f64 = o
+                    .parse()
+                    .map_err(|_| "punch out must be a number".to_string())?;
+                set.set_punch(Some(i), Some(o)).map_err(err)?;
+                note(format!("punch {i} to {o} s"))
+            }
+        }
+        id::TRACK_GROUP | id::TRACK_UNGROUP => {
+            let ids: Vec<u64> = arg
+                .unwrap_or("")
+                .split_whitespace()
+                .map(|part| {
+                    part.parse()
+                        .map_err(|_| "track ids must be numbers".to_string())
+                })
+                .collect::<Result<Vec<u64>, String>>()?;
+            if ids.is_empty() {
+                return Err("command needs at least one track id".to_string());
+            }
+            if command == id::TRACK_GROUP {
+                note(format!("group {}", set.group_tracks(&ids).map_err(err)?))
+            } else {
+                set.ungroup_tracks(&ids).map_err(err)?;
+                note(format!("ungrouped {} track(s)", ids.len()))
+            }
+        }
+        id::TRACK_ROUTE => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, input, output] = parts.as_slice() else {
+                return Err("track.route needs \"id input output\"".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            set.set_routing(track, input, output).map_err(err)?;
+            note(format!("track {track} in {input} out {output}"))
+        }
+        id::TRACK_UNSOLO => {
+            set.unsolo_all();
+            note("all solos cleared".to_string())
+        }
+        id::CLIP_WARP_MARKER_REMOVE => {
+            let (clip, index) = split_id_text(arg)?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            set.remove_warp_marker(clip, index).map_err(err)?;
+            note(format!("warp marker {index} removed from clip {clip}"))
+        }
+        id::CLIP_WARP_MARKER_MOVE => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [clip, index, beat, sample] = parts.as_slice() else {
+                return Err("expected: clip index beat sample".to_string());
+            };
+            let clip: u64 = clip.parse().map_err(|_| "clip must be an id".to_string())?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            let beat: f64 = beat
+                .parse()
+                .map_err(|_| "beat must be a number".to_string())?;
+            let sample: f64 = sample
+                .parse()
+                .map_err(|_| "sample must be a number".to_string())?;
+            set.move_warp_marker(clip, index, beat, sample)
+                .map_err(err)?;
+            note(format!("warp marker {index} moved to beat {beat}"))
+        }
         id::TRACK_ADD_AUDIO => note(format!("track {}", set.add_track(TrackKind::Audio))),
         id::TRACK_ADD_MIDI => note(format!("track {}", set.add_track(TrackKind::Midi))),
         id::TRACK_ADD_RETURN => note(format!("track {}", set.add_track(TrackKind::Return))),
@@ -814,6 +984,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
         | id::VIEW_MIXER
         | id::VIEW_INFO
         | id::VIEW_SETTINGS
+        | id::VIEW_THEME
         | id::SLOT_SELECT
         | id::SLOT_LAUNCH
         | id::TRACK_SELECT
@@ -1079,6 +1250,72 @@ mod tests {
         apply(&mut set, id::NOTE_TRANSPOSE, Some(&format!("{clip} 12"))).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 72);
         assert!(apply(&mut set, id::NOTE_QUANTIZE, Some(&format!("{clip} x"))).is_err());
+    }
+
+    #[test]
+    fn loop_punch_route_and_group_commands() {
+        let mut set = LiveSet::new();
+        let a = set.state().tracks[0].id;
+        assert_eq!(
+            apply(&mut set, id::SET_LOOP, Some("on 4 16")).unwrap(),
+            "loop true at 4 beats, length 16"
+        );
+        assert!(set.state().loop_brace.enabled);
+        assert!(apply(&mut set, id::SET_LOOP, Some("on -1 8")).is_err());
+        assert_eq!(
+            apply(&mut set, id::SET_PUNCH, Some("1 2.5")).unwrap(),
+            "punch 1 to 2.5 s"
+        );
+        assert_eq!(
+            apply(&mut set, id::SET_PUNCH, Some("off")).unwrap(),
+            "punch cleared"
+        );
+        assert!(apply(&mut set, id::SET_PUNCH, Some("2 1")).is_err());
+        apply(&mut set, id::TRACK_ROUTE, Some(&format!("{a} Ext-In-1 B"))).unwrap();
+        assert_eq!(set.state().tracks[0].output, "B");
+        let group = apply(&mut set, id::TRACK_GROUP, Some(&format!("{a}"))).unwrap();
+        assert!(group.starts_with("group "));
+        assert!(set.state().tracks[0].group_id.is_some());
+        apply(&mut set, id::TRACK_UNGROUP, Some(&format!("{a}"))).unwrap();
+        assert_eq!(set.state().tracks[0].group_id, None);
+        apply(&mut set, id::TRACK_SOLO, Some(&format!("{a} on"))).unwrap();
+        apply(&mut set, id::TRACK_UNSOLO, None).unwrap();
+        assert!(!set.state().tracks[0].solo);
+        assert!(apply(&mut set, id::TRACK_GROUP, Some("x")).is_err());
+    }
+
+    #[test]
+    fn warp_marker_move_and_remove_commands() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let clip = set.add_clip(track, "Loop", 4.0).unwrap();
+        apply(&mut set, id::CLIP_WARP_MARKER, Some(&format!("{clip} 0 0"))).unwrap();
+        apply(
+            &mut set,
+            id::CLIP_WARP_MARKER,
+            Some(&format!("{clip} 4 44100")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::CLIP_WARP_MARKER_MOVE,
+            Some(&format!("{clip} 1 2 22050")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[0].clips[0].warp_markers[1].beat, 2.0);
+        apply(
+            &mut set,
+            id::CLIP_WARP_MARKER_REMOVE,
+            Some(&format!("{clip} 0")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[0].clips[0].warp_markers.len(), 1);
+        assert!(apply(
+            &mut set,
+            id::CLIP_WARP_MARKER_REMOVE,
+            Some(&format!("{clip} 9"))
+        )
+        .is_err());
     }
 
     #[test]
