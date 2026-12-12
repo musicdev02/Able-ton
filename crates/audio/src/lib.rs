@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use ableton_devices::Processor;
-use ableton_model::{LiveSet, Track};
+use ableton_model::{Clip, ClipKind, LiveSet, Track};
 
 /// Default sample rate.
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -236,6 +236,17 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
     }
     let (gl, gr) = pan_gains(track.pan);
     for clip in &track.clips {
+        if clip.kind == ClipKind::Midi {
+            render_notes(
+                clip,
+                &mut mix,
+                frames,
+                sample_rate,
+                track.volume * gl,
+                track.volume * gr,
+            );
+            continue;
+        }
         let Some(source) = &clip.source else { continue };
         let Ok(clip_audio) = read_wav(Path::new(source)) else {
             continue;
@@ -257,6 +268,43 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
         }
     }
     mix
+}
+
+/// Render a MIDI clip with the built-in test instrument: a sine per note, 5 ms attack, 20 ms
+/// release, amplitude from velocity. Instruments with their own voice come later.
+fn render_notes(
+    clip: &Clip,
+    mix: &mut Mixdown,
+    frames: usize,
+    sample_rate: u32,
+    gain_l: f32,
+    gain_r: f32,
+) {
+    let sr = sample_rate as f64;
+    let attack = (0.005 * sr).max(1.0);
+    let release = (0.02 * sr).max(1.0);
+    for note in &clip.notes {
+        let start = ((clip.start + note.start).max(0.0) * sr).round() as usize;
+        let length = (note.duration.max(0.01) * sr).round() as usize;
+        let freq = 440.0 * 2f64.powf((note.pitch as f64 - 69.0) / 12.0);
+        let amp = 0.2 * (note.velocity as f32 / 127.0);
+        for i in 0..length {
+            let out = start + i;
+            if out >= frames {
+                break;
+            }
+            let env = if (i as f64) < attack {
+                i as f64 / attack
+            } else if i + release as usize >= length {
+                ((length - i) as f64 / release).clamp(0.0, 1.0)
+            } else {
+                1.0
+            } as f32;
+            let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
+            mix.left[out] += sample * gain_l;
+            mix.right[out] += sample * gain_r;
+        }
+    }
 }
 
 /// Render the whole Set offline. Solo overrides mute.
@@ -337,6 +385,33 @@ pub fn write_wav(path: &Path, mix: &Mixdown) -> io::Result<()> {
 mod tests {
     use super::*;
     use ableton_model::TrackKind;
+
+    #[test]
+    fn midi_clips_render_notes_at_their_positions() {
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.5,
+                duration: 0.25,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        let mix = render_set(&set, 1.0, 44_100);
+        let early = mix.left[..22_000]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        let late = mix.left[22_050..33_000]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        assert_eq!(early, 0.0, "note started before its position");
+        assert!(late > 0.05, "note did not sound");
+    }
 
     #[test]
     fn transport_counts_samples_not_blocks() {
