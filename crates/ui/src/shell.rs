@@ -1100,6 +1100,14 @@ impl Shell {
                 let fields = [
                     ("Start", bar_beat(start)),
                     ("End", bar_beat(end)),
+                    (
+                        "Warp",
+                        if selected_clip.map(|c| c.warp).unwrap_or(false) {
+                            "On".to_string()
+                        } else {
+                            "Off".to_string()
+                        },
+                    ),
                     ("Loop", "On".to_string()),
                     ("Signature", "4/4".to_string()),
                     ("Groove", "None".to_string()),

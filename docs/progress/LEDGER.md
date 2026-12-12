@@ -23,4 +23,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M2 accessibility tree with roles, labels, values and state | 80 tests; `xtask a11y out/midi.ablt` lists tracks, clips and mixer controls | cpal output |
 | 2026-12-12 | implementer | M8 Arrangement draws the Set: track names, clip blocks, playhead | 81 tests; screenshot shows the MIDI clip at bar 1 and the playhead | cpal output |
 | 2026-12-12 | implementer | M4 cpal device probe and silent output stream | 82 tests; `ableton-cli audio-info` reports the missing card without a crash | M8 recording |
+| 2026-12-12 | implementer | M7 tempo warp by resampling, `clip.warp` command | 85 tests; a 120 BPM click at 140 BPM lands within 5 ms | M7 markers |
 

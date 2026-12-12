@@ -229,7 +229,7 @@ pub fn read_wav(path: &Path) -> io::Result<Mixdown> {
 }
 
 /// Render one track: lay its clips on the timeline, apply gain and pan, then the device chain.
-pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
+pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
     mix.right.resize(frames, 0.0);
@@ -257,13 +257,23 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
         };
         let offset = (clip.start.max(0.0) * sample_rate as f64).round() as usize;
         let limit = (clip.length.max(0.0) * sample_rate as f64).round() as usize;
-        for frame in 0..clip_audio.frames().min(limit) {
+        // Warped audio reads its source faster or slower so its beats land on the Set grid.
+        let ratio = if clip.warp && clip.original_bpm > 0.0 {
+            tempo / clip.original_bpm
+        } else {
+            1.0
+        };
+        for frame in 0..limit {
+            let src = (frame as f64 * ratio).round() as usize;
+            if src >= clip_audio.frames() {
+                break;
+            }
             let out = offset + frame;
             if out >= frames {
                 break;
             }
-            mix.left[out] += clip_audio.left[frame] * track.volume * gl;
-            mix.right[out] += clip_audio.right[frame] * track.volume * gr;
+            mix.left[out] += clip_audio.left[src] * track.volume * gl;
+            mix.right[out] += clip_audio.right[src] * track.volume * gr;
         }
     }
     for device in &track.devices {
@@ -373,7 +383,7 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
         if !audible {
             continue;
         }
-        let part = render_track(track, frames, sample_rate);
+        let part = render_track(track, frames, sample_rate, set.state().tempo);
         for frame in 0..frames {
             out.left[frame] += part.left[frame];
             out.right[frame] += part.right[frame];
@@ -439,6 +449,52 @@ pub fn write_wav(path: &Path, mix: &Mixdown) -> io::Result<()> {
 mod tests {
     use super::*;
     use ableton_model::TrackKind;
+
+    #[test]
+    fn warped_audio_keeps_its_beats_on_the_grid() {
+        use ableton_model::TrackKind;
+        let dir = std::env::temp_dir().join("ableton-warp-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("click.wav");
+        let sr = 44_100u32;
+        let len = (1.2 * sr as f64) as usize;
+        let mut click = Mixdown::with_capacity(sr, len);
+        click.left.resize(len, 0.0);
+        click.right.resize(len, 0.0);
+        for beat in 0..3 {
+            let at = (beat as f64 * 0.5 * sr as f64) as usize;
+            for i in 0..441 {
+                click.left[at + i] = 0.8;
+                click.right[at + i] = 0.8;
+            }
+        }
+        write_wav(&path, &click).unwrap();
+
+        let mut set = LiveSet::new();
+        set.set_tempo(140.0).unwrap();
+        let track = set.add_track(TrackKind::Audio);
+        let clip = set.add_clip(track, "Click", 1.5).unwrap();
+        set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+            .unwrap();
+        set.set_clip_warp(clip, 120.0).unwrap();
+        let mix = render_set(&set, 1.2, sr);
+
+        let mut onsets = Vec::new();
+        let mut quiet = true;
+        for (i, x) in mix.left.iter().enumerate() {
+            if x.abs() > 0.3 && quiet {
+                onsets.push(i as f64 / sr as f64);
+                quiet = false;
+            }
+            if x.abs() < 0.05 {
+                quiet = true;
+            }
+        }
+        assert_eq!(onsets.len(), 3, "onsets: {onsets:?}");
+        for (got, want) in onsets.iter().zip([0.0, 0.4286, 0.8571]) {
+            assert!((got - want).abs() < 0.005, "click at {got}, want {want}");
+        }
+    }
 
     #[test]
     fn midi_clips_render_notes_at_their_positions() {
@@ -638,7 +694,7 @@ mod tests {
         let id = set.state().tracks[0].id;
         set.add_clip(id, "Test", 1.0).unwrap();
         let track = &set.state().tracks[0];
-        let mix = render_track(track, 100, SAMPLE_RATE);
+        let mix = render_track(track, 100, SAMPLE_RATE, 120.0);
         assert_eq!(mix.frames(), 100);
         assert_eq!(mix.peak(), 0.0);
         assert_eq!(set.state().tracks[0].kind, TrackKind::Audio);

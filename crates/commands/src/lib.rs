@@ -22,6 +22,7 @@ pub mod id {
     pub const CLIP_ADD: &str = "clip.add";
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
+    pub const CLIP_WARP: &str = "clip.warp";
     pub const CLIP_START: &str = "clip.start";
     pub const NOTE_ADD: &str = "note.add";
     pub const NOTE_REMOVE: &str = "note.remove";
@@ -177,6 +178,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Insert Clip",
         shortcut: "",
         section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_WARP,
+        label: "Warp Clip",
+        shortcut: "",
+        section: "Clip",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -524,6 +532,14 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .map_err(|_| "index must be a number".to_string())?;
             set.remove_note(clip, index).map_err(err)?;
             note(format!("note {index} removed"))
+        }
+        id::CLIP_WARP => {
+            let (clip, bpm) = split_id_text(arg)?;
+            let bpm: f64 = bpm
+                .parse()
+                .map_err(|_| "bpm must be a number".to_string())?;
+            set.set_clip_warp(clip, bpm).map_err(err)?;
+            note(format!("clip {clip} warped from {bpm} BPM"))
         }
         id::NOTE_QUANTIZE => {
             let (clip, grid) = split_id_text(arg)?;

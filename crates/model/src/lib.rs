@@ -64,6 +64,16 @@ pub struct Clip {
     pub source: Option<String>,
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// Play the audio at the Set tempo instead of its own tempo.
+    #[serde(default)]
+    pub warp: bool,
+    /// Tempo the audio was recorded at, in BPM.
+    #[serde(default = "default_bpm")]
+    pub original_bpm: f64,
+}
+
+fn default_bpm() -> f64 {
+    120.0
 }
 
 /// One device in a track's chain. Values are raw parameter values in the device's own units.
@@ -331,6 +341,8 @@ impl LiveSet {
                     color,
                     source: None,
                     notes: Vec::new(),
+                    warp: false,
+                    original_bpm: 120.0,
                 });
             }
             id
@@ -535,6 +547,30 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Turn warping on for a clip and record the tempo its audio was made at.
+    pub fn set_clip_warp(&mut self, clip_id: u64, original_bpm: f64) -> Result<(), ModelError> {
+        if !(20.0..=999.0).contains(&original_bpm) {
+            return Err(ModelError::BadTempo);
+        }
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.warp = true;
+                    clip.original_bpm = original_bpm;
+                }
+            }
+        });
+        Ok(())
+    }
+
     pub fn set_clip_source(
         &mut self,
         clip_id: u64,
@@ -715,6 +751,18 @@ mod tests {
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn warp_records_the_original_tempo() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        let clip = set.add_clip(track, "Loop", 4.0).unwrap();
+        set.set_clip_warp(clip, 100.0).unwrap();
+        let clip = &set.state().tracks[1].clips[0];
+        assert!(clip.warp);
+        assert_eq!(clip.original_bpm, 100.0);
+        assert!(set.set_clip_warp(clip.id, 5.0).is_err());
     }
 
     #[test]
