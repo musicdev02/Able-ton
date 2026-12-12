@@ -20,7 +20,7 @@ manual's description of each control.
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
-| 9 | Meld | v1: dual engines (6 of 24 osc types), per-engine filter, key tracking, glide, drive/limiter | see §1b | documented |
+| 9 | Meld | v2: dual engines (6 of 24 osc types), per-engine filter + ADSR + LFO + matrix, key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | stub | not started | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
@@ -174,7 +174,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 62 | Spectrum | analyser meter (passthrough audio) | Tilt bar |
 | 63 | External Audio Effect | outboard-loop staging gains (transparent headlessly) | 2 bars |
 | 64 | Impulse | one-shot slice voice over Start..Start+Length, like Simpler | instrument |
-| 65 | Meld | dual macro-oscillator engines (Basic/FM/Sub/Swarm/Noise Loop/Chip v1 types), per-engine one-pole filters, key tracking (0% = C3 drone), portamento glide, drive + limiter | instrument |
+| 65 | Meld | dual macro-oscillator engines (Basic/FM/Sub/Swarm/Noise Loop/Chip v1 types), per-engine one-pole filters + ADSR envelopes with release tails + sine LFOs (level/detune) + cross-engine matrix + link envelopes, key tracking (0% = C3 drone), portamento glide, drive + limiter | instrument |
 | 66 | Auto Shift | zero-crossing pitch estimate corrected to the nearest major-scale tone, dual-tap pitch/formant shifting, vibrato | 7 bars |
 | 67 | Roar | tone shelf into two shaper stages (12 curves) with all seven routings (Single/Serial/Parallel/Multi Band/Mid Side/Feedback/Delay), Blend, per-stage Amount, Bias, Feedback, optional color compensation | 11 bars |
 | 68 | Spectral Time | freezer loop (0.5 s capture, smoothed blend) feeding three-band delays with Tilt and per-repeat Shift ring modulation | 7 bars |

@@ -379,6 +379,23 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("Volume", "dB", -35.0, 6.0, 0.0),
     p("Glide", "ms", 0.0, 1000.0, 0.0),
     p("Key Track", "%", 0.0, 100.0, 100.0),
+    p("A Attack", "ms", 0.0, 2000.0, 5.0),
+    p("A Decay", "ms", 0.0, 4000.0, 100.0),
+    p("A Sustain", "%", 0.0, 100.0, 80.0),
+    p("A Release", "ms", 0.0, 4000.0, 100.0),
+    p("B Attack", "ms", 0.0, 2000.0, 5.0),
+    p("B Decay", "ms", 0.0, 4000.0, 100.0),
+    p("B Sustain", "%", 0.0, 100.0, 80.0),
+    p("B Release", "ms", 0.0, 4000.0, 100.0),
+    p("Link Envelopes", "", 0.0, 1.0, 0.0),
+    p("A LFO Rate", "Hz", 0.01, 20.0, 1.0),
+    p("A LFO Level", "%", 0.0, 100.0, 0.0),
+    p("A LFO Detune", "%", 0.0, 100.0, 0.0),
+    p("B LFO Rate", "Hz", 0.01, 20.0, 1.0),
+    p("B LFO Level", "%", 0.0, 100.0, 0.0),
+    p("B LFO Detune", "%", 0.0, 100.0, 0.0),
+    p("Matrix A->B", "%", 0.0, 100.0, 0.0),
+    p("Matrix B->A", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[

@@ -738,6 +738,23 @@ enum Voice {
         gain: f32,
         glide_ms: f32,
         key_track: f32,
+        a_atk: f32,
+        a_dec: f32,
+        a_sus: f32,
+        a_rel: f32,
+        b_atk: f32,
+        b_dec: f32,
+        b_sus: f32,
+        b_rel: f32,
+        link_env: bool,
+        a_lfo_rate: f32,
+        a_lfo_level: f32,
+        a_lfo_detune: f32,
+        b_lfo_rate: f32,
+        b_lfo_level: f32,
+        b_lfo_detune: f32,
+        matrix_ab: f32,
+        matrix_ba: f32,
     },
 }
 
@@ -821,6 +838,23 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             gain: db_gain(value(13)),
             glide_ms: value(14).clamp(0.0, 1000.0),
             key_track: value(15).clamp(0.0, 100.0),
+            a_atk: value(16).clamp(0.0, 2000.0),
+            a_dec: value(17).clamp(0.0, 4000.0),
+            a_sus: value(18).clamp(0.0, 100.0) / 100.0,
+            a_rel: value(19).clamp(0.0, 4000.0),
+            b_atk: value(20).clamp(0.0, 2000.0),
+            b_dec: value(21).clamp(0.0, 4000.0),
+            b_sus: value(22).clamp(0.0, 100.0) / 100.0,
+            b_rel: value(23).clamp(0.0, 4000.0),
+            link_env: value(24).round() > 0.5,
+            a_lfo_rate: value(25).clamp(0.01, 20.0),
+            a_lfo_level: value(26).clamp(0.0, 100.0) / 100.0,
+            a_lfo_detune: value(27).clamp(0.0, 100.0) / 100.0,
+            b_lfo_rate: value(28).clamp(0.01, 20.0),
+            b_lfo_level: value(29).clamp(0.0, 100.0) / 100.0,
+            b_lfo_detune: value(30).clamp(0.0, 100.0) / 100.0,
+            matrix_ab: value(31).clamp(0.0, 100.0) / 100.0,
+            matrix_ba: value(32).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -954,6 +988,19 @@ fn render_notes(
         let start = ((clip.start + note.start + note.duration * skip as f64 + groove).max(0.0) * sr)
             .round() as usize;
         let length = (note_len * sr).round() as usize;
+        // Meld notes ring out over their release segment past the note end.
+        let length = if let Voice::Meld {
+            a_rel,
+            b_rel,
+            link_env,
+            ..
+        } = voice
+        {
+            let rel = if link_env { a_rel } else { a_rel.max(b_rel) };
+            length + ((rel as f64 / 1000.0) * sr).round() as usize
+        } else {
+            length
+        };
         let freq = 440.0 * 2f64.powf((note.pitch as f64 - 69.0) / 12.0);
         // Meld key tracking: 100% follows the note, 0% pins to C3 (pitch 60).
         let base_freq = if let Voice::Meld { key_track, .. } = voice {
@@ -1129,6 +1176,23 @@ fn render_notes(
                     b_cutoff,
                     drive_db,
                     glide_ms,
+                    a_atk,
+                    a_dec,
+                    a_sus,
+                    a_rel,
+                    b_atk,
+                    b_dec,
+                    b_sus,
+                    b_rel,
+                    link_env,
+                    a_lfo_rate,
+                    a_lfo_level,
+                    a_lfo_detune,
+                    b_lfo_rate,
+                    b_lfo_level,
+                    b_lfo_detune,
+                    matrix_ab,
+                    matrix_ba,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -1145,22 +1209,72 @@ fn render_notes(
                     } else {
                         base_freq
                     };
-                    let fa = f_now * 2f64.powf(a_detune as f64 / 1200.0);
-                    let fb = f_now * 2f64.powf(b_detune as f64 / 1200.0);
+                    // Per-engine ADSR (attack/decay/sustain while held,
+                    // linear release tail past note_len after the note).
+                    let adsr = |t: f64, atk: f32, dec: f32, sus: f32, rel: f32| -> f32 {
+                        let (a, d, r) = (
+                            atk as f64 / 1000.0,
+                            dec as f64 / 1000.0,
+                            rel as f64 / 1000.0,
+                        );
+                        if t < a {
+                            if a <= 0.0 {
+                                1.0
+                            } else {
+                                (t / a) as f32
+                            }
+                        } else if t < a + d {
+                            if d <= 0.0 {
+                                sus
+                            } else {
+                                (1.0 - (1.0 - sus as f64) * ((t - a) / d)) as f32
+                            }
+                        } else if t < note_len {
+                            sus
+                        } else if r <= 0.0 {
+                            0.0
+                        } else {
+                            (sus as f64 * (1.0 - (t - note_len) / r).max(0.0)) as f32
+                        }
+                    };
+                    let (ea, eb) = if link_env {
+                        let e = adsr(t, a_atk, a_dec, a_sus, a_rel);
+                        (e, e)
+                    } else {
+                        (
+                            adsr(t, a_atk, a_dec, a_sus, a_rel),
+                            adsr(t, b_atk, b_dec, b_sus, b_rel),
+                        )
+                    };
+                    let lfo_a = (TAU * a_lfo_rate as f64 * t).sin();
+                    let lfo_b = (TAU * b_lfo_rate as f64 * t).sin();
+                    let fa = f_now
+                        * 2f64
+                            .powf((a_detune as f64 + a_lfo_detune as f64 * 50.0 * lfo_a) / 1200.0);
+                    let fb = f_now
+                        * 2f64
+                            .powf((b_detune as f64 + b_lfo_detune as f64 * 50.0 * lfo_b) / 1200.0);
                     let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch);
                     let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch);
                     let aa = 1.0 - (-TAU * a_cutoff as f64 / sr).exp();
                     let ab = 1.0 - (-TAU * b_cutoff as f64 / sr).exp();
                     meld_lp_a += aa as f32 * (oa as f32 - meld_lp_a);
                     meld_lp_b += ab as f32 * (ob as f32 - meld_lp_b);
-                    let mixed = meld_lp_a * a_gain + meld_lp_b * b_gain;
+                    let level_a = a_gain
+                        * ea
+                        * (1.0 + a_lfo_level * lfo_a as f32 + matrix_ba * lfo_b as f32).max(0.0);
+                    let level_b = b_gain
+                        * eb
+                        * (1.0 + b_lfo_level * lfo_b as f32 + matrix_ab * lfo_a as f32).max(0.0);
+
+                    let mixed = meld_lp_a * level_a + meld_lp_b * level_b;
                     let g = db_gain(drive_db);
                     let driven = if drive_db > 0.0 {
                         (mixed * g).tanh() / g.sqrt().max(1.0)
                     } else {
                         mixed
                     };
-                    driven.clamp(-0.99, 0.99) * amp * env
+                    driven.clamp(-0.99, 0.99) * amp
                 }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
@@ -2537,6 +2651,112 @@ mod tests {
             "peak {}",
             driven.peak()
         );
+    }
+
+    #[test]
+    fn meld_adsr_lfo_link_and_matrix_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            // B quiet by default in these probes unless overridden.
+            state.values[9] = -35.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Sustain 0 with fast decay: late note is silent; sustain 100 sustains.
+        let decayed = build(&[(16, 5.0), (17, 50.0), (18, 0.0)]);
+        assert!(
+            peak(&decayed, 0.4, 0.5) < 0.01,
+            "decayed late {}",
+            peak(&decayed, 0.4, 0.5)
+        );
+        let sustained = build(&[(18, 100.0)]);
+        assert!(peak(&sustained, 0.4, 0.5) > 0.08);
+        // Release 500 ms rings past the 0.5 s note end; release 5 ms does not.
+        let ringing = build(&[(19, 500.0), (18, 100.0)]);
+        assert!(
+            peak(&ringing, 0.7, 0.9) > 0.03,
+            "release tail {}",
+            peak(&ringing, 0.7, 0.9)
+        );
+        let cut = build(&[(19, 5.0), (18, 100.0)]);
+        assert!(peak(&cut, 0.7, 0.9) < 0.01);
+        // LFO level 100% at 10 Hz: tremolo peaks half a period apart differ.
+        let lfo = build(&[(18, 100.0), (25, 10.0), (26, 100.0)]);
+        let crest = peak(&lfo, 0.22, 0.23);
+        let trough = peak(&lfo, 0.27, 0.28);
+        assert!(crest > trough * 2.5, "crest {crest} trough {trough}");
+        // No LFO: those windows are level.
+        let plain = build(&[(18, 100.0)]);
+        assert!(peak(&plain, 0.20, 0.25) < peak(&plain, 0.25, 0.30) * 1.5);
+        // Link envelopes: B sustain forced to A's 100% — late level doubles
+        // vs unlinked (B sustain 0), with B type sine at equal level.
+        let linked = build(&[
+            (5, 0.0),
+            (9, 0.0),
+            (18, 100.0),
+            (22, 0.0),
+            (21, 50.0),
+            (24, 1.0),
+        ]);
+        let unlinked = build(&[
+            (5, 0.0),
+            (9, 0.0),
+            (18, 100.0),
+            (22, 0.0),
+            (21, 50.0),
+            (24, 0.0),
+        ]);
+        // RMS (not peak): B's morph peaks where A crosses zero, so peaks
+        // coincide but B adds measurable energy when linked.
+        let rms_at = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        assert!(
+            rms_at(&linked, 0.4, 0.5) > rms_at(&unlinked, 0.4, 0.5) * 1.15,
+            "linked late {} unlinked {}",
+            rms_at(&linked, 0.4, 0.5),
+            rms_at(&unlinked, 0.4, 0.5)
+        );
+        // Matrix A->B: A's LFO now also moves B's level (B audible at -35 dB
+        // base is too quiet; raise B level and compare buffers).
+        let with_matrix = build(&[
+            (5, 0.0),
+            (9, -6.0),
+            (18, 100.0),
+            (22, 100.0),
+            (25, 10.0),
+            (31, 100.0),
+        ]);
+        let without = build(&[(5, 0.0), (9, -6.0), (18, 100.0), (22, 100.0), (25, 10.0)]);
+        assert_ne!(with_matrix.left, without.left);
     }
 
     #[test]
