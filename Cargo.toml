@@ -7,6 +7,7 @@ members = [
     "crates/commands",
     "crates/audio",
     "crates/devices",
+    "crates/midi",
     "crates/app",
     "crates/xtask",
 ]
@@ -24,6 +25,7 @@ ableton-model = { path = "crates/model" }
 ableton-commands = { path = "crates/commands" }
 ableton-audio = { path = "crates/audio" }
 ableton-devices = { path = "crates/devices" }
+ableton-midi = { path = "crates/midi" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 egui = "0.31"

@@ -6,7 +6,7 @@
 use egui::{Align2, Color32, Context, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use ableton_audio::Transport;
-use ableton_model::LiveSet;
+use ableton_model::{ClipKind, LiveSet};
 use ableton_theme::{Theme, ThemeKind};
 
 use crate::geometry::{self, DetailPage, Regions, Screen};
@@ -1072,17 +1072,52 @@ impl Shell {
                         .get(t as usize)
                         .and_then(|track| track.clips.get(s as usize))
                 });
-                p.text(
-                    wave.center(),
-                    Align2::CENTER_CENTER,
-                    clip.map(|c| c.name.as_str()).unwrap_or("No clip selected"),
-                    FontId::proportional(m.font_body),
-                    if clip.is_some() {
-                        c.text
+                if let Some(clip) = clip {
+                    if clip.kind == ClipKind::Midi && !clip.notes.is_empty() {
+                        const TOP: u8 = 84;
+                        const BOTTOM: u8 = 48;
+                        let rows = (TOP - BOTTOM + 1) as f32;
+                        let len = clip.length.max(0.25);
+                        for pitch in (BOTTOM..=TOP).step_by(12) {
+                            let row = TOP.saturating_sub(pitch) as f32;
+                            let y = wave.top() + row / rows * wave.height();
+                            p.line_segment(
+                                [Pos2::new(wave.left(), y), Pos2::new(wave.right(), y)],
+                                Stroke::new(1.0_f32, c.line),
+                            );
+                        }
+                        for note in &clip.notes {
+                            if note.pitch < BOTTOM || note.pitch > TOP {
+                                continue;
+                            }
+                            let x = wave.left()
+                                + ((note.start / len).clamp(0.0, 1.0) as f32) * wave.width();
+                            let w = ((note.duration / len).clamp(0.0, 1.0) as f32) * wave.width();
+                            let row = TOP.saturating_sub(note.pitch) as f32;
+                            let rect = Rect::from_min_size(
+                                Pos2::new(x, wave.top() + row / rows * wave.height()),
+                                Vec2::new(w.max(3.0), (wave.height() / rows).max(3.0)),
+                            );
+                            p.rect_filled(rect, 1.0, c.accent);
+                        }
                     } else {
-                        c.text_disabled
-                    },
-                );
+                        p.text(
+                            wave.center(),
+                            Align2::CENTER_CENTER,
+                            &clip.name,
+                            FontId::proportional(m.font_body),
+                            c.text,
+                        );
+                    }
+                } else {
+                    p.text(
+                        wave.center(),
+                        Align2::CENTER_CENTER,
+                        "No clip selected",
+                        FontId::proportional(m.font_body),
+                        c.text_disabled,
+                    );
+                }
             }
             DetailPage::Device => {
                 let devices = self

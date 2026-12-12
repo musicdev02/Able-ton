@@ -1,0 +1,9 @@
+[package]
+name = "ableton-midi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ableton-model.workspace = true

@@ -22,6 +22,10 @@ impl App {
         shell.detail_page = args.detail;
         shell.detail_open = !args.no_detail;
         shell.info_open = !args.no_info;
+        if let Some((track, scene)) = args.select {
+            shell.selected = Some((track, scene));
+            shell.selected_track = track as usize;
+        }
         if let Some(path) = &args.set {
             match std::fs::read_to_string(path) {
                 Ok(text) => match LiveSet::from_json(&text) {

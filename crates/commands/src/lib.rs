@@ -23,6 +23,10 @@ pub mod id {
     pub const CLIP_REMOVE: &str = "clip.remove";
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_START: &str = "clip.start";
+    pub const NOTE_ADD: &str = "note.add";
+    pub const NOTE_REMOVE: &str = "note.remove";
+    pub const MIDI_IMPORT: &str = "midi.import";
+    pub const MIDI_EXPORT: &str = "midi.export";
     pub const SET_EXPORT: &str = "set.export";
     pub const EDIT_UNDO: &str = "edit.undo";
     pub const EDIT_REDO: &str = "edit.redo";
@@ -185,6 +189,34 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         section: "Clip View",
         scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::NOTE_ADD,
+        label: "Add Note",
+        shortcut: "",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::NOTE_REMOVE,
+        label: "Delete Note",
+        shortcut: "Delete",
+        section: "MIDI",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MIDI_IMPORT,
+        label: "Import MIDI File",
+        shortcut: "",
+        section: "File",
+        scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::MIDI_EXPORT,
+        label: "Export MIDI File",
+        shortcut: "",
+        section: "File",
+        scope: Scope::File,
     },
     CommandSpec {
         id: id::SET_EXPORT,
@@ -428,6 +460,47 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_clip(id).map_err(err)?;
             note(format!("removed clip {id}"))
         }
+        id::NOTE_ADD => {
+            let arg = arg.ok_or("note.add needs \"clip pitch start duration velocity\"")?;
+            let parts: Vec<&str> = arg.split_whitespace().collect();
+            if parts.len() != 5 {
+                return Err("note.add needs \"clip pitch start duration velocity\"".to_string());
+            }
+            let clip: u64 = parts[0]
+                .parse()
+                .map_err(|_| "clip must be a number".to_string())?;
+            let pitch: u8 = parts[1]
+                .parse()
+                .map_err(|_| "pitch must be 0-127".to_string())?;
+            let start: f64 = parts[2]
+                .parse()
+                .map_err(|_| "start must be a number".to_string())?;
+            let duration: f64 = parts[3]
+                .parse()
+                .map_err(|_| "duration must be a number".to_string())?;
+            let velocity: u8 = parts[4]
+                .parse()
+                .map_err(|_| "velocity must be 0-127".to_string())?;
+            set.add_note(
+                clip,
+                ableton_model::Note {
+                    pitch: pitch.min(127),
+                    start: start.max(0.0),
+                    duration: duration.max(0.0),
+                    velocity: velocity.clamp(1, 127),
+                },
+            )
+            .map_err(err)?;
+            note(format!("note added to clip {clip}"))
+        }
+        id::NOTE_REMOVE => {
+            let (clip, index) = split_id_text(arg)?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            set.remove_note(clip, index).map_err(err)?;
+            note(format!("note {index} removed"))
+        }
         id::CLIP_SOURCE => {
             let (clip, path) = split_id_text(arg)?;
             set.set_clip_source(clip, Some(path.to_string()))
@@ -449,7 +522,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.edit(|s| s.name = name);
             note("set renamed".to_string())
         }
-        id::SET_SAVE | id::SET_LOAD | id::SET_EXPORT => {
+        id::SET_SAVE | id::SET_LOAD | id::SET_EXPORT | id::MIDI_IMPORT | id::MIDI_EXPORT => {
             Err(format!("{command} is handled by the file layer"))
         }
         id::VIEW_SESSION
@@ -578,6 +651,19 @@ mod tests {
         apply(&mut set, id::CLIP_START, Some(&format!("{clip} 1.5"))).unwrap();
         assert_eq!(set.state().tracks[0].clips[0].start, 1.5);
         assert!(apply(&mut set, id::CLIP_START, Some(&format!("{clip} x"))).is_err());
+    }
+
+    #[test]
+    fn note_commands_change_a_midi_clip() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 4.0).unwrap();
+        apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60 0 1 100"))).unwrap();
+        apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 64 2 0.5 90"))).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].notes.len(), 2);
+        apply(&mut set, id::NOTE_REMOVE, Some(&format!("{clip} 0"))).unwrap();
+        assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
+        assert!(apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60"))).is_err());
     }
 
     #[test]

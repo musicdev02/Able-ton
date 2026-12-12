@@ -40,6 +40,15 @@ pub enum ClipKind {
     Midi,
 }
 
+/// One MIDI note. Times are in quarter notes from the clip start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub pitch: u8,
+    pub start: f64,
+    pub duration: f64,
+    pub velocity: u8,
+}
+
 /// One clip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
@@ -53,6 +62,8 @@ pub struct Clip {
     /// Path to a WAV file, or `None` for an empty clip.
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub notes: Vec<Note>,
 }
 
 /// One device in a track's chain. Values are raw parameter values in the device's own units.
@@ -167,6 +178,8 @@ pub enum ModelError {
     BadJson(String),
     DeviceNotFound(usize),
     ParamNotFound(usize),
+    NotAMidiClip(u64),
+    NoteNotFound(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -181,6 +194,8 @@ impl std::fmt::Display for ModelError {
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
+            Self::NotAMidiClip(id) => write!(f, "clip {id} is not a MIDI clip"),
+            Self::NoteNotFound(index) => write!(f, "note {index} not found"),
         }
     }
 }
@@ -315,6 +330,7 @@ impl LiveSet {
                     length,
                     color,
                     source: None,
+                    notes: Vec::new(),
                 });
             }
             id
@@ -411,6 +427,50 @@ impl LiveSet {
                 .and_then(|t| t.devices.get_mut(index))
             {
                 device.bypass = bypass;
+            }
+        });
+        Ok(())
+    }
+
+    pub fn add_note(&mut self, clip_id: u64, note: Note) -> Result<(), ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if clip.kind != ClipKind::Midi {
+            return Err(ModelError::NotAMidiClip(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.notes.push(note.clone());
+                    clip.notes
+                        .sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn remove_note(&mut self, clip_id: u64, index: usize) -> Result<(), ModelError> {
+        let clip = self
+            .state
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or(ModelError::ClipNotFound(clip_id))?;
+        if index >= clip.notes.len() {
+            return Err(ModelError::NoteNotFound(index));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.notes.remove(index);
+                }
             }
         });
         Ok(())

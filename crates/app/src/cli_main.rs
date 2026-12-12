@@ -21,6 +21,10 @@ Usage: ableton-cli <verb> [args]
                       offline render of a reference tone and print peak/RMS
   export <file.ablt> <out.wav> [seconds]
                       offline render of the whole Set through its devices
+  midi-import <file.ablt> <track-id> <in.mid>
+                      add a MIDI clip with the notes of the file
+  midi-export <file.ablt> <clip-id> <out.mid>
+                      write the notes of a clip as a standard MIDI file
 ";
 
 fn main() -> ExitCode {
@@ -132,6 +136,75 @@ fn main() -> ExitCode {
                 }
                 Err(err) => fail(&err.to_string()),
             }
+        }
+        "midi-import" => {
+            let (Some(set_path), Some(track), Some(file)) = (args.next(), args.next(), args.next())
+            else {
+                return usage();
+            };
+            let track: u64 = match track.parse() {
+                Ok(id) => id,
+                Err(_) => return fail("track id must be a number"),
+            };
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(err) => return fail(&format!("{file}: {err}")),
+            };
+            let notes = match ableton_midi::read(&bytes) {
+                Ok(notes) => notes,
+                Err(err) => return fail(&err.to_string()),
+            };
+            let mut set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            let length = notes
+                .iter()
+                .map(|n| n.start + n.duration)
+                .fold(4.0f64, f64::max);
+            let clip = match set.add_clip(track, &format!("MIDI ({})", file), length) {
+                Ok(clip) => clip,
+                Err(err) => return fail(&err.to_string()),
+            };
+            for note in &notes {
+                if let Err(err) = set.add_note(clip, note.clone()) {
+                    return fail(&err.to_string());
+                }
+            }
+            match write_set(PathBuf::from(&set_path), &set) {
+                Ok(()) => {
+                    println!("clip {clip}: {} notes from {file}", notes.len());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err),
+            }
+        }
+        "midi-export" => {
+            let (Some(set_path), Some(clip), Some(file)) = (args.next(), args.next(), args.next())
+            else {
+                return usage();
+            };
+            let clip: u64 = match clip.parse() {
+                Ok(id) => id,
+                Err(_) => return fail("clip id must be a number"),
+            };
+            let set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            let notes: Vec<_> = set
+                .state()
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .find(|c| c.id == clip)
+                .map(|c| c.notes.clone())
+                .unwrap_or_default();
+            if let Err(err) = std::fs::write(&file, ableton_midi::write(&notes)) {
+                return fail(&format!("{file}: {err}"));
+            }
+            println!("{file}: {} notes", notes.len());
+            ExitCode::SUCCESS
         }
         "check" => {
             println!("{} commands registered", cmd::COMMANDS.len());

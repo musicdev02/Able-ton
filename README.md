@@ -15,15 +15,19 @@ help pages, published screenshots and videos), and we write and own every line o
 
 ## Status
 
-Milestone **M0 — bootstrap**. The workspace builds, the theme tokens exist, the shell draws named
-regions, and a headless screenshot run produces a PNG.
+The shell, the Live Set model, the command registry and the offline audio engine are in place.
+The window draws tracks and clips from the Set, the Device view shows the device chain, the Clip
+view shows a piano roll for MIDI clips, and `ableton-cli` can build, edit, render and export a Set.
 
 | Milestone | State |
 |---|---|
 | M0 Bootstrap | done |
 | M1 Research catalogs | partial |
 | M2 Shell | done |
-| M3 Model and commands | in progress |
+| M3 Model and commands | done |
+| M4 Audio engine | partial (offline only) |
+| M5 Devices | partial (12 specs, 8 with DSP) |
+| M6 MIDI | partial (notes, piano roll, SMF) |
 | M3+ | not started |
 
 See [`docs/roadmap.md`](docs/roadmap.md) and [`able-ton-spec.md`](able-ton-spec.md).

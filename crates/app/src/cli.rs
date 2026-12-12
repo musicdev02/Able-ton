@@ -16,6 +16,7 @@ Usage: ableton [options]
   --no-detail            hide the detail view
   --no-info              hide the info view
   --set <file.ablt>      open this Live Set at start
+  --select <t>,<s>       select clip slot at track t, scene s (zero based)
   -h, --help             show this text
 ";
 
@@ -30,6 +31,7 @@ pub struct Args {
     pub no_detail: bool,
     pub no_info: bool,
     pub set: Option<PathBuf>,
+    pub select: Option<(u16, u16)>,
 }
 
 impl Default for Args {
@@ -44,6 +46,7 @@ impl Default for Args {
             no_detail: false,
             no_info: false,
             set: None,
+            select: None,
         }
     }
 }
@@ -126,6 +129,18 @@ impl Args {
                         _ => return Err(ParseError::BadValue { flag, value }),
                     };
                 }
+                "--select" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    let parsed = value
+                        .split_once(',')
+                        .and_then(|(t, s)| Some((t.parse::<u16>().ok()?, s.parse::<u16>().ok()?)));
+                    match parsed {
+                        Some((t, s)) => args.select = Some((t, s)),
+                        None => return Err(ParseError::BadValue { flag, value }),
+                    }
+                }
                 "--no-detail" => args.no_detail = true,
                 "--no-info" => args.no_info = true,
                 other => return Err(ParseError::Unknown(other.to_string())),
@@ -168,6 +183,15 @@ mod tests {
         let a = parse("--screenshot out/a.png --size 1920x1080").unwrap();
         assert_eq!(a.screenshot, Some(PathBuf::from("out/a.png")));
         assert_eq!((a.width, a.height), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn selection_is_parsed() {
+        assert_eq!(parse("--select 1,2").unwrap().select, Some((1, 2)));
+        assert!(matches!(
+            parse("--select 1").unwrap_err(),
+            ParseError::BadValue { .. }
+        ));
     }
 
     #[test]
