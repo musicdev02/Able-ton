@@ -133,6 +133,12 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 45 | Filter Delay | three-band feedback delays with per-band times (snapshot v1) | 5 bars |
 | 46 | Multiband Dynamics | per-band peak compression over the 200 Hz / 2 kHz split (snapshot v1) | 3 bars |
 | 47 | Pitch Hack | delay read time sawtooths with Depth, bending pitch | 3 bars |
+| 48 | Tension | Karplus-Strong plucked string, Position sets feedback decay | instrument |
+| 49 | Collision | brighter Karplus-Strong struck beam (shorter default ring) | instrument |
+| 50 | Electric | tine voice: fixed fundamental with inharmonic partials decaying at different rates | instrument |
+| 51 | Drift | saw through a low-pass with a sub-octave sine | instrument |
+| 52 | External Instrument | MIDI channel + return gain routing device (no local sound) | 2 bars |
+| 53 | Instrument Rack | chain host for instruments; playback descends to the first instrument in the chain | chain cells |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

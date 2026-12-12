@@ -275,6 +275,30 @@ pub const PITCHHACK_PARAMS: &[ParamSpec] = &[
     p("Dry/Wet", "%", 0.0, 100.0, 100.0),
 ];
 
+pub const TENSION_PARAMS: &[ParamSpec] = &[
+    p("Position", "%", 0.0, 100.0, 20.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const COLLISION_PARAMS: &[ParamSpec] = &[
+    p("Position", "%", 0.0, 100.0, 80.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const ELECTRIC_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+
+pub const DRIFT_PARAMS: &[ParamSpec] = &[
+    p("Cutoff", "Hz", 100.0, 12000.0, 4000.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[
+    p("Channel", "", 1.0, 16.0, 1.0),
+    p("Return Gain", "dB", -35.0, 6.0, 0.0),
+];
+
+pub const INSTRRACK_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -566,6 +590,42 @@ pub const DEVICES: &[DeviceSpec] = &[
         category: "Audio Effects",
         params: PITCHHACK_PARAMS,
     },
+    DeviceSpec {
+        id: "tension",
+        name: "Tension",
+        category: "Instruments",
+        params: TENSION_PARAMS,
+    },
+    DeviceSpec {
+        id: "collision",
+        name: "Collision",
+        category: "Instruments",
+        params: COLLISION_PARAMS,
+    },
+    DeviceSpec {
+        id: "electric",
+        name: "Electric",
+        category: "Instruments",
+        params: ELECTRIC_PARAMS,
+    },
+    DeviceSpec {
+        id: "drift",
+        name: "Drift",
+        category: "Instruments",
+        params: DRIFT_PARAMS,
+    },
+    DeviceSpec {
+        id: "extinstrument",
+        name: "External Instrument",
+        category: "Instruments",
+        params: EXTINSTRUMENT_PARAMS,
+    },
+    DeviceSpec {
+        id: "instrrack",
+        name: "Instrument Rack",
+        category: "Instruments",
+        params: INSTRRACK_PARAMS,
+    },
 ];
 
 pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
@@ -687,6 +747,7 @@ impl Processor {
             "filterdelay" => self.filterdelay(left, right, frames, sample_rate),
             "multibanddyn" => self.multibanddyn(left, right, frames, sample_rate),
             "pitchhack" => self.pitchhack(left, right, frames, sample_rate),
+            "instrrack" => self.rack(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames, sample_rate),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -1690,7 +1751,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 47);
+        assert_eq!(DEVICES.len(), 53);
     }
 
     #[test]

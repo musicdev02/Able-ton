@@ -710,71 +710,86 @@ enum Voice {
         detune: f32,
         gain: f32,
     },
+    Pluck {
+        feedback: f32,
+        gain: f32,
+    },
+    Electric {
+        gain: f32,
+    },
+    Drift {
+        cutoff: f32,
+        gain: f32,
+    },
 }
 
 fn voice_for(track: &Track) -> Voice {
-    for device in &track.devices {
-        let value = |i: usize| device.values.get(i).copied().unwrap_or(0.0);
-        match device.id.as_str() {
-            "simpler" => {
-                return Voice::Simpler {
-                    start: value(0).clamp(0.0, 100.0),
-                    end: value(1).clamp(0.0, 100.0),
-                    gain: db_gain(value(2)),
-                }
-            }
-            "drumrack" => {
-                return Voice::Drum {
-                    gain: db_gain(value(0)),
-                }
-            }
-            "drumsynth" => {
-                return Voice::DrumSynth {
-                    decay: value(0).clamp(0.01, 2.0),
-                    tone: value(1).clamp(40.0, 1000.0),
-                    gain: db_gain(value(2)),
-                    engine: value(3).round().clamp(0.0, 2.0) as u8,
-                }
-            }
-            "sampler" => {
-                return Voice::Sampler {
-                    start: value(0).clamp(0.0, 100.0),
-                    end: value(1).clamp(0.0, 100.0),
-                    loop_start: value(2).clamp(0.0, 100.0),
-                    gain: db_gain(value(3)),
-                }
-            }
-            "looplet" => {
-                return Voice::Looplet {
-                    heads: (value(0).round() as usize).clamp(1, 4),
-                    spread: value(1).clamp(0.0, 100.0),
-                    gain: db_gain(value(2)),
-                }
-            }
-            "operator" => {
-                return Voice::Operator {
-                    ratio: value(0).clamp(0.1, 10.0),
-                    index: value(1).clamp(0.0, 10.0),
-                    gain: db_gain(value(2)),
-                }
-            }
-            "wavetable" => {
-                return Voice::Wavetable {
-                    position: value(0).clamp(0.0, 100.0) / 100.0,
-                    gain: db_gain(value(1)),
-                }
-            }
-            "analog" => {
-                return Voice::Analog {
-                    wave: value(0).round().clamp(0.0, 2.0),
-                    detune: value(1).clamp(-100.0, 100.0),
-                    gain: db_gain(value(2)),
-                }
-            }
-            _ => {}
-        }
+    track
+        .devices
+        .iter()
+        .find_map(voice_from_device)
+        .unwrap_or(Voice::Sine)
+}
+
+fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
+    let value = |i: usize| device.values.get(i).copied().unwrap_or(0.0);
+    match device.id.as_str() {
+        "simpler" => Some(Voice::Simpler {
+            start: value(0).clamp(0.0, 100.0),
+            end: value(1).clamp(0.0, 100.0),
+            gain: db_gain(value(2)),
+        }),
+        "drumrack" => Some(Voice::Drum {
+            gain: db_gain(value(0)),
+        }),
+        "drumsynth" => Some(Voice::DrumSynth {
+            decay: value(0).clamp(0.01, 2.0),
+            tone: value(1).clamp(40.0, 1000.0),
+            gain: db_gain(value(2)),
+            engine: value(3).round().clamp(0.0, 2.0) as u8,
+        }),
+        "sampler" => Some(Voice::Sampler {
+            start: value(0).clamp(0.0, 100.0),
+            end: value(1).clamp(0.0, 100.0),
+            loop_start: value(2).clamp(0.0, 100.0),
+            gain: db_gain(value(3)),
+        }),
+        "looplet" => Some(Voice::Looplet {
+            heads: (value(0).round() as usize).clamp(1, 4),
+            spread: value(1).clamp(0.0, 100.0),
+            gain: db_gain(value(2)),
+        }),
+        "operator" => Some(Voice::Operator {
+            ratio: value(0).clamp(0.1, 10.0),
+            index: value(1).clamp(0.0, 10.0),
+            gain: db_gain(value(2)),
+        }),
+        "wavetable" => Some(Voice::Wavetable {
+            position: value(0).clamp(0.0, 100.0) / 100.0,
+            gain: db_gain(value(1)),
+        }),
+        "analog" => Some(Voice::Analog {
+            wave: value(0).round().clamp(0.0, 2.0),
+            detune: value(1).clamp(-100.0, 100.0),
+            gain: db_gain(value(2)),
+        }),
+        // Karplus-Strong plucked string (Tension) and struck beam (Collision):
+        // both are delay-loop voices; they differ in their default feedback.
+        "tension" | "collision" => Some(Voice::Pluck {
+            feedback: 0.99 - (value(0).clamp(0.0, 100.0) / 100.0) * 0.05,
+            gain: db_gain(value(1)),
+        }),
+        "electric" => Some(Voice::Electric {
+            gain: db_gain(value(0)),
+        }),
+        "drift" => Some(Voice::Drift {
+            cutoff: value(0).clamp(100.0, 12000.0),
+            gain: db_gain(value(1)),
+        }),
+        // Instrument Rack: descend into its chain for the first instrument.
+        "instrrack" => device.chain.iter().find_map(voice_from_device),
+        _ => None,
     }
-    Voice::Sine
 }
 
 fn db_gain(db: f32) -> f32 {
@@ -815,6 +830,9 @@ fn render_notes(
             Voice::Operator { gain, .. } => (0.0, 1.0, gain),
             Voice::Wavetable { gain, .. } => (0.0, 1.0, gain),
             Voice::Analog { gain, .. } => (0.0, 1.0, gain),
+            Voice::Pluck { gain, .. } => (0.0, 1.0, gain),
+            Voice::Electric { gain, .. } => (0.0, 1.0, gain),
+            Voice::Drift { gain, .. } => (0.0, 1.0, gain),
         };
         let note_len = note.duration.max(0.01) * span as f64;
         let groove = groove_offset(note_index, clip.groove_amount, step_sec);
@@ -823,6 +841,10 @@ fn render_notes(
         let length = (note_len * sr).round() as usize;
         let freq = 440.0 * 2f64.powf((note.pitch as f64 - 69.0) / 12.0);
         let amp = 0.2 * (note.velocity as f32 / 127.0) * gain;
+        // Per-note physical-model state (pluck line, drift low-pass).
+        let mut pluck_line: Vec<f32> = Vec::new();
+        let mut pluck_pos = 0usize;
+        let mut drift_lp = 0.0f32;
         for i in 0..length {
             let out = start + i;
             if out >= frames {
@@ -935,6 +957,39 @@ fn render_notes(
                     };
                     v as f32 * amp * env
                 }
+                Voice::Pluck { feedback, .. } => {
+                    if pluck_line.is_empty() {
+                        let n = ((sr / freq).round() as usize).clamp(1, sample_rate as usize);
+                        pluck_line = (0..n)
+                            .map(|k| {
+                                let h = splitmix64((note.pitch as u64) << 32 | k as u64);
+                                (((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
+                            })
+                            .collect();
+                    }
+                    let len = pluck_line.len();
+                    let cur = pluck_line[pluck_pos];
+                    let next = pluck_line[(pluck_pos + 1) % len];
+                    let v = feedback * 0.5 * (cur + next);
+                    pluck_line[pluck_pos] = v;
+                    pluck_pos = (pluck_pos + 1) % len;
+                    v * 2.0 * amp * env
+                }
+                Voice::Electric { .. } => {
+                    let ph = TAU * freq * i as f64 / sr;
+                    let t = i as f64 / sr;
+                    let v = ph.sin()
+                        + 0.6 * (ph * 3.9).sin() * (-4.0 * t).exp()
+                        + 0.3 * (ph * 8.9).sin() * (-9.0 * t).exp();
+                    (v / 1.9) as f32 * amp * env
+                }
+                Voice::Drift { cutoff, .. } => {
+                    let saw = 2.0 * (freq * i as f64 / sr).fract() - 1.0;
+                    let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+                    drift_lp += a as f32 * (saw as f32 - drift_lp);
+                    let sub = (TAU * freq * 0.5 * i as f64 / sr).sin();
+                    ((drift_lp as f64 + 0.5 * sub) / 1.5) as f32 * amp * env
+                }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
             mix.left[out] += sample * gain_l;
@@ -1007,6 +1062,9 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Operator { gain, .. } => gain,
         Voice::Wavetable { gain, .. } => gain,
         Voice::Analog { gain, .. } => gain,
+        Voice::Pluck { gain, .. } => gain,
+        Voice::Electric { gain, .. } => gain,
+        Voice::Drift { gain, .. } => gain,
     };
     for (position, &cum_position) in cum_sec.iter().enumerate() {
         let index = if clip.step_reverse {
@@ -2132,6 +2190,76 @@ mod tests {
         assert_eq!(slice_samples(&samples, 44_100, 0.1, 0.2).len(), 4410);
         assert!(slice_samples(&samples, 44_100, 9.0, 10.0).is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn pluck_electric_drift_and_instrrack_voices_sound() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |device: &str, values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state(device).unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b].iter().fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Tension plucks and decays: loud at the attack, quieter later.
+        let tension = build("tension", &[]);
+        assert!(peak(&tension, 0.0, 0.05) > 0.05);
+        assert!(peak(&tension, 0.8, 1.0) < peak(&tension, 0.0, 0.05));
+        assert!(tension.left.iter().all(|x| x.is_finite()));
+        let collision = build("collision", &[]);
+        assert!(collision.peak() > 0.05);
+        assert_ne!(collision.left, tension.left);
+        let electric = build("electric", &[]);
+        assert!(electric.peak() > 0.05);
+        assert_ne!(electric.left, tension.left);
+        let drift = build("drift", &[]);
+        assert!(drift.peak() > 0.05);
+        assert_ne!(drift.left, electric.left);
+        // Instrument Rack descends to the Operator inside it (FM differs
+        // from the plain sine an empty rack would give).
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "N", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        let mut rack = default_state("instrrack").unwrap();
+        let mut op = default_state("operator").unwrap();
+        op.values[1] = 5.0;
+        rack.chain.push(op);
+        set.add_device(track, rack).unwrap();
+        let racked = render_set(&set, 1.0, 44_100);
+        let plain = build("operator", &[(1, 0.0)]);
+        assert_ne!(racked.left, plain.left);
+        assert!(racked.peak() > 0.05);
     }
 
     #[test]
