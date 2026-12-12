@@ -1,7 +1,8 @@
 //! Named screen regions and their sizes.
 //!
-//! A region is either a fixed band or the rest of the space. The shell draws into these rects
-//! and tests assert them, so a layout change is visible in one place.
+//! The region tree follows `docs/live12/screens.md`: Control Bar at the top, Status Bar at the
+//! bottom, Info View above it, Browser on the left, and the view area with the detail view under
+//! it. The Session mixer is a band inside the view, below the scenes.
 
 use egui::{pos2, Rect, Vec2};
 
@@ -31,29 +32,47 @@ pub struct Regions {
     pub view: Rect,
     pub detail: Rect,
     pub info_view: Rect,
+    pub status_bar: Rect,
+    pub session_mixer: Rect,
 }
 
 /// Split a window into regions for the given metrics and toggles.
-pub fn layout(size: Vec2, m: &Metrics, detail_open: bool, info_open: bool) -> Regions {
-    let window = Rect::from_min_size(pos2(0.0, 0.0), size.max(Vec2::new(320.0, 240.0)));
+pub fn layout(
+    size: Vec2,
+    m: &Metrics,
+    browser_open: bool,
+    detail_open: bool,
+    info_open: bool,
+) -> Regions {
+    let window = Rect::from_min_size(pos2(0.0, 0.0), size.max(Vec2::new(320.0, 260.0)));
     let w = window.width();
     let h = window.height();
 
-    let bar_h = m.control_bar.min(h * 0.25);
+    let bar_h = m.control_bar.min(h * 0.2);
+    let status_h = m.status_bar.min(h * 0.1).max(14.0);
     let info_h = if info_open {
-        m.info_view.min(h * 0.25)
+        m.info_view.min(h * 0.2).max(24.0)
     } else {
         0.0
     };
+
     let control_bar = Rect::from_min_size(window.min, Vec2::new(w, bar_h));
+    let status_bar = Rect::from_min_size(
+        pos2(window.left(), window.bottom() - status_h),
+        Vec2::new(w, status_h),
+    );
     let info_view = Rect::from_min_size(
-        pos2(window.left(), window.bottom() - info_h),
+        pos2(window.left(), status_bar.top() - info_h),
         Vec2::new(w, info_h),
     );
 
     let body_top = control_bar.bottom();
     let body_bottom = info_view.top();
-    let browser_w = m.browser.min(w * 0.4);
+    let browser_w = if browser_open {
+        m.browser.min(w * 0.4)
+    } else {
+        0.0
+    };
     let browser = Rect::from_min_max(
         pos2(window.left(), body_top),
         pos2(window.left() + browser_w, body_bottom),
@@ -74,6 +93,12 @@ pub fn layout(size: Vec2, m: &Metrics, detail_open: bool, info_open: bool) -> Re
         pos2(work.right(), work.bottom()),
     );
 
+    let mixer_h = m.mixer.min(view.height() * 0.6);
+    let session_mixer = Rect::from_min_max(
+        pos2(view.left(), view.bottom() - mixer_h),
+        pos2(view.right(), view.bottom()),
+    );
+
     Regions {
         window,
         control_bar,
@@ -82,6 +107,8 @@ pub fn layout(size: Vec2, m: &Metrics, detail_open: bool, info_open: bool) -> Re
         view,
         detail,
         info_view,
+        status_bar,
+        session_mixer,
     }
 }
 
@@ -95,20 +122,37 @@ mod tests {
 
     #[test]
     fn reference_1920x1080() {
-        let r = layout(Vec2::new(1920.0, 1080.0), &m(), true, true);
+        let r = layout(Vec2::new(1920.0, 1080.0), &m(), true, true, true);
         assert_eq!(r.control_bar.height(), m().control_bar);
         assert_eq!(r.browser.width(), m().browser);
         assert_eq!(r.detail.height(), m().detail);
         assert_eq!(r.info_view.height(), m().info_view);
+        assert_eq!(r.status_bar.height(), m().status_bar);
         assert_eq!(r.view.left(), r.browser.right());
         assert_eq!(r.view.bottom(), r.detail.top());
-        assert_eq!(r.window.bottom(), r.info_view.bottom());
-        assert_eq!(r.view.width() + 0.0, r.work.width());
+        assert_eq!(r.detail.bottom(), r.info_view.top());
+        assert_eq!(r.info_view.bottom(), r.status_bar.top());
+        assert_eq!(r.status_bar.bottom(), r.window.bottom());
+    }
+
+    #[test]
+    fn mixer_sits_at_the_bottom_of_the_view() {
+        let r = layout(Vec2::new(1440.0, 900.0), &m(), true, true, false);
+        assert_eq!(r.session_mixer.bottom(), r.view.bottom());
+        assert_eq!(r.session_mixer.left(), r.view.left());
+        assert!(r.session_mixer.height() <= r.view.height() * 0.6);
+    }
+
+    #[test]
+    fn closed_browser_takes_no_space() {
+        let r = layout(Vec2::new(1440.0, 900.0), &m(), false, true, true);
+        assert_eq!(r.browser.width(), 0.0);
+        assert_eq!(r.work.left(), r.window.left());
     }
 
     #[test]
     fn closed_panels_take_no_space() {
-        let r = layout(Vec2::new(1280.0, 720.0), &m(), false, false);
+        let r = layout(Vec2::new(1280.0, 720.0), &m(), true, false, false);
         assert_eq!(r.detail.height(), 0.0);
         assert_eq!(r.info_view.height(), 0.0);
         assert_eq!(r.view.bottom(), r.work.bottom());
@@ -116,10 +160,11 @@ mod tests {
 
     #[test]
     fn regions_never_overlap_at_small_sizes() {
-        let r = layout(Vec2::new(320.0, 240.0), &m(), true, true);
+        let r = layout(Vec2::new(320.0, 260.0), &m(), true, true, true);
         assert!(r.browser.right() <= r.view.left() + 0.01);
         assert!(r.view.bottom() <= r.detail.top() + 0.01);
         assert!(r.detail.bottom() <= r.info_view.top() + 0.01);
-        assert!(r.control_bar.top() >= r.window.top());
+        assert!(r.info_view.bottom() <= r.status_bar.top() + 0.01);
+        assert!(r.control_bar.bottom() <= r.view.top() + 0.01);
     }
 }

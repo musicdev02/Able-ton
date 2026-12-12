@@ -1,22 +1,30 @@
-//! The main window shell: control bar, browser, view, detail view and info view.
+//! The main window shell, built from `docs/live12/screens.md`.
+//!
+//! Regions: Control Bar (nine sections), Browser, Session or Arrangement View, detail view,
+//! Info View, Status Bar. The Session mixer is a band inside the view, below the scenes.
 
-use egui::{Align2, Context, FontId, Painter, Rect, Stroke, Vec2};
+use egui::{Align2, Color32, Context, FontId, Painter, Pos2, Rect, Stroke, Vec2};
 
 use ableton_theme::{Theme, ThemeKind};
 
 use crate::geometry::{self, DetailPage, Regions, Screen};
+use crate::shortcuts::{self, Action};
 
-/// UI state of the shell. The model arrives in M3; until then this holds view state only.
+/// UI state of the shell. The Live Set model arrives in M3; until then this holds view state only.
 pub struct Shell {
     pub theme: Theme,
     pub screen: Screen,
     pub detail_page: DetailPage,
     pub detail_open: bool,
     pub info_open: bool,
+    pub mixer_open: bool,
+    pub browser_open: bool,
     pub playing: bool,
     pub recording: bool,
+    pub metronome: bool,
     pub tempo: f64,
     pub time: [u32; 4],
+    pub info_text: String,
 }
 
 impl Shell {
@@ -27,21 +35,27 @@ impl Shell {
             detail_page: DetailPage::Clip,
             detail_open: true,
             info_open: true,
+            mixer_open: true,
+            browser_open: true,
             playing: false,
             recording: false,
+            metronome: false,
             tempo: 120.0,
             time: [1, 1, 1, 0],
+            info_text: "Hover a control to see its name and a short description.".to_string(),
         }
     }
 
     pub fn ui(&mut self, ctx: &Context) {
         ableton_theme::apply(ctx, &self.theme);
+        self.handle_input(ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(self.theme.palette.window))
             .show(ctx, |ui| {
                 let regions = geometry::layout(
                     ui.max_rect().size(),
                     &self.theme.metrics,
+                    self.browser_open,
                     self.detail_open,
                     self.info_open,
                 );
@@ -51,21 +65,22 @@ impl Shell {
     }
 
     fn draw(&self, p: &Painter, r: &Regions) {
-        let m = &self.theme.metrics;
         let c = &self.theme.palette;
 
-        self.draw_control_bar(p, r, &m.control_bar);
+        self.draw_control_bar(p, r.control_bar);
 
-        p.rect_filled(r.browser, 0.0, c.panel);
-        p.line_segment(
-            [r.browser.right_top(), r.browser.right_bottom()],
-            Stroke::new(1.0_f32, c.line),
-        );
-        self.draw_browser(p, r.browser);
+        if self.browser_open {
+            p.rect_filled(r.browser, 0.0, c.panel);
+            p.line_segment(
+                [r.browser.right_top(), r.browser.right_bottom()],
+                Stroke::new(1.0_f32, c.line_strong),
+            );
+            self.draw_browser(p, r.browser);
+        }
 
         p.rect_filled(r.view, 0.0, c.window);
         match self.screen {
-            Screen::Session => self.draw_session(p, r.view),
+            Screen::Session => self.draw_session(p, r),
             Screen::Arrangement => self.draw_arrangement(p, r.view),
         }
 
@@ -73,7 +88,7 @@ impl Shell {
             p.rect_filled(r.detail, 0.0, c.panel);
             p.line_segment(
                 [r.detail.left_top(), r.detail.right_top()],
-                Stroke::new(1.0_f32, c.line),
+                Stroke::new(1.0_f32, c.line_strong),
             );
             self.draw_detail(p, r.detail);
         }
@@ -84,21 +99,90 @@ impl Shell {
                 [r.info_view.left_top(), r.info_view.right_top()],
                 Stroke::new(1.0_f32, c.line),
             );
-            let pos = r.info_view.left_center() + Vec2::new(10.0, 0.0);
             p.text(
-                pos,
+                r.info_view.left_center() + Vec2::new(12.0, 0.0),
                 Align2::LEFT_CENTER,
-                "Info View  ·  Hover a control to see its name and a short description.",
-                FontId::proportional(m.font_body),
+                &self.info_text,
+                FontId::proportional(self.theme.metrics.font_body),
                 c.text_dim,
             );
         }
+
+        self.draw_status_bar(p, r.status_bar);
     }
 
-    fn draw_control_bar(&self, p: &Painter, r: &Regions, bar_h: &f32) {
+    /// Read the bindings in `docs/live12/shortcuts.md` and apply the first match.
+    fn handle_input(&mut self, ctx: &Context) {
+        let pressed = ctx.input_mut(|i| {
+            let keys = [
+                (egui::Key::Tab, egui::Modifiers::NONE),
+                (egui::Key::Tab, egui::Modifiers::SHIFT),
+                (egui::Key::Questionmark, egui::Modifiers::SHIFT),
+                (egui::Key::Space, egui::Modifiers::NONE),
+                (egui::Key::F9, egui::Modifiers::NONE),
+                (egui::Key::O, egui::Modifiers::NONE),
+                (
+                    egui::Key::Num3,
+                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
+                ),
+                (
+                    egui::Key::Num4,
+                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
+                ),
+                (egui::Key::B, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+                (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+                (egui::Key::Comma, egui::Modifiers::CTRL),
+            ];
+            for (key, mods) in keys {
+                if i.consume_key(mods, key) {
+                    return shortcuts::action_for(key, mods);
+                }
+            }
+            None
+        });
+        if let Some(action) = pressed {
+            self.apply(action);
+        }
+    }
+
+    /// Apply one action. This is the only place that changes view state from a command.
+    pub fn apply(&mut self, action: Action) {
+        match action {
+            Action::ToggleView => {
+                self.screen = match self.screen {
+                    Screen::Session => Screen::Arrangement,
+                    Screen::Arrangement => Screen::Session,
+                };
+            }
+            Action::ToggleDetailPage => {
+                self.detail_page = match self.detail_page {
+                    DetailPage::Clip => DetailPage::Device,
+                    DetailPage::Device => DetailPage::Clip,
+                };
+            }
+            Action::ShowClipView => {
+                self.detail_page = DetailPage::Clip;
+                self.detail_open = true;
+            }
+            Action::ShowDeviceView => {
+                self.detail_page = DetailPage::Device;
+                self.detail_open = true;
+            }
+            Action::ToggleMixer => self.mixer_open = !self.mixer_open,
+            Action::ToggleBrowser => self.browser_open = !self.browser_open,
+            Action::ToggleInfoView => self.info_open = !self.info_open,
+            Action::TogglePlay => self.playing = !self.playing,
+            Action::ToggleRecord => self.recording = !self.recording,
+            Action::ToggleMetronome => self.metronome = !self.metronome,
+            Action::OpenSettings => {
+                self.info_text = "Settings are not built yet (M14).".to_string();
+            }
+        }
+    }
+
+    fn draw_control_bar(&self, p: &Painter, bar: Rect) {
         let c = &self.theme.palette;
         let m = &self.theme.metrics;
-        let bar = r.control_bar;
         p.rect_filled(bar, 0.0, c.chrome);
         p.line_segment(
             [bar.left_bottom(), bar.right_bottom()],
@@ -106,146 +190,281 @@ impl Shell {
         );
 
         let cy = bar.center().y;
-        let mut x = bar.left() + 14.0;
+        let mut x = bar.left() + 10.0;
+        let dim = FontId::proportional(m.font_body);
+        let body = FontId::proportional(m.font_label);
+        let mono = FontId::monospace(m.font_label);
 
-        // Transport: stop, play, record.
-        let square = Rect::from_center_size(egui::pos2(x + 7.0, cy), Vec2::new(11.0, 11.0));
-        p.rect_filled(square, 0.0, c.text);
+        // 1. Browser Options.
+        let icon = Rect::from_center_size(Pos2::new(x + 8.0, cy), Vec2::new(16.0, 14.0));
+        p.rect_stroke(
+            icon,
+            2.0,
+            Stroke::new(1.0_f32, c.text_dim),
+            egui::StrokeKind::Inside,
+        );
+        p.line_segment(
+            [
+                Pos2::new(icon.left() + 5.0, icon.top() + 2.0),
+                Pos2::new(icon.left() + 5.0, icon.bottom() - 2.0),
+            ],
+            Stroke::new(1.0_f32, c.text_dim),
+        );
         x += 26.0;
+        x = separator(p, x, bar, c.line);
 
-        let play_center = egui::pos2(x + 8.0, cy);
-        let play_color = if self.playing { c.play } else { c.text };
+        // 2. Tempo Settings and Metronome.
         p.add(egui::Shape::convex_polygon(
             vec![
-                play_center + Vec2::new(-5.0, -6.0),
-                play_center + Vec2::new(-5.0, 6.0),
-                play_center + Vec2::new(6.0, 0.0),
+                Pos2::new(x, cy - 6.0),
+                Pos2::new(x, cy + 6.0),
+                Pos2::new(x + 9.0, cy),
             ],
-            play_color,
+            c.text_dim,
             Stroke::NONE,
         ));
+        x += 16.0;
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            format!("{:.2}", self.tempo),
+            mono.clone(),
+            c.text,
+        );
+        x += 46.0;
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            "BPM",
+            dim.clone(),
+            c.text_dim,
+        );
+        x += 34.0;
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            "4/4",
+            body.clone(),
+            c.text,
+        );
         x += 30.0;
+        x = separator(p, x, bar, c.line);
 
-        let rec_center = egui::pos2(x + 7.0, cy);
+        // 3. Scale Settings.
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            "Scale Off",
+            dim.clone(),
+            c.text_dim,
+        );
+        x += 68.0;
+        x = separator(p, x, bar, c.line);
+
+        // 4. Follow and Arrangement Position.
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            "Follow",
+            dim.clone(),
+            c.text_dim,
+        );
+        x += 44.0;
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            format!(
+                "{} . {} . {} . {}",
+                self.time[0], self.time[1], self.time[2], self.time[3]
+            ),
+            mono.clone(),
+            c.text,
+        );
+        x += 92.0;
+        x = separator(p, x, bar, c.line);
+
+        // 5. Transport Controls.
+        p.rect_filled(
+            Rect::from_center_size(Pos2::new(x + 6.0, cy), Vec2::new(10.0, 10.0)),
+            0.0,
+            c.text,
+        );
+        x += 24.0;
+        let play = Pos2::new(x + 7.0, cy);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                play + Vec2::new(-5.0, -6.0),
+                play + Vec2::new(-5.0, 6.0),
+                play + Vec2::new(6.0, 0.0),
+            ],
+            if self.playing { c.play } else { c.text },
+            Stroke::NONE,
+        ));
+        x += 28.0;
         p.circle_filled(
-            rec_center,
+            Pos2::new(x + 6.0, cy),
             5.5,
             if self.recording { c.record } else { c.text_dim },
         );
+        x += 26.0;
+        x = separator(p, x, bar, c.line);
+
+        // 6. Automation and Capture MIDI.
+        p.circle_stroke(
+            Pos2::new(x + 6.0, cy),
+            5.5,
+            Stroke::new(1.0_f32, c.text_dim),
+        );
+        x += 20.0;
+        p.text(
+            Pos2::new(x, cy),
+            Align2::LEFT_CENTER,
+            "MIDI",
+            dim.clone(),
+            c.text_dim,
+        );
         x += 34.0;
-
-        // Position: bars.beats.sixteenths and time.
-        let pos = format!(
-            "{} . {} . {} . {}",
-            self.time[0], self.time[1], self.time[2], self.time[3]
-        );
         p.text(
-            egui::pos2(x, cy),
+            Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            pos,
-            FontId::monospace(m.font_label),
-            c.text,
-        );
-        x += 118.0;
-        p.text(
-            egui::pos2(x, cy),
-            Align2::LEFT_CENTER,
-            "00:00:00",
-            FontId::monospace(m.font_body),
+            "Automation",
+            dim.clone(),
             c.text_dim,
         );
-        x += 96.0;
+        x += 74.0;
+        x = separator(p, x, bar, c.line);
 
-        // Tempo and signature.
-        p.text(
-            egui::pos2(x, cy),
-            Align2::LEFT_CENTER,
-            format!("{:.2} BPM", self.tempo),
-            FontId::proportional(m.font_label),
-            c.accent,
+        // 7. Arrangement Loop Settings.
+        p.rect_stroke(
+            Rect::from_center_size(Pos2::new(x + 10.0, cy), Vec2::new(22.0, 12.0)),
+            2.0,
+            Stroke::new(1.0_f32, c.text_dim),
+            egui::StrokeKind::Inside,
         );
-        x += 112.0;
+        x += 30.0;
         p.text(
-            egui::pos2(x, cy),
+            Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            "4/4",
-            FontId::proportional(m.font_label),
-            c.text,
+            "Loop",
+            dim.clone(),
+            c.text_dim,
         );
+        x += 40.0;
+        separator(p, x, bar, c.line);
 
-        // Right side: view switcher and CPU.
-        let right = bar.right() - 12.0;
+        // 8. MIDI and CPU Settings.
+        let right_limit = bar.right() - 170.0;
+        let cpu_x = (x + 8.0).min(right_limit);
         p.text(
-            egui::pos2(right, cy),
-            Align2::RIGHT_CENTER,
+            Pos2::new(cpu_x, cy),
+            Align2::LEFT_CENTER,
             "CPU 5%",
-            FontId::proportional(m.font_body),
+            dim.clone(),
             c.text_dim,
         );
-        p.text(
-            egui::pos2(right - 74.0, cy),
-            Align2::RIGHT_CENTER,
-            match self.screen {
-                Screen::Session => "Session",
-                Screen::Arrangement => "Arrangement",
-            },
-            FontId::proportional(m.font_label),
-            c.accent,
+
+        // 9. View Selector.
+        let seg = Rect::from_center_size(Pos2::new(bar.right() - 84.0, cy), Vec2::new(150.0, 22.0));
+        p.rect_filled(seg, 3.0, c.recessed);
+        let half = seg.width() / 2.0;
+        let session = Rect::from_min_size(seg.min, Vec2::new(half, seg.height()));
+        let arrangement = Rect::from_min_size(
+            Pos2::new(seg.left() + half, seg.top()),
+            Vec2::new(half, seg.height()),
         );
-        let _ = bar_h;
+        let active = match self.screen {
+            Screen::Session => session,
+            Screen::Arrangement => arrangement,
+        };
+        p.rect_filled(active.shrink(2.0), 2.0, c.panel_alt);
+        p.text(
+            session.center(),
+            Align2::CENTER_CENTER,
+            "Session",
+            FontId::proportional(m.font_small),
+            if self.screen == Screen::Session {
+                c.text
+            } else {
+                c.text_dim
+            },
+        );
+        p.text(
+            arrangement.center(),
+            Align2::CENTER_CENTER,
+            "Arrangement",
+            FontId::proportional(m.font_small),
+            if self.screen == Screen::Arrangement {
+                c.text
+            } else {
+                c.text_dim
+            },
+        );
     }
 
     fn draw_browser(&self, p: &Painter, area: Rect) {
         let c = &self.theme.palette;
         let m = &self.theme.metrics;
-        let mut y = area.top() + 10.0;
+        let mut y = area.top() + 12.0;
         let x = area.left() + 12.0;
 
         p.text(
-            egui::pos2(x, y + 6.0),
-            Align2::LEFT_CENTER,
+            Pos2::new(x, y),
+            Align2::LEFT_TOP,
             "Sounds",
             FontId::proportional(m.font_label + 1.0),
             c.text,
         );
-        y += 24.0;
+        y += 22.0;
 
-        // Filter chips.
-        let mut cx = x;
-        for label in ["All", "Drums", "Bass"] {
-            let w = 34.0;
-            let chip = Rect::from_min_size(egui::pos2(cx, y), Vec2::new(w, 17.0));
-            p.rect_filled(chip, 3.0, c.panel_alt);
-            p.text(
-                chip.center(),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(m.font_small),
-                c.text_dim,
-            );
-            cx += w + 6.0;
-        }
-        y += 28.0;
+        let search = Rect::from_min_size(Pos2::new(x, y), Vec2::new(area.width() - 24.0, 20.0));
+        p.rect_filled(search, 3.0, c.recessed);
+        p.rect_stroke(
+            search,
+            3.0,
+            Stroke::new(1.0_f32, c.line),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            search.left_center() + Vec2::new(7.0, 0.0),
+            Align2::LEFT_CENTER,
+            "Search",
+            FontId::proportional(m.font_small),
+            c.text_disabled,
+        );
+        y += 30.0;
 
         let rows = [
             ("Collections", 0),
             ("Sounds", 0),
-            ("  Instruments", 1),
             ("  Drums", 1),
+            ("  Instruments", 1),
             ("  Audio Effects", 1),
             ("  MIDI Effects", 1),
             ("  Max for Live", 1),
-            ("  Plug-ins", 1),
+            ("  Plug-Ins", 1),
             ("Samples", 0),
             ("Clips", 0),
             ("Packs", 0),
             ("User Library", 0),
             ("Current Project", 0),
+            ("Cloud", 0),
+            ("Tuning", 0),
+            ("Groove Pool", 0),
         ];
         for (label, depth) in rows {
             let indent = x + depth as f32 * 12.0;
+            if depth == 0 && y + 16.0 < area.bottom() {
+                p.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(area.left() + 2.0, y),
+                        Vec2::new(area.width() - 4.0, 18.0),
+                    ),
+                    2.0,
+                    c.panel,
+                );
+            }
             p.text(
-                egui::pos2(indent, y + 7.0),
+                Pos2::new(indent, y + 6.0),
                 Align2::LEFT_CENTER,
                 label,
                 FontId::proportional(m.font_body),
@@ -255,94 +474,189 @@ impl Shell {
         }
     }
 
-    fn draw_session(&self, p: &Painter, area: Rect) {
+    fn draw_session(&self, p: &Painter, r: &Regions) {
         let c = &self.theme.palette;
         let m = &self.theme.metrics;
+        let area = r.view;
+        let mixer_h = if self.mixer_open {
+            r.session_mixer.height()
+        } else {
+            0.0
+        };
+        let scenes_bottom = area.bottom() - mixer_h;
+        let grid_w = (area.width() - m.master_width).max(0.0);
+        let track_w = m.track_width.max(44.0);
+        let columns = ((grid_w / track_w).floor() as usize).clamp(1, 64);
+        let slot_h = m.clip_slot.max(24.0);
         let header_h = m.track_header;
-        let track_w = m.track_width;
-        let master_w = m.master_width;
-        let grid_w = (area.width() - master_w).max(0.0);
-        let columns = ((grid_w / track_w).floor() as usize).clamp(1, 12);
 
-        p.rect_filled(area, 0.0, c.window);
+        let rows = (((scenes_bottom - area.top() - header_h - 20.0) / slot_h).floor() as usize)
+            .clamp(1, 64);
 
         for col in 0..columns {
             let x0 = area.left() + col as f32 * track_w;
+            let color = c.track[col % c.track.len()];
+
             let header =
-                Rect::from_min_size(egui::pos2(x0, area.top()), Vec2::new(track_w, header_h));
+                Rect::from_min_size(Pos2::new(x0, area.top()), Vec2::new(track_w, header_h));
             p.rect_filled(header, 0.0, c.panel_alt);
             p.rect_filled(
                 Rect::from_min_size(header.min, Vec2::new(track_w, 3.0)),
                 0.0,
-                c.track[col % c.track.len()],
+                color,
+            );
+            p.text(
+                header.left_top() + Vec2::new(7.0, 12.0),
+                Align2::LEFT_CENTER,
+                format!("{} Audio", col + 1),
+                FontId::proportional(m.font_small),
+                c.text,
             );
             p.line_segment(
                 [header.right_top(), header.right_bottom()],
                 Stroke::new(1.0_f32, c.line),
             );
-            p.text(
-                header.center() + Vec2::new(0.0, 2.0),
-                Align2::CENTER_CENTER,
-                format!("{} Audio", col + 1),
-                FontId::proportional(m.font_small),
-                c.text,
-            );
-            if col == 0 {
-                p.line_segment(
-                    [header.left_bottom(), header.right_bottom()],
-                    Stroke::new(2.0_f32, c.selection),
-                );
-            }
 
             let mut y = area.top() + header_h + 2.0;
-            for row in 0..8 {
+            for row in 0..rows {
                 let slot = Rect::from_min_size(
-                    egui::pos2(x0 + 2.0, y),
-                    Vec2::new(track_w - 4.0, m.clip_slot),
+                    Pos2::new(x0 + 2.0, y),
+                    Vec2::new(track_w - 4.0, slot_h - 2.0),
                 );
                 p.rect_filled(slot, 2.0, c.recessed);
-                if (row + col) % 5 == 0 {
-                    let clip = slot.shrink2(Vec2::new(2.0, 4.0));
-                    p.rect_filled(clip, 2.0, c.track[(col + row) % c.track.len()]);
+                if (row * 3 + col) % 7 == 0 && row < 10 {
+                    let clip = slot.shrink2(Vec2::new(3.0, 4.0));
+                    p.rect_filled(clip, 2.0, color.gamma_multiply(0.85));
                 }
-                y += m.clip_slot + 2.0;
+                y += slot_h;
+            }
+
+            // Track Status field, then the mixer strip.
+            let status = Rect::from_min_size(
+                Pos2::new(x0 + 2.0, scenes_bottom - 18.0),
+                Vec2::new(track_w - 4.0, 16.0),
+            );
+            p.rect_filled(status, 2.0, c.panel);
+            if self.mixer_open {
+                let strip = Rect::from_min_max(
+                    Pos2::new(x0, scenes_bottom),
+                    Pos2::new(x0 + track_w, area.bottom()),
+                );
+                self.draw_channel(p, strip, color, false);
             }
         }
 
-        // Master column.
-        let master = Rect::from_min_max(
-            egui::pos2(area.left() + grid_w, area.top()),
-            egui::pos2(area.right(), area.bottom()),
+        // Main column: scene launch buttons and scene numbers.
+        let main = Rect::from_min_max(
+            Pos2::new(area.left() + grid_w, area.top()),
+            Pos2::new(area.right(), area.bottom()),
         );
-        p.rect_filled(master, 0.0, c.panel);
+        p.rect_filled(main, 0.0, c.panel);
         p.line_segment(
-            [master.left_top(), master.left_bottom()],
+            [main.left_top(), main.left_bottom()],
             Stroke::new(1.0_f32, c.line_strong),
         );
         p.text(
-            master.center_top() + Vec2::new(0.0, header_h / 2.0),
+            Pos2::new(main.center().x, area.top() + header_h / 2.0),
             Align2::CENTER_CENTER,
-            "Master",
+            "Main",
             FontId::proportional(m.font_small),
             c.text,
         );
-        let fader = Rect::from_center_size(
-            egui::pos2(master.center().x, master.center().y + 40.0),
-            Vec2::new(6.0, 160.0),
-        );
-        p.rect_filled(fader, 2.0, c.meter_bg);
-        p.rect_filled(
-            Rect::from_min_size(
-                egui::pos2(fader.left() - 4.0, fader.center().y),
-                Vec2::new(14.0, 24.0),
-            ),
-            2.0,
-            c.text_dim,
+
+        let mut y = area.top() + header_h + 2.0;
+        for row in 0..rows {
+            let scene = Rect::from_min_size(
+                Pos2::new(main.left() + 6.0, y),
+                Vec2::new(main.width() - 12.0, slot_h - 2.0),
+            );
+            p.rect_filled(scene, 2.0, c.recessed);
+            let tri = Pos2::new(scene.left() + 12.0, scene.center().y);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    tri + Vec2::new(-4.0, -5.0),
+                    tri + Vec2::new(-4.0, 5.0),
+                    tri + Vec2::new(5.0, 0.0),
+                ],
+                c.text_dim,
+                Stroke::NONE,
+            ));
+            p.text(
+                Pos2::new(scene.right() - 6.0, scene.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{}", row + 1),
+                FontId::proportional(m.font_small),
+                c.text_disabled,
+            );
+            y += slot_h;
+        }
+
+        if self.mixer_open {
+            let strip = Rect::from_min_max(
+                Pos2::new(main.left(), scenes_bottom),
+                Pos2::new(main.right(), area.bottom()),
+            );
+            self.draw_channel(p, strip.shrink2(Vec2::new(4.0, 0.0)), c.text_dim, true);
+        }
+    }
+
+    fn draw_channel(&self, p: &Painter, strip: Rect, color: Color32, main: bool) {
+        let c = &self.theme.palette;
+        p.rect_filled(strip, 0.0, c.panel);
+        p.line_segment(
+            [strip.left_top(), strip.right_top()],
+            Stroke::new(1.0_f32, c.line_strong),
         );
 
-        let ruler =
-            Rect::from_min_size(egui::pos2(area.left(), area.top()), Vec2::new(grid_w, 16.0));
-        let _ = ruler;
+        let inner = strip.shrink2(Vec2::new(5.0, 6.0));
+        let meter = Rect::from_min_size(
+            Pos2::new(inner.left(), inner.top()),
+            Vec2::new(6.0, inner.height() - 46.0),
+        );
+        p.rect_filled(meter, 1.0, c.meter_bg);
+        let level = if main { 0.55 } else { 0.35 };
+        let filled = Rect::from_min_max(
+            Pos2::new(meter.left(), meter.bottom() - meter.height() * level),
+            meter.max,
+        );
+        p.rect_filled(filled, 1.0, color);
+
+        let fader = Rect::from_min_size(
+            Pos2::new(meter.right() + 6.0, inner.top()),
+            Vec2::new(6.0, inner.height() - 46.0),
+        );
+        p.rect_filled(fader, 2.0, c.meter_bg);
+        let handle = Rect::from_center_size(
+            Pos2::new(fader.center().x, fader.top() + fader.height() * 0.35),
+            Vec2::new(14.0, 10.0),
+        );
+        p.rect_filled(handle, 2.0, c.text_dim);
+
+        let pan = Pos2::new(fader.right() + 9.0, inner.top() + 10.0);
+        p.circle_stroke(pan, 6.0, Stroke::new(1.0_f32, c.text_dim));
+        p.circle_filled(pan, 2.0, c.text_dim);
+
+        let buttons_y = inner.bottom() - 20.0;
+        for (i, label) in ["M", "S", "R"].iter().enumerate() {
+            let bx = inner.left() + i as f32 * 18.0;
+            let button = Rect::from_min_size(Pos2::new(bx, buttons_y), Vec2::new(15.0, 14.0));
+            p.rect_filled(button, 2.0, c.panel_alt);
+            p.text(
+                button.center(),
+                Align2::CENTER_CENTER,
+                *label,
+                FontId::proportional(9.0),
+                c.text_dim,
+            );
+        }
+
+        p.text(
+            Pos2::new(inner.left(), inner.bottom() - 4.0),
+            Align2::LEFT_BOTTOM,
+            if main { "Main" } else { "A" },
+            FontId::proportional(9.0),
+            c.text_disabled,
+        );
     }
 
     fn draw_arrangement(&self, p: &Painter, area: Rect) {
@@ -350,24 +664,44 @@ impl Shell {
         let m = &self.theme.metrics;
         p.rect_filled(area, 0.0, c.window);
 
+        let overview_h = 16.0;
         let ruler_h = 24.0;
-        let track_h = 56.0;
+        let header_h = 26.0;
+        let drop_h = 34.0;
         let header_w = 190.0;
-        let ruler = Rect::from_min_size(area.min, Vec2::new(area.width(), ruler_h));
+
+        // Overview strip.
+        let overview = Rect::from_min_size(area.min, Vec2::new(area.width(), overview_h));
+        p.rect_filled(overview, 0.0, c.recessed);
+        p.rect_stroke(
+            Rect::from_min_size(
+                Pos2::new(area.left() + 40.0, overview.top() + 3.0),
+                Vec2::new(area.width() * 0.35, overview.height() - 6.0),
+            ),
+            2.0,
+            Stroke::new(1.0_f32, c.line_strong),
+            egui::StrokeKind::Inside,
+        );
+
+        // Beat-time ruler.
+        let ruler = Rect::from_min_size(
+            Pos2::new(area.left(), area.top() + overview_h),
+            Vec2::new(area.width(), ruler_h),
+        );
         p.rect_filled(ruler, 0.0, c.panel_alt);
         p.line_segment(
             [ruler.left_bottom(), ruler.right_bottom()],
             Stroke::new(1.0_f32, c.line),
         );
-        let mut bx = area.left() + header_w;
+        let mut bx = ruler.left() + header_w;
         let mut bar = 1;
-        while bx < area.right() {
+        while bx < ruler.right() {
             p.line_segment(
-                [egui::pos2(bx, ruler.top()), egui::pos2(bx, area.bottom())],
+                [Pos2::new(bx, ruler.top()), Pos2::new(bx, area.bottom())],
                 Stroke::new(1.0_f32, c.line),
             );
             p.text(
-                egui::pos2(bx + 4.0, ruler.center().y),
+                Pos2::new(bx + 4.0, ruler.center().y),
                 Align2::LEFT_CENTER,
                 format!("{bar}"),
                 FontId::proportional(m.font_small),
@@ -376,40 +710,63 @@ impl Shell {
             bx += 96.0;
             bar += 1;
         }
+
+        // Track headers and lanes.
+        let lanes_top = ruler.bottom() + header_h;
+        let mut y = lanes_top;
         for t in 0..5 {
-            let y = area.top() + ruler_h + t as f32 * track_h;
-            let header =
-                Rect::from_min_size(egui::pos2(area.left(), y), Vec2::new(header_w, track_h));
+            if y + 56.0 > area.bottom() - drop_h {
+                break;
+            }
+            let header = Rect::from_min_size(Pos2::new(area.left(), y), Vec2::new(header_w, 56.0));
             p.rect_filled(header, 0.0, c.panel);
-            p.line_segment(
-                [header.left_bottom(), header.right_bottom()],
-                Stroke::new(1.0_f32, c.line),
-            );
             p.text(
-                header.left_center() + Vec2::new(10.0, 0.0),
+                Pos2::new(header.left() + 10.0, header.top() + 14.0),
                 Align2::LEFT_CENTER,
                 if t == 0 { "1 Drums" } else { "Audio" },
                 FontId::proportional(m.font_body),
                 c.text,
             );
+            p.text(
+                Pos2::new(header.left() + 10.0, header.top() + 32.0),
+                Align2::LEFT_CENTER,
+                "-- dB",
+                FontId::proportional(m.font_small),
+                c.text_disabled,
+            );
             p.line_segment(
                 [
-                    egui::pos2(area.left(), y + track_h),
-                    egui::pos2(area.right(), y + track_h),
+                    Pos2::new(area.left(), y + 56.0),
+                    Pos2::new(area.right(), y + 56.0),
                 ],
                 Stroke::new(1.0_f32, c.line),
             );
+            y += 56.0;
         }
+
+        // Mixer drop area.
+        let drop = Rect::from_min_max(
+            Pos2::new(area.left(), area.bottom() - drop_h),
+            Pos2::new(area.right(), area.bottom()),
+        );
+        p.rect_filled(drop, 0.0, c.panel);
+        p.text(
+            drop.center(),
+            Align2::CENTER_CENTER,
+            "Drop an instrument or effect here to create a track",
+            FontId::proportional(m.font_small),
+            c.text_disabled,
+        );
     }
 
     fn draw_detail(&self, p: &Painter, area: Rect) {
         let c = &self.theme.palette;
         let m = &self.theme.metrics;
 
-        let mut x = area.left() + 10.0;
+        // Panel chooser: Clip and Device.
+        let mut x = area.left() + 8.0;
         for (page, label) in [(DetailPage::Clip, "Clip"), (DetailPage::Device, "Device")] {
-            let w = 58.0;
-            let tab = Rect::from_min_size(egui::pos2(x, area.top() + 4.0), Vec2::new(w, 20.0));
+            let tab = Rect::from_min_size(Pos2::new(x, area.top() + 5.0), Vec2::new(52.0, 20.0));
             if page == self.detail_page {
                 p.rect_filled(tab, 2.0, c.panel_alt);
                 p.line_segment(
@@ -428,38 +785,91 @@ impl Shell {
                     c.text_dim
                 },
             );
-            x += w + 4.0;
+            x += 56.0;
         }
 
         let body = Rect::from_min_max(
-            egui::pos2(area.left(), area.top() + 28.0),
-            egui::pos2(area.right(), area.bottom()),
+            Pos2::new(area.left(), area.top() + 30.0),
+            Pos2::new(area.right(), area.bottom()),
         );
         p.rect_filled(body, 0.0, c.recessed);
 
         match self.detail_page {
             DetailPage::Clip => {
-                p.text(
-                    body.left_top() + Vec2::new(12.0, 14.0),
-                    Align2::LEFT_TOP,
-                    "No clip selected",
-                    FontId::proportional(m.font_label),
-                    c.text_dim,
+                let panel = Rect::from_min_size(body.min, Vec2::new(230.0, body.height()));
+                p.rect_filled(panel, 0.0, c.panel);
+                p.line_segment(
+                    [panel.right_top(), panel.right_bottom()],
+                    Stroke::new(1.0_f32, c.line),
                 );
+                let fields = [
+                    ("Start", "1.1.1"),
+                    ("End", "5.1.1"),
+                    ("Loop", "On"),
+                    ("Signature", "4/4"),
+                    ("Groove", "None"),
+                    ("Scale", "Off"),
+                ];
+                let mut fy = panel.top() + 10.0;
+                for (label, value) in fields {
+                    p.text(
+                        Pos2::new(panel.left() + 10.0, fy + 6.0),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(m.font_body),
+                        c.text_dim,
+                    );
+                    p.text(
+                        Pos2::new(panel.right() - 10.0, fy + 6.0),
+                        Align2::RIGHT_CENTER,
+                        value,
+                        FontId::proportional(m.font_body),
+                        c.text,
+                    );
+                    fy += 22.0;
+                }
+
+                let editor = Rect::from_min_max(Pos2::new(panel.right(), body.top()), body.max);
+                let tabs = ["Sample", "Envelopes", "MPE"];
+                let mut tx = editor.left() + 10.0;
+                for (i, label) in tabs.iter().enumerate() {
+                    let tab = Rect::from_min_size(
+                        Pos2::new(tx, editor.top() + 6.0),
+                        Vec2::new(64.0, 18.0),
+                    );
+                    if i == 0 {
+                        p.rect_filled(tab, 2.0, c.panel_alt);
+                    }
+                    p.text(
+                        tab.center(),
+                        Align2::CENTER_CENTER,
+                        *label,
+                        FontId::proportional(m.font_small),
+                        if i == 0 { c.text } else { c.text_dim },
+                    );
+                    tx += 68.0;
+                }
                 let wave = Rect::from_min_max(
-                    body.left_top() + Vec2::new(12.0, 48.0),
-                    body.right_bottom() - Vec2::new(12.0, 12.0),
+                    Pos2::new(editor.left() + 10.0, editor.top() + 32.0),
+                    Pos2::new(editor.right() - 10.0, editor.bottom() - 10.0),
                 );
                 p.rect_filled(wave, 2.0, c.panel);
                 p.line_segment(
                     [wave.left_center(), wave.right_center()],
                     Stroke::new(1.0_f32, c.line),
                 );
+                p.text(
+                    wave.center(),
+                    Align2::CENTER_CENTER,
+                    "No clip selected",
+                    FontId::proportional(m.font_body),
+                    c.text_disabled,
+                );
             }
             DetailPage::Device => {
                 let chain = Rect::from_min_size(
-                    body.left_top() + Vec2::new(12.0, 12.0),
-                    Vec2::new(140.0, 34.0),
+                    body.left_top() + Vec2::new(10.0, 10.0),
+                    Vec2::new(150.0, 40.0),
                 );
                 p.rect_filled(chain, 3.0, c.panel_alt);
                 p.text(
@@ -472,6 +882,41 @@ impl Shell {
             }
         }
     }
+
+    fn draw_status_bar(&self, p: &Painter, bar: Rect) {
+        let c = &self.theme.palette;
+        let m = &self.theme.metrics;
+        p.rect_filled(bar, 0.0, c.chrome);
+        p.line_segment(
+            [bar.left_top(), bar.right_top()],
+            Stroke::new(1.0_f32, c.line),
+        );
+        p.text(
+            bar.left_center() + Vec2::new(10.0, 0.0),
+            Align2::LEFT_CENTER,
+            "Able-ton 0.1.0 · shell only, no audio engine yet",
+            FontId::proportional(m.font_small),
+            c.text_dim,
+        );
+        p.text(
+            bar.right_center() - Vec2::new(10.0, 0.0),
+            Align2::RIGHT_CENTER,
+            "44.1 kHz · 512 samples",
+            FontId::proportional(m.font_small),
+            c.text_dim,
+        );
+    }
+}
+
+fn separator(p: &Painter, x: f32, bar: Rect, color: Color32) -> f32 {
+    p.line_segment(
+        [
+            Pos2::new(x, bar.top() + 10.0),
+            Pos2::new(x, bar.bottom() - 10.0),
+        ],
+        Stroke::new(1.0_f32, color),
+    );
+    x + 10.0
 }
 
 #[cfg(test)]
@@ -483,6 +928,7 @@ mod tests {
         let s = Shell::new(ThemeKind::Dark);
         assert_eq!(s.screen, Screen::Session);
         assert!(s.detail_open);
+        assert!(s.mixer_open);
         assert_eq!(s.tempo, 120.0);
     }
 }
