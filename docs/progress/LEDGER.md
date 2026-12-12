@@ -26,4 +26,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M7 tempo warp by resampling, `clip.warp` command | 85 tests; a 120 BPM click at 140 BPM lands within 5 ms | M7 markers |
 | 2026-12-12 | implementer | M9 volume automation: points, command, render, dB labels | 88 tests; a 0 to -60 dB fade renders silent at the end; CLI saves the lane | M9 racks |
 | 2026-12-12 | implementer | M9 pan and device parameter automation, envelope in Arrangement | 89 tests; pan sweeps left to right, Utility gain follows its lane; screenshot shows the line | M10 library |
+| 2026-12-12 | implementer | M10 folder index and search, `library` CLI verb | 91 tests; `library out .wav` finds 4 of 20 files | M10 Browser wiring |
 

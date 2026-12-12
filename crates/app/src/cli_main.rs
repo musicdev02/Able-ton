@@ -26,6 +26,8 @@ Usage: ableton-cli <verb> [args]
   midi-export <file.ablt> <clip-id> <out.mid>
                       write the notes of a clip as a standard MIDI file
   audio-info          print the default output device, or why there is none
+  library <dir> [query]
+                      list audio, MIDI and Set files under a folder
 ";
 
 fn main() -> ExitCode {
@@ -205,6 +207,24 @@ fn main() -> ExitCode {
                 return fail(&format!("{file}: {err}"));
             }
             println!("{file}: {} notes", notes.len());
+            ExitCode::SUCCESS
+        }
+        "library" => {
+            let Some(dir) = args.next() else {
+                return usage();
+            };
+            let query = args.next().unwrap_or_default();
+            let items = ableton_model::library::index(std::path::Path::new(&dir));
+            let found = ableton_model::library::search(&items, &query);
+            for item in &found {
+                println!(
+                    "{}\t{}\t{}",
+                    item.kind.label(),
+                    item.name,
+                    item.path.display()
+                );
+            }
+            println!("-- {} of {} items", found.len(), items.len());
             ExitCode::SUCCESS
         }
         "audio-info" => match ableton_audio::device::probe() {

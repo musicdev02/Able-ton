@@ -3,6 +3,8 @@
 //! Every change goes through [`LiveSet::edit`], which stores a snapshot for undo. That is our own
 //! format, not Ableton's `.als`; `.als` is read-only and arrives in M13.
 
+pub mod library;
+
 use serde::{Deserialize, Serialize};
 
 /// The kind of a track.
