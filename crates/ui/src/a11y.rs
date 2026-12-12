@@ -342,6 +342,19 @@ pub fn tree(shell: &Shell) -> Node {
                 }
             }
             detail = detail.child(devices);
+            if let Some(track) = track {
+                let mut macros = Node::new(Role::List, "Macros");
+                for mac in &track.macros {
+                    let node = if mac.is_button {
+                        Node::new(Role::Toggle, mac.name.clone()).pressed(mac.value > 0.5)
+                    } else {
+                        Node::new(Role::Slider, mac.name.clone())
+                            .value(format!("{:.0}%", mac.value.clamp(0.0, 1.0) * 100.0))
+                    };
+                    macros = macros.child(node);
+                }
+                detail = detail.child(macros);
+            }
         }
         root = root.child(detail);
     }

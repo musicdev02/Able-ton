@@ -480,7 +480,17 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
                 rest.parse::<usize>().ok().map(|param| (param, modulation))
             })
             .collect();
-        if lanes.is_empty() && modulation.is_empty() {
+        // Macros as modulators: a modulation targeted at `macro:<index>`
+        // drives every parameter mapped to that macro, through its curve.
+        let macro_modulation: Vec<(usize, &ableton_model::Modulation)> = track
+            .modulation
+            .iter()
+            .filter_map(|modulation| {
+                let rest = modulation.target.strip_prefix("macro:")?;
+                rest.parse::<usize>().ok().map(|mac| (mac, modulation))
+            })
+            .collect();
+        if lanes.is_empty() && modulation.is_empty() && macro_modulation.is_empty() {
             processor.process(&mut mix.left, &mut mix.right, sample_rate);
             continue;
         }
@@ -498,6 +508,23 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
                     *param,
                     modulation.min + (modulation.max - modulation.min) * amount,
                 );
+            }
+            for (mac, modulation) in &macro_modulation {
+                let wave = (TAU * modulation.rate_hz * t).sin() as f32;
+                let amount = (0.5 + 0.5 * wave * modulation.depth).clamp(0.0, 1.0);
+                let macro_value =
+                    (modulation.min + (modulation.max - modulation.min) * amount).clamp(0.0, 1.0);
+                for mapping in track
+                    .macro_mappings
+                    .iter()
+                    .filter(|m| m.macro_index == *mac && m.device == index)
+                {
+                    let shaped = macro_value.powf(mapping.curve as f32);
+                    processor.set_value(
+                        mapping.param,
+                        mapping.min + (mapping.max - mapping.min) * shaped,
+                    );
+                }
             }
             processor.process(
                 &mut mix.left[start..end],
@@ -804,6 +831,39 @@ mod tests {
         set.add_device(track, default_state("utility").unwrap())
             .unwrap();
         set.add_modulation(track, "device:0:0", 2.0, 1.0, -35.0, 0.0)
+            .unwrap();
+        let mix = render_set(&set, 1.0, 44_100);
+        let peak = |range: std::ops::Range<usize>| {
+            mix.left[range].iter().fold(0.0f32, |a, x| a.max(x.abs()))
+        };
+        let loud = peak(5_000..7_000);
+        let quiet = peak(16_000..18_000);
+        assert!(loud > quiet * 10.0, "loud {loud}, quiet {quiet}");
+    }
+
+    #[test]
+    fn a_macro_driven_by_a_modulator_moves_a_device_parameter() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hold", 4.0).unwrap();
+        set.add_note(
+            clip,
+            Note {
+                pitch: 69,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        set.add_device(track, default_state("utility").unwrap())
+            .unwrap();
+        set.add_macro(track, "Tone").unwrap();
+        set.map_macro(track, 0, 0, 0, -35.0, 0.0).unwrap();
+        // A 2 Hz modulator on macro:0 sweeps the macro 1 -> 0 -> 1.
+        set.add_modulation(track, "macro:0", 2.0, 1.0, 0.0, 1.0)
             .unwrap();
         let mix = render_set(&set, 1.0, 44_100);
         let peak = |range: std::ops::Range<usize>| {

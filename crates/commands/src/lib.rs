@@ -41,6 +41,8 @@ pub mod id {
     pub const MACRO_ADD: &str = "macro.add";
     pub const MACRO_MAP: &str = "macro.map";
     pub const MACRO_SET: &str = "macro.set";
+    pub const MACRO_BUTTON: &str = "macro.button";
+    pub const MACRO_MOVE: &str = "macro.move";
     pub const CLIP_START: &str = "clip.start";
     pub const NOTE_ADD: &str = "note.add";
     pub const NOTE_REMOVE: &str = "note.remove";
@@ -301,6 +303,20 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: id::MACRO_SET,
         label: "Set Macro Value",
+        shortcut: "",
+        section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MACRO_BUTTON,
+        label: "Macro Button",
+        shortcut: "",
+        section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::MACRO_MOVE,
+        label: "Move Macro",
         shortcut: "",
         section: "Racks",
         scope: Scope::Model,
@@ -875,8 +891,10 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
         }
         id::MACRO_MAP => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
-            let [track, mac, device, param, min, max] = parts.as_slice() else {
-                return Err("expected: track macro device param min max".to_string());
+            let (track, mac, device, param, min, max, curve) = match parts.as_slice() {
+                [t, m, d, p, lo, hi] => (*t, *m, *d, *p, *lo, *hi, None),
+                [t, m, d, p, lo, hi, c] => (*t, *m, *d, *p, *lo, *hi, Some(*c)),
+                _ => return Err("expected: track macro device param min max [curve]".to_string()),
             };
             let parse = |text: &str, what: &str| {
                 text.parse::<f32>()
@@ -894,13 +912,20 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let param: usize = param
                 .parse()
                 .map_err(|_| "param must be an index".to_string())?;
-            set.map_macro(
+            let curve = match curve {
+                Some(c) => c
+                    .parse::<f64>()
+                    .map_err(|_| "curve must be a number".to_string())?,
+                None => 1.0,
+            };
+            set.map_macro_curve(
                 track,
                 mac,
                 device,
                 param,
                 parse(min, "min")?,
                 parse(max, "max")?,
+                curve,
             )
             .map_err(err)?;
             note(format!(
@@ -923,6 +948,36 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .map_err(|_| "value must be a number".to_string())?;
             set.set_macro(track, mac, value).map_err(err)?;
             note(format!("macro {mac} = {value}"))
+        }
+        id::MACRO_BUTTON => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, mac, on] = parts.as_slice() else {
+                return Err("expected: track macro on|off".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let mac: usize = mac
+                .parse()
+                .map_err(|_| "macro must be an index".to_string())?;
+            set.set_macro_button(track, mac, parse_bool(on)?)
+                .map_err(err)?;
+            note(format!("macro {mac} button {}", parse_bool(on)?))
+        }
+        id::MACRO_MOVE => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, from, to] = parts.as_slice() else {
+                return Err("expected: track from to".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let from: usize = from
+                .parse()
+                .map_err(|_| "from must be an index".to_string())?;
+            let to: usize = to.parse().map_err(|_| "to must be an index".to_string())?;
+            set.move_macro(track, from, to).map_err(err)?;
+            note(format!("macro {from} moved to {to}"))
         }
         id::AUTOMATION_ADD => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
@@ -1423,6 +1478,34 @@ mod tests {
         assert_eq!(device.id, "clap:dev.example.gain");
         assert_eq!(device.source.as_deref(), Some("/tmp/stub.so"));
         assert!(apply(&mut set, id::DEVICE_ADD_PLUGIN, Some("x")).is_err());
+    }
+
+    #[test]
+    fn macro_button_move_and_curve_commands() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} utility"))).unwrap();
+        apply(&mut set, id::MACRO_ADD, Some(&format!("{track} Tone"))).unwrap();
+        apply(&mut set, id::MACRO_ADD, Some(&format!("{track} Space"))).unwrap();
+        apply(
+            &mut set,
+            id::MACRO_MAP,
+            Some(&format!("{track} 0 0 0 -35 0 2")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[1].macro_mappings[0].curve, 2.0);
+        apply(&mut set, id::MACRO_SET, Some(&format!("{track} 0 0.5"))).unwrap();
+        let gain = set.state().tracks[1].devices[0].values[0];
+        assert!((gain - (-35.0 + 35.0 * 0.25)).abs() < 0.01, "{gain}");
+        assert_eq!(
+            apply(&mut set, id::MACRO_BUTTON, Some(&format!("{track} 1 on"))).unwrap(),
+            "macro 1 button true"
+        );
+        assert!(set.state().tracks[1].macros[1].is_button);
+        apply(&mut set, id::MACRO_MOVE, Some(&format!("{track} 1 0"))).unwrap();
+        assert_eq!(set.state().tracks[1].macros[0].name, "Space");
+        assert_eq!(set.state().tracks[1].macro_mappings[0].macro_index, 1);
+        assert!(apply(&mut set, id::MACRO_MOVE, Some(&format!("{track} 0 9"))).is_err());
     }
 
     #[test]

@@ -18,16 +18,16 @@ Target names the milestone that would close the gap.
 | 3 | Drum Synth | Percussion instrument with more than 20 drum engines | gap | M5 |
 | 4 | Capture Automation | Turns recent control gestures into editable automation | gap | M9 |
 | 5 | Contextual Browsing | Load devices and swap presets from the device chain and the mixer | partial: Browser rows load audio/MIDI files onto a suitable track; loading from the device chain is pending | M10 |
-| 6 | Rack Macros | Up to 32 Macros per Rack | partial: a track holds any macro count, no 32 cap in the UI | M9 |
-| 7 | Mapping curves | Custom curve for each macro mapping | gap | M9 |
-| 8 | Macros as modulators | Macros can drive modulation targets | gap | M9 |
-| 9 | Macro buttons | Buttons for Macros | gap | M9 |
-| 10 | Macro order | Reorder Macros | gap | M9 |
+| 6 | Rack Macros | Up to 32 Macros per Rack | shipped: the model caps a track at 32 macros and the strip draws as many as fit | M9 |
+| 7 | Mapping curves | Custom curve for each macro mapping | shipped: each mapping carries a curve exponent applied before the sweep (`macro.map ... [curve]`) | M9 |
+| 8 | Macros as modulators | Macros can drive modulation targets | shipped: a modulation targeted at `macro:<index>` drives mapped parameters in the render | M9 |
+| 9 | Macro buttons | Buttons for Macros | shipped: button macros snap to 0/1, draw filled when on, and expose a toggle in the accessibility tree | M9 |
+| 10 | Macro order | Reorder Macros | shipped: `macro.move` reorders a track's macros and remaps its mappings | M9 |
 | 11 | Round Robin | Cycle notes through chains | gap | M9 |
 | 12 | Looplet | Layers and loops one sample with four playheads | gap | M5 |
 | 13 | Transient Shaper | Shapes attack and sustain separately | gap | M5 |
 | 14 | Clipper | Tames peaks or drives into soft clip | gap | M5 |
-| 15 | Envelope Clips | Automate and modulate effects on return tracks | gap | M9 |
+| 15 | Envelope Clips | Automate and modulate effects on return tracks | shipped: automation lanes on return tracks process the send bus in the render (clip-owned envelope clips remain a UI gap) | M9 |
 | 16 | Multiband Rack | New Rack type that splits by band | gap | M9 |
 | 17 | Mid-Side Rack | New Rack type that splits mid and side | gap | M9 |
 | 18 | Device Slots | Shows each track's devices in the mixer | shipped: mixer strips list device names when Device Slots are on in Settings | M2 |

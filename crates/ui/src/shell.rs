@@ -1987,18 +1987,22 @@ impl Shell {
                         Stroke::new(1.0_f32, c.line),
                     );
                     let mut mx = strip.left() + 8.0;
-                    for (index, mac) in macros.iter().take(8).enumerate() {
+                    for (index, mac) in macros.iter().enumerate() {
+                        if mx + 64.0 > strip.right() {
+                            break;
+                        }
                         let cell = Rect::from_min_size(
                             Pos2::new(mx, strip.top() + 4.0),
                             Vec2::new(64.0, strip_h - 8.0),
                         );
-                        p.rect_filled(cell, 2.0, c.panel);
+                        let button_on = mac.is_button && mac.value > 0.5;
+                        p.rect_filled(cell, 2.0, if button_on { c.accent } else { c.panel });
                         p.text(
                             cell.left_top() + Vec2::new(4.0, 9.0),
                             Align2::LEFT_CENTER,
                             format!("{} {}", index + 1, mac.name),
                             FontId::proportional(m.font_small),
-                            c.text_dim,
+                            if button_on { c.window } else { c.text_dim },
                         );
                         let bar = Rect::from_min_size(
                             Pos2::new(cell.left() + 4.0, cell.bottom() - 10.0),

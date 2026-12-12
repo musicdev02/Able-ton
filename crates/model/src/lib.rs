@@ -178,11 +178,18 @@ pub struct Modulation {
     pub max: f32,
 }
 
+fn default_curve() -> f64 {
+    1.0
+}
+
 /// One macro knob on a track. Value runs from 0 to 1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Macro {
     pub name: String,
     pub value: f32,
+    /// Draw and toggle this macro as a button (0 or 1) instead of a knob.
+    #[serde(default)]
+    pub is_button: bool,
 }
 
 /// A macro knob mapped to one device parameter over a range.
@@ -193,6 +200,10 @@ pub struct MacroMapping {
     pub param: usize,
     pub min: f32,
     pub max: f32,
+    /// Mapping curve exponent: the macro value is raised to this power
+    /// before it sweeps the parameter. 1.0 is linear.
+    #[serde(default = "default_curve")]
+    pub curve: f64,
 }
 
 fn default_input() -> String {
@@ -377,6 +388,8 @@ pub enum ModelError {
     BadPunch,
     BadRouting,
     WarpMarkerNotFound(usize),
+    TooManyMacros,
+    BadCurve,
 }
 
 impl std::fmt::Display for ModelError {
@@ -396,6 +409,8 @@ impl std::fmt::Display for ModelError {
             Self::BadPunch => write!(f, "punch needs 0 <= in < out"),
             Self::BadRouting => write!(f, "routing labels must not be empty"),
             Self::WarpMarkerNotFound(index) => write!(f, "warp marker {index} not found"),
+            Self::TooManyMacros => write!(f, "a track holds at most 32 macros"),
+            Self::BadCurve => write!(f, "mapping curve must be a positive number"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -858,10 +873,16 @@ impl LiveSet {
         }))
     }
 
-    /// Add a macro knob and return its index.
+    /// Add a macro knob and return its index. A track holds at most 32 macros.
     pub fn add_macro(&mut self, track_id: u64, name: &str) -> Result<usize, ModelError> {
-        if !self.state.tracks.iter().any(|t| t.id == track_id) {
-            return Err(ModelError::TrackNotFound(track_id));
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if track.macros.len() >= 32 {
+            return Err(ModelError::TooManyMacros);
         }
         Ok(self.edit(|s| {
             let track = s
@@ -872,12 +893,78 @@ impl LiveSet {
             track.macros.push(Macro {
                 name: name.to_string(),
                 value: 0.0,
+                is_button: false,
             });
             track.macros.len() - 1
         }))
     }
 
-    /// Map a macro to a device parameter. The macro sweeps the parameter from `min` to `max`.
+    /// Set whether a macro is drawn and toggled as a button.
+    pub fn set_macro_button(
+        &mut self,
+        track_id: u64,
+        index: usize,
+        is_button: bool,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if index >= track.macros.len() {
+            return Err(ModelError::MacroNotFound(index));
+        }
+        self.edit(|s| {
+            if let Some(mac) = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .and_then(|t| t.macros.get_mut(index))
+            {
+                mac.is_button = is_button;
+            }
+        });
+        Ok(())
+    }
+
+    /// Move a macro to a new position, remapping its mappings with it.
+    pub fn move_macro(&mut self, track_id: u64, from: usize, to: usize) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if from >= track.macros.len() {
+            return Err(ModelError::MacroNotFound(from));
+        }
+        if to >= track.macros.len() {
+            return Err(ModelError::MacroNotFound(to));
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                let mac = track.macros.remove(from);
+                track.macros.insert(to, mac);
+                // Rebuild the old-index to new-index permutation for mappings.
+                let mut order: Vec<usize> = (0..track.macros.len()).collect();
+                order.remove(from);
+                order.insert(to, from);
+                let mut remap = vec![0usize; order.len()];
+                for (new_index, old_index) in order.iter().enumerate() {
+                    remap[*old_index] = new_index;
+                }
+                for mapping in &mut track.macro_mappings {
+                    if mapping.macro_index < remap.len() {
+                        mapping.macro_index = remap[mapping.macro_index];
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Map a macro to a device parameter with a linear curve.
     pub fn map_macro(
         &mut self,
         track_id: u64,
@@ -887,6 +974,24 @@ impl LiveSet {
         min: f32,
         max: f32,
     ) -> Result<(), ModelError> {
+        self.map_macro_curve(track_id, macro_index, device, param, min, max, 1.0)
+    }
+
+    /// Map a macro to a device parameter. The macro sweeps the parameter from
+    /// `min` to `max` along a curve: value^curve normalized to 0..1.
+    pub fn map_macro_curve(
+        &mut self,
+        track_id: u64,
+        macro_index: usize,
+        device: usize,
+        param: usize,
+        min: f32,
+        max: f32,
+        curve: f64,
+    ) -> Result<(), ModelError> {
+        if curve <= 0.0 || !curve.is_finite() {
+            return Err(ModelError::BadCurve);
+        }
         let track = self
             .state
             .tracks
@@ -911,6 +1016,7 @@ impl LiveSet {
                     param,
                     min,
                     max,
+                    curve,
                 });
             }
         });
@@ -929,6 +1035,16 @@ impl LiveSet {
             return Err(ModelError::MacroNotFound(index));
         }
         let value = value.clamp(0.0, 1.0);
+        // Button macros snap to fully on or off.
+        let value = if track.macros[index].is_button {
+            if value >= 0.5 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            value
+        };
         self.edit(|s| {
             if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
                 if let Some(mac) = track.macros.get_mut(index) {
@@ -943,7 +1059,8 @@ impl LiveSet {
                 for mapping in mappings {
                     if let Some(device) = track.devices.get_mut(mapping.device) {
                         if let Some(slot) = device.values.get_mut(mapping.param) {
-                            *slot = mapping.min + (mapping.max - mapping.min) * value;
+                            let shaped = value.powf(mapping.curve as f32);
+                            *slot = mapping.min + (mapping.max - mapping.min) * shaped;
                         }
                     }
                 }
@@ -1675,6 +1792,50 @@ mod tests {
         .unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
         assert_eq!(set.state().tracks[1].clips[0].notes[0].pitch, 64);
+    }
+
+    #[test]
+    fn macro_cap_curve_button_and_reorder() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        for i in 0..32 {
+            set.add_macro(track, &format!("M{i}")).unwrap();
+        }
+        assert_eq!(set.add_macro(track, "M32"), Err(ModelError::TooManyMacros));
+        // Curve: value 0.5 with curve 2 shapes to 0.25 of the range.
+        let device = DeviceState {
+            id: "utility".to_string(),
+            name: "Utility".to_string(),
+            values: vec![0.0, 0.0, 100.0],
+            bypass: false,
+            chain: Vec::new(),
+            source: None,
+            state_hex: None,
+        };
+        set.add_device(track, device).unwrap();
+        set.map_macro_curve(track, 0, 0, 0, -35.0, 0.0, 2.0)
+            .unwrap();
+        assert_eq!(
+            set.map_macro_curve(track, 0, 0, 0, 0.0, 1.0, 0.0),
+            Err(ModelError::BadCurve)
+        );
+        set.set_macro(track, 0, 0.5).unwrap();
+        let gain = set.state().tracks[1].devices[0].values[0];
+        assert!((gain - (-35.0 + 35.0 * 0.25)).abs() < 0.01, "{gain}");
+        // Button macros snap.
+        set.set_macro_button(track, 1, true).unwrap();
+        set.set_macro(track, 1, 0.7).unwrap();
+        assert_eq!(set.state().tracks[1].macros[1].value, 1.0);
+        set.set_macro(track, 1, 0.2).unwrap();
+        assert_eq!(set.state().tracks[1].macros[1].value, 0.0);
+        // Reorder remaps: macro 0 (with the mapping) moves to index 2.
+        set.move_macro(track, 0, 2).unwrap();
+        let mapped = &set.state().tracks[1].macro_mappings[0];
+        assert_eq!(mapped.macro_index, 2);
+        assert_eq!(set.state().tracks[1].macros[2].name, "M0");
+        assert!(set.move_macro(track, 99, 0).is_err());
+        set.set_macro(track, 2, 1.0).unwrap();
+        assert_eq!(set.state().tracks[1].devices[0].values[0], 0.0);
     }
 
     #[test]
