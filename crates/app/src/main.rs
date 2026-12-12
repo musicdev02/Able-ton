@@ -45,6 +45,15 @@ impl App {
         if args.launch {
             shell.apply(ableton_ui::Action::LaunchSelected);
         }
+        if let Some(dir) = &args.library {
+            let items = ableton_model::library::index(std::path::Path::new(dir));
+            let found: Vec<_> = ableton_model::library::search(&items, &args.library_query)
+                .into_iter()
+                .cloned()
+                .collect();
+            shell.library_query = args.library_query.clone();
+            shell = shell.with_library(found);
+        }
         let audio = match ableton_audio::device::probe() {
             Ok(info) => format!("audio: {} {} Hz", info.name, info.sample_rate),
             Err(_) => "no audio device".to_string(),

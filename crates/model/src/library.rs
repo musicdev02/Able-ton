@@ -128,6 +128,22 @@ mod tests {
     }
 
     #[test]
+    fn a_thousand_items_index_under_a_second() {
+        let dir = temp_dir("thousand");
+        for i in 0..1000 {
+            std::fs::write(dir.join(format!("item{i:04}.wav")), b"x").unwrap();
+        }
+        let start = std::time::Instant::now();
+        let items = index(&dir);
+        let elapsed = start.elapsed();
+        assert_eq!(items.len(), 1000);
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "index took {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn kinds_come_from_the_extension() {
         assert_eq!(ItemKind::from_path(Path::new("a.WAV")), ItemKind::Audio);
         assert_eq!(ItemKind::from_path(Path::new("a.midi")), ItemKind::Midi);

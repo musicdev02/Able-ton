@@ -190,6 +190,13 @@ pub fn tree(shell: &Shell) -> Node {
                     .map(|name| Node::new(Role::ListItem, *name)),
             ),
         );
+        if !shell.library.is_empty() {
+            browser = browser.child(Node::new(Role::List, "User Library").children(
+                shell.library.iter().map(|item| {
+                    Node::new(Role::ListItem, item.name.clone()).value(item.kind.label())
+                }),
+            ));
+        }
         root = root.child(browser);
     }
 

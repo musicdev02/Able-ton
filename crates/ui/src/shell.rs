@@ -33,6 +33,8 @@ pub struct Shell {
     pub status: String,
     pub last_command: Option<&'static str>,
     pub set: LiveSet,
+    pub library: Vec<ableton_model::library::Item>,
+    pub library_query: String,
     pub dirty: bool,
     pub transport: Transport,
 }
@@ -59,6 +61,8 @@ impl Shell {
             status: "Able-ton 0.1.0 · 1 track · no audio engine yet".to_string(),
             last_command: None,
             set: LiveSet::new(),
+            library: Vec::new(),
+            library_query: String::new(),
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
         }
@@ -74,6 +78,12 @@ impl Shell {
         self.tempo = set.state().tempo;
         self.set = set;
         self.dirty = false;
+        self
+    }
+
+    /// Show library items in the Browser.
+    pub fn with_library(mut self, items: Vec<ableton_model::library::Item>) -> Self {
+        self.library = items;
         self
     }
 
@@ -658,6 +668,31 @@ impl Shell {
                 if depth == 0 { c.text } else { c.text_dim },
             );
             y += 19.0;
+        }
+
+        if !self.library.is_empty() && y + 20.0 < area.bottom() {
+            y += 6.0;
+            p.text(
+                Pos2::new(x, y),
+                Align2::LEFT_TOP,
+                format!("User Library · {}", self.library.len()),
+                FontId::proportional(m.font_small),
+                c.text_dim,
+            );
+            y += 18.0;
+            for item in self.library.iter().take(12) {
+                if y + 16.0 > area.bottom() {
+                    break;
+                }
+                p.text(
+                    Pos2::new(x + 4.0, y + 6.0),
+                    Align2::LEFT_CENTER,
+                    format!("{}  {}", item.kind.label(), item.name),
+                    FontId::proportional(m.font_small),
+                    c.text,
+                );
+                y += 17.0;
+            }
         }
     }
 
@@ -1545,6 +1580,23 @@ mod tests {
         s.advance(2.0);
         assert_eq!(s.time, [2, 1, 1, 0]);
         assert_eq!(seconds_text(61.0), "00:01:01");
+    }
+
+    #[test]
+    fn library_items_reach_the_browser_and_the_tree() {
+        let dir = std::env::temp_dir().join("ableton-ui-library");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("kick.wav");
+        std::fs::write(&path, b"x").unwrap();
+        let items = ableton_model::library::index(&dir);
+        let shell = Shell::new(ThemeKind::Dark).with_library(items);
+        assert_eq!(shell.library.len(), 1);
+        let dump = ableton_ui_a11y_dump(&shell);
+        assert!(dump.contains("kick.wav"), "{dump}");
+    }
+
+    fn ableton_ui_a11y_dump(shell: &Shell) -> String {
+        crate::a11y::tree(shell).dump()
     }
 
     #[test]

@@ -19,6 +19,8 @@ Usage: ableton [options]
   --select <t>,<s>       select clip slot at track t, scene s (zero based)
   --launch               launch the selected clip slot at start
   --a11y                 print the accessibility tree and exit
+  --library <dir>        index a folder and list it in the Browser
+  --library-query <text> filter the library list
   -h, --help             show this text
 ";
 
@@ -36,6 +38,8 @@ pub struct Args {
     pub select: Option<(u16, u16)>,
     pub launch: bool,
     pub a11y: bool,
+    pub library: Option<String>,
+    pub library_query: String,
 }
 
 impl Default for Args {
@@ -53,6 +57,8 @@ impl Default for Args {
             select: None,
             launch: false,
             a11y: false,
+            library: None,
+            library_query: String::new(),
         }
     }
 }
@@ -149,6 +155,17 @@ impl Args {
                 }
                 "--launch" => args.launch = true,
                 "--a11y" => args.a11y = true,
+                "--library" => {
+                    args.library = Some(
+                        it.next()
+                            .ok_or_else(|| ParseError::MissingValue(flag.clone()))?,
+                    );
+                }
+                "--library-query" => {
+                    args.library_query = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                }
                 "--no-detail" => args.no_detail = true,
                 "--no-info" => args.no_info = true,
                 other => return Err(ParseError::Unknown(other.to_string())),
