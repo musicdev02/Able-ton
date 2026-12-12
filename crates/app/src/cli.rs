@@ -14,6 +14,7 @@ Usage: ableton [options]
   --screen <session|arrangement>  start view (default session)
   --no-detail            hide the detail view
   --no-info              hide the info view
+  --set <file.ablt>      open this Live Set at start
   -h, --help             show this text
 ";
 
@@ -26,6 +27,7 @@ pub struct Args {
     pub screen: Screen,
     pub no_detail: bool,
     pub no_info: bool,
+    pub set: Option<PathBuf>,
 }
 
 impl Default for Args {
@@ -38,6 +40,7 @@ impl Default for Args {
             screen: Screen::Session,
             no_detail: false,
             no_info: false,
+            set: None,
         }
     }
 }
@@ -104,6 +107,12 @@ impl Args {
                         _ => return Err(ParseError::BadValue { flag, value }),
                     };
                 }
+                "--set" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    args.set = Some(PathBuf::from(value));
+                }
                 "--no-detail" => args.no_detail = true,
                 "--no-info" => args.no_info = true,
                 other => return Err(ParseError::Unknown(other.to_string())),
@@ -146,6 +155,12 @@ mod tests {
         let a = parse("--screenshot out/a.png --size 1920x1080").unwrap();
         assert_eq!(a.screenshot, Some(PathBuf::from("out/a.png")));
         assert_eq!((a.width, a.height), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn set_path_is_parsed() {
+        let a = parse("--set out/song.ablt").unwrap();
+        assert_eq!(a.set, Some(PathBuf::from("out/song.ablt")));
     }
 
     #[test]

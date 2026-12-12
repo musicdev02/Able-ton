@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/theme", "crates/ui", "crates/app", "crates/xtask"]
+members = [
+    "crates/theme",
+    "crates/ui",
+    "crates/model",
+    "crates/commands",
+    "crates/app",
+    "crates/xtask",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +18,10 @@ repository = "https://github.com/musicdev02/Able-ton"
 [workspace.dependencies]
 ableton-theme = { path = "crates/theme" }
 ableton-ui = { path = "crates/ui" }
+ableton-model = { path = "crates/model" }
+ableton-commands = { path = "crates/commands" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 egui = "0.31"
 eframe = { version = "0.31", default-features = false, features = [
     "glow",

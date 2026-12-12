@@ -27,6 +27,33 @@ pub enum Action {
     SelectTrack(u16),
 }
 
+impl Action {
+    /// The command id this action runs. Every id must exist in the registry.
+    pub fn id(self) -> &'static str {
+        use ableton_commands::id as c;
+        use Action::*;
+        match self {
+            ToggleView => c::VIEW_SESSION,
+            ToggleDetailPage => c::VIEW_DEVICE,
+            ShowClipView => c::VIEW_CLIP,
+            ShowDeviceView => c::VIEW_DEVICE,
+            ToggleMixer => c::VIEW_MIXER,
+            ToggleBrowser => c::VIEW_BROWSER,
+            ToggleInfoView => c::VIEW_INFO,
+            TogglePlay => c::TRANSPORT_PLAY,
+            ToggleRecord => c::TRANSPORT_RECORD,
+            ToggleMetronome => c::TRANSPORT_METRONOME,
+            OpenSettings => c::VIEW_SETTINGS,
+            ShowScreen(Screen::Session) => c::VIEW_SESSION,
+            ShowScreen(Screen::Arrangement) => c::VIEW_ARRANGEMENT,
+            SetDetailPage(DetailPage::Clip) => c::VIEW_CLIP,
+            SetDetailPage(DetailPage::Device) => c::VIEW_DEVICE,
+            SelectSlot { .. } => c::SLOT_SELECT,
+            SelectTrack(_) => c::TRACK_SELECT,
+        }
+    }
+}
+
 /// Map a key and its modifiers to an action, or `None`.
 pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
     use Action::*;
@@ -108,5 +135,34 @@ mod tests {
     fn unmapped_keys_do_nothing() {
         assert_eq!(action_for(Key::A, Modifiers::NONE), None);
         assert_eq!(action_for(Key::Num3, Modifiers::NONE), None);
+    }
+
+    #[test]
+    fn every_action_maps_to_a_registered_command() {
+        let actions = [
+            Action::ToggleView,
+            Action::ToggleDetailPage,
+            Action::ShowClipView,
+            Action::ShowDeviceView,
+            Action::ToggleMixer,
+            Action::ToggleBrowser,
+            Action::ToggleInfoView,
+            Action::TogglePlay,
+            Action::ToggleRecord,
+            Action::ToggleMetronome,
+            Action::OpenSettings,
+            Action::ShowScreen(Screen::Session),
+            Action::ShowScreen(Screen::Arrangement),
+            Action::SetDetailPage(DetailPage::Clip),
+            Action::SetDetailPage(DetailPage::Device),
+            Action::SelectSlot { track: 0, scene: 0 },
+            Action::SelectTrack(0),
+        ];
+        for action in actions {
+            assert!(
+                ableton_commands::find(action.id()).is_some(),
+                "missing command for {action:?}"
+            );
+        }
     }
 }

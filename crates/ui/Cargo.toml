@@ -7,4 +7,5 @@ repository.workspace = true
 
 [dependencies]
 ableton-theme.workspace = true
+ableton-commands.workspace = true
 egui.workspace = true

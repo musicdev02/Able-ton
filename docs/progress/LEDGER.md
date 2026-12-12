@@ -9,4 +9,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | observer | M1 catalogs from the Live 12 manual | 8 files, 739 lines; screens, geometry, menus, keys, theme, browser, clip view, devices | M2 shell |
 | 2026-12-12 | implementer | M2 shell layout against catalogs | Control Bar with nine sections, Status Bar, Session mixer band, Main column, shortcut map | M2 clicks |
 | 2026-12-12 | implementer | M2 click map | view selector, Clip/Device tabs and clip slots are clickable; 13 tests green | M3 model |
+| 2026-12-12 | implementer | M3 model, command registry, CLI, `--set`, `xtask headless` | 33 tests green; `ableton-cli` runs add-track, tempo, rename, show | M3 JSON channel |
 

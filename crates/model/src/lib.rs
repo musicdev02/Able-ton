@@ -1,0 +1,435 @@
+//! The Live Set model: tracks, clips, transport values, undo and the `.ablt` file format.
+//!
+//! Every change goes through [`LiveSet::edit`], which stores a snapshot for undo. That is our own
+//! format, not Ableton's `.als`; `.als` is read-only and arrives in M13.
+
+use serde::{Deserialize, Serialize};
+
+/// The kind of a track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackKind {
+    Audio,
+    Midi,
+    Return,
+    Group,
+    Main,
+}
+
+impl TrackKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "Audio",
+            Self::Midi => "MIDI",
+            Self::Return => "Return",
+            Self::Group => "Group",
+            Self::Main => "Main",
+        }
+    }
+
+    pub fn can_hold_clips(self) -> bool {
+        matches!(self, Self::Audio | Self::Midi)
+    }
+}
+
+/// The kind of a clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipKind {
+    Audio,
+    Midi,
+}
+
+/// One clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: u64,
+    pub name: String,
+    pub kind: ClipKind,
+    pub start: f64,
+    pub length: f64,
+    pub color: u8,
+}
+
+/// One track with its mixer values and clips.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: u64,
+    pub name: String,
+    pub kind: TrackKind,
+    pub color: u8,
+    pub volume: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub arm: bool,
+    pub clips: Vec<Clip>,
+}
+
+impl Track {
+    fn new(id: u64, name: String, kind: TrackKind, color: u8) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            color,
+            volume: 0.85,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            arm: false,
+            clips: Vec::new(),
+        }
+    }
+}
+
+/// The persisted part of a Set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetState {
+    pub name: String,
+    pub tempo: f64,
+    pub signature: (u8, u8),
+    pub tracks: Vec<Track>,
+    pub main: Track,
+    next_id: u64,
+}
+
+impl Default for SetState {
+    fn default() -> Self {
+        let mut state = Self {
+            name: "Untitled".to_string(),
+            tempo: 120.0,
+            signature: (4, 4),
+            tracks: Vec::new(),
+            main: Track::new(0, "Main".to_string(), TrackKind::Main, 7),
+            next_id: 1,
+        };
+        state.push_track(TrackKind::Audio);
+        state
+    }
+}
+
+impl SetState {
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn push_track(&mut self, kind: TrackKind) -> u64 {
+        let id = self.next_id();
+        let count = self.tracks.iter().filter(|t| t.kind == kind).count() + 1;
+        let name = format!("{count} {}", kind.label());
+        let color = self.tracks.len() as u8 % 8;
+        self.tracks.push(Track::new(id, name, kind, color));
+        id
+    }
+}
+
+/// A Set plus its undo and redo history.
+#[derive(Clone, Debug)]
+pub struct LiveSet {
+    state: SetState,
+    undo: Vec<SetState>,
+    redo: Vec<SetState>,
+}
+
+impl Default for LiveSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Errors from model edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelError {
+    TrackNotFound(u64),
+    ClipNotFound(u64),
+    TrackCannotHoldClips(TrackKind),
+    BadTempo,
+    BadJson(String),
+}
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TrackNotFound(id) => write!(f, "track {id} not found"),
+            Self::ClipNotFound(id) => write!(f, "clip {id} not found"),
+            Self::TrackCannotHoldClips(kind) => {
+                write!(f, "a {} track cannot hold clips", kind.label())
+            }
+            Self::BadTempo => write!(f, "tempo must be between 20 and 999"),
+            Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
+        }
+    }
+}
+
+impl LiveSet {
+    pub fn new() -> Self {
+        Self {
+            state: SetState::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    pub fn state(&self) -> &SetState {
+        &self.state
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Apply one edit and store a snapshot for undo. A no-op edit stores nothing.
+    pub fn edit<R>(&mut self, f: impl FnOnce(&mut SetState) -> R) -> R {
+        let before = self.state.clone();
+        let out = f(&mut self.state);
+        if self.state != before {
+            if self.undo.len() >= 200 {
+                self.undo.remove(0);
+            }
+            self.undo.push(before);
+            self.redo.clear();
+        }
+        out
+    }
+
+    pub fn undo(&mut self) -> bool {
+        match self.undo.pop() {
+            Some(previous) => {
+                self.redo.push(std::mem::replace(&mut self.state, previous));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        match self.redo.pop() {
+            Some(next) => {
+                self.undo.push(std::mem::replace(&mut self.state, next));
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_tempo(&mut self, tempo: f64) -> Result<(), ModelError> {
+        if !(20.0..=999.0).contains(&tempo) {
+            return Err(ModelError::BadTempo);
+        }
+        self.edit(|s| s.tempo = tempo);
+        Ok(())
+    }
+
+    pub fn add_track(&mut self, kind: TrackKind) -> u64 {
+        self.edit(|s| s.push_track(kind))
+    }
+
+    pub fn remove_track(&mut self, id: u64) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == id) {
+            return Err(ModelError::TrackNotFound(id));
+        }
+        self.edit(|s| s.tracks.retain(|t| t.id != id));
+        Ok(())
+    }
+
+    pub fn rename_track(&mut self, id: u64, name: &str) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == id) {
+            return Err(ModelError::TrackNotFound(id));
+        }
+        let name = name.trim().to_string();
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == id) {
+                track.name = name;
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_track_flag(&mut self, id: u64, flag: TrackFlag, on: bool) -> Result<(), ModelError> {
+        if !self.state.tracks.iter().any(|t| t.id == id) {
+            return Err(ModelError::TrackNotFound(id));
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == id) {
+                match flag {
+                    TrackFlag::Mute => track.mute = on,
+                    TrackFlag::Solo => track.solo = on,
+                    TrackFlag::Arm => track.arm = on,
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn add_clip(&mut self, track_id: u64, name: &str, length: f64) -> Result<u64, ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if !track.kind.can_hold_clips() {
+            return Err(ModelError::TrackCannotHoldClips(track.kind));
+        }
+        let kind = match track.kind {
+            TrackKind::Midi => ClipKind::Midi,
+            _ => ClipKind::Audio,
+        };
+        let color = track.color;
+        let id = self.edit(|s| {
+            let id = s.next_id();
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.clips.push(Clip {
+                    id,
+                    name: name.to_string(),
+                    kind,
+                    start: 0.0,
+                    length,
+                    color,
+                });
+            }
+            id
+        });
+        Ok(id)
+    }
+
+    pub fn remove_clip(&mut self, clip_id: u64) -> Result<(), ModelError> {
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                track.clips.retain(|c| c.id != clip_id);
+            }
+        });
+        Ok(())
+    }
+
+    /// Serialize to our own `.ablt` JSON text.
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(&self.state).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ModelError> {
+        let state: SetState =
+            serde_json::from_str(text).map_err(|e| ModelError::BadJson(e.to_string()))?;
+        Ok(Self {
+            state,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+}
+
+/// Which mixer flag to set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackFlag {
+    Mute,
+    Solo,
+    Arm,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_set_has_one_audio_track_and_a_main() {
+        let set = LiveSet::new();
+        assert_eq!(set.state().tracks.len(), 1);
+        assert_eq!(set.state().tracks[0].name, "1 Audio");
+        assert_eq!(set.state().main.kind, TrackKind::Main);
+        assert!(!set.can_undo());
+    }
+
+    #[test]
+    fn edits_undo_and_redo() {
+        let mut set = LiveSet::new();
+        set.set_tempo(90.0).unwrap();
+        assert_eq!(set.state().tempo, 90.0);
+        assert!(set.can_undo());
+        assert!(set.undo());
+        assert_eq!(set.state().tempo, 120.0);
+        assert!(set.redo());
+        assert_eq!(set.state().tempo, 90.0);
+    }
+
+    #[test]
+    fn a_no_op_edit_is_not_stored() {
+        let mut set = LiveSet::new();
+        set.set_tempo(120.0).unwrap();
+        assert!(!set.can_undo());
+    }
+
+    #[test]
+    fn a_new_redo_is_cleared_by_an_edit() {
+        let mut set = LiveSet::new();
+        set.set_tempo(90.0).unwrap();
+        set.undo();
+        set.set_tempo(100.0).unwrap();
+        assert!(!set.can_redo());
+    }
+
+    #[test]
+    fn track_names_count_per_kind() {
+        let mut set = LiveSet::new();
+        set.add_track(TrackKind::Audio);
+        let midi = set.add_track(TrackKind::Midi);
+        let names: Vec<_> = set.state().tracks.iter().map(|t| t.name.clone()).collect();
+        assert_eq!(names, ["1 Audio", "2 Audio", "1 MIDI"]);
+        assert_eq!(set.state().tracks[2].id, midi);
+    }
+
+    #[test]
+    fn clips_only_go_on_clip_tracks() {
+        let mut set = LiveSet::new();
+        let audio = set.state().tracks[0].id;
+        assert!(set.add_clip(audio, "Bass", 4.0).is_ok());
+        let ret = set.add_track(TrackKind::Return);
+        assert_eq!(
+            set.add_clip(ret, "x", 4.0),
+            Err(ModelError::TrackCannotHoldClips(TrackKind::Return))
+        );
+    }
+
+    #[test]
+    fn bad_tempo_is_rejected() {
+        let mut set = LiveSet::new();
+        assert_eq!(set.set_tempo(5.0), Err(ModelError::BadTempo));
+        assert!(!set.can_undo());
+    }
+
+    #[test]
+    fn json_round_trip_keeps_everything() {
+        let mut set = LiveSet::new();
+        set.set_tempo(133.0).unwrap();
+        let track = set.add_track(TrackKind::Midi);
+        set.rename_track(track, "Lead").unwrap();
+        set.add_clip(track, "Hook", 8.0).unwrap();
+        let text = set.to_json();
+        let back = LiveSet::from_json(&text).unwrap();
+        assert_eq!(back.state(), set.state());
+    }
+
+    #[test]
+    fn mixing_flags_are_per_track() {
+        let mut set = LiveSet::new();
+        let id = set.state().tracks[0].id;
+        set.set_track_flag(id, TrackFlag::Solo, true).unwrap();
+        assert!(set.state().tracks[0].solo);
+        set.set_track_flag(id, TrackFlag::Mute, true).unwrap();
+        assert!(set.state().tracks[0].mute);
+    }
+}

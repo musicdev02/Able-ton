@@ -20,9 +20,10 @@ regions, and a headless screenshot run produces a PNG.
 
 | Milestone | State |
 |---|---|
-| M0 Bootstrap | in progress |
-| M1 Research catalogs | not started |
-| M2 Shell | not started |
+| M0 Bootstrap | done |
+| M1 Research catalogs | partial |
+| M2 Shell | done |
+| M3 Model and commands | in progress |
 | M3+ | not started |
 
 See [`docs/roadmap.md`](docs/roadmap.md) and [`able-ton-spec.md`](able-ton-spec.md).
@@ -34,7 +35,19 @@ development packages.
 
 ```sh
 cargo build
-cargo run -p ableton-app
+cargo run -p ableton-app --bin ableton
+```
+
+## Control
+
+Every action is a command. The same ids drive the window, the keyboard and the CLI.
+
+```sh
+cargo run -p ableton-app --bin ableton-cli -- commands
+cargo run -p ableton-app --bin ableton-cli -- new song.ablt
+cargo run -p ableton-app --bin ableton-cli -- exec song.ablt track.add_midi
+cargo run -p ableton-app --bin ableton-cli -- exec song.ablt set.tempo 96
+cargo run -p ableton-app --bin ableton-cli -- show song.ablt
 ```
 
 Headless screenshot (no display needed):

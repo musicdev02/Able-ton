@@ -1,0 +1,441 @@
+//! The command registry. Every menu item, key binding, CLI verb and control message runs one of
+//! these commands, so the UI can never do something the registry does not know about.
+
+use ableton_model::{LiveSet, ModelError, TrackFlag, TrackKind};
+
+/// Command ids. The UI, the CLI and the JSON channel use the same strings.
+pub mod id {
+    pub const TRANSPORT_PLAY: &str = "transport.play";
+    pub const TRANSPORT_STOP: &str = "transport.stop";
+    pub const TRANSPORT_RECORD: &str = "transport.record";
+    pub const TRANSPORT_METRONOME: &str = "transport.metronome";
+    pub const SET_TEMPO: &str = "set.tempo";
+    pub const SET_NAME: &str = "set.name";
+    pub const TRACK_ADD_AUDIO: &str = "track.add_audio";
+    pub const TRACK_ADD_MIDI: &str = "track.add_midi";
+    pub const TRACK_ADD_RETURN: &str = "track.add_return";
+    pub const TRACK_REMOVE: &str = "track.remove";
+    pub const TRACK_RENAME: &str = "track.rename";
+    pub const TRACK_MUTE: &str = "track.mute";
+    pub const TRACK_SOLO: &str = "track.solo";
+    pub const TRACK_ARM: &str = "track.arm";
+    pub const CLIP_ADD: &str = "clip.add";
+    pub const CLIP_REMOVE: &str = "clip.remove";
+    pub const EDIT_UNDO: &str = "edit.undo";
+    pub const EDIT_REDO: &str = "edit.redo";
+    pub const VIEW_SESSION: &str = "view.session";
+    pub const VIEW_ARRANGEMENT: &str = "view.arrangement";
+    pub const VIEW_CLIP: &str = "view.clip";
+    pub const VIEW_DEVICE: &str = "view.device";
+    pub const VIEW_BROWSER: &str = "view.browser";
+    pub const VIEW_MIXER: &str = "view.mixer";
+    pub const VIEW_INFO: &str = "view.info";
+    pub const SLOT_SELECT: &str = "slot.select";
+    pub const TRACK_SELECT: &str = "track.select";
+    pub const VIEW_SETTINGS: &str = "view.settings";
+    pub const SET_SAVE: &str = "set.save";
+    pub const SET_LOAD: &str = "set.load";
+}
+
+/// Where a command acts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Changes the Set.
+    Model,
+    /// Changes only what the window shows.
+    View,
+    /// Saves or loads the Set.
+    File,
+}
+
+/// One command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub section: &'static str,
+    pub scope: Scope,
+}
+
+/// Every command that exists, in menu order. Shortcuts come from `docs/live12/shortcuts.md`.
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        id: id::SET_SAVE,
+        label: "Save Live Set",
+        shortcut: "Ctrl S",
+        section: "File",
+        scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::SET_LOAD,
+        label: "Open Live Set",
+        shortcut: "Ctrl O",
+        section: "File",
+        scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::EDIT_UNDO,
+        label: "Undo",
+        shortcut: "Ctrl Z",
+        section: "Edit",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::EDIT_REDO,
+        label: "Redo",
+        shortcut: "Ctrl Y",
+        section: "Edit",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_TEMPO,
+        label: "Tempo",
+        shortcut: "",
+        section: "Control Bar",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_NAME,
+        label: "Set Name",
+        shortcut: "",
+        section: "Control Bar",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_ADD_AUDIO,
+        label: "Insert Audio Track",
+        shortcut: "Ctrl T",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_ADD_MIDI,
+        label: "Insert MIDI Track",
+        shortcut: "Ctrl Shift T",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_ADD_RETURN,
+        label: "Insert Return Track",
+        shortcut: "Ctrl Alt T",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_REMOVE,
+        label: "Delete Track",
+        shortcut: "Delete",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_RENAME,
+        label: "Rename Track",
+        shortcut: "Ctrl R",
+        section: "Edit",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_MUTE,
+        label: "Track Activator",
+        shortcut: "",
+        section: "Mixer",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_SOLO,
+        label: "Solo",
+        shortcut: "S",
+        section: "Mixer",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRACK_ARM,
+        label: "Arm Recording",
+        shortcut: "C",
+        section: "Mixer",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_ADD,
+        label: "Insert Clip",
+        shortcut: "",
+        section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_REMOVE,
+        label: "Delete Clip",
+        shortcut: "Delete",
+        section: "Edit",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::TRANSPORT_PLAY,
+        label: "Play",
+        shortcut: "Space",
+        section: "Transport",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::TRANSPORT_STOP,
+        label: "Stop",
+        shortcut: "Space",
+        section: "Transport",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::TRANSPORT_RECORD,
+        label: "Record",
+        shortcut: "F9",
+        section: "Transport",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::TRANSPORT_METRONOME,
+        label: "Metronome",
+        shortcut: "O",
+        section: "Transport",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_SESSION,
+        label: "Session View",
+        shortcut: "Tab",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_ARRANGEMENT,
+        label: "Arrangement View",
+        shortcut: "Tab",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_CLIP,
+        label: "Clip View",
+        shortcut: "Ctrl Alt 3",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_DEVICE,
+        label: "Device View",
+        shortcut: "Ctrl Alt 4",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_BROWSER,
+        label: "Browser",
+        shortcut: "Ctrl Alt B",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_MIXER,
+        label: "Mixer",
+        shortcut: "Ctrl Alt M",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_INFO,
+        label: "Info View",
+        shortcut: "Shift ?",
+        section: "View",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::SLOT_SELECT,
+        label: "Select Clip Slot",
+        shortcut: "arrows",
+        section: "Session",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::TRACK_SELECT,
+        label: "Select Track",
+        shortcut: "",
+        section: "Session",
+        scope: Scope::View,
+    },
+    CommandSpec {
+        id: id::VIEW_SETTINGS,
+        label: "Settings",
+        shortcut: "Ctrl ,",
+        section: "Help",
+        scope: Scope::View,
+    },
+];
+
+/// Find a command by id.
+pub fn find(id: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|c| c.id == id)
+}
+
+/// Run a model command. View and file commands are handled by the caller and return a note.
+pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<String, String> {
+    let note = |text: String| Ok(text);
+    match command {
+        id::SET_TEMPO => {
+            let tempo: f64 = arg
+                .ok_or("set.tempo needs a number")?
+                .parse()
+                .map_err(|_| "set.tempo needs a number".to_string())?;
+            set.set_tempo(tempo).map_err(err)?;
+            note(format!("tempo {tempo}"))
+        }
+        id::TRACK_ADD_AUDIO => note(format!("track {}", set.add_track(TrackKind::Audio))),
+        id::TRACK_ADD_MIDI => note(format!("track {}", set.add_track(TrackKind::Midi))),
+        id::TRACK_ADD_RETURN => note(format!("track {}", set.add_track(TrackKind::Return))),
+        id::TRACK_REMOVE => {
+            let id = parse_id(arg)?;
+            set.remove_track(id).map_err(err)?;
+            note(format!("removed track {id}"))
+        }
+        id::TRACK_RENAME => {
+            let (id, name) = split_id_text(arg)?;
+            set.rename_track(id, name).map_err(err)?;
+            note(format!("track {id} renamed"))
+        }
+        id::TRACK_MUTE | id::TRACK_SOLO | id::TRACK_ARM => {
+            let (id, value) = split_id_text(arg)?;
+            let flag = match command {
+                id::TRACK_MUTE => TrackFlag::Mute,
+                id::TRACK_SOLO => TrackFlag::Solo,
+                _ => TrackFlag::Arm,
+            };
+            let on = parse_bool(value)?;
+            set.set_track_flag(id, flag, on).map_err(err)?;
+            note(format!("track {id} flag set"))
+        }
+        id::CLIP_ADD => {
+            let (id, name) = split_id_text(arg)?;
+            let clip = set.add_clip(id, name, 4.0).map_err(err)?;
+            note(format!("clip {clip}"))
+        }
+        id::CLIP_REMOVE => {
+            let id = parse_id(arg)?;
+            set.remove_clip(id).map_err(err)?;
+            note(format!("removed clip {id}"))
+        }
+        id::EDIT_UNDO => note(format!("undo {}", set.undo())),
+        id::EDIT_REDO => note(format!("redo {}", set.redo())),
+        id::SET_NAME => {
+            let name = arg.unwrap_or("Untitled").to_string();
+            set.edit(|s| s.name = name);
+            note("set renamed".to_string())
+        }
+        id::SET_SAVE | id::SET_LOAD => Err(format!("{command} is handled by the file layer")),
+        id::VIEW_SESSION
+        | id::VIEW_ARRANGEMENT
+        | id::VIEW_CLIP
+        | id::VIEW_DEVICE
+        | id::VIEW_BROWSER
+        | id::VIEW_MIXER
+        | id::VIEW_INFO
+        | id::VIEW_SETTINGS
+        | id::SLOT_SELECT
+        | id::TRACK_SELECT
+        | id::TRANSPORT_PLAY
+        | id::TRANSPORT_STOP
+        | id::TRANSPORT_RECORD
+        | id::TRANSPORT_METRONOME => note(format!("{command}: view state")),
+        other => Err(format!("unknown command: {other}")),
+    }
+}
+
+fn err(e: ModelError) -> String {
+    e.to_string()
+}
+
+fn parse_id(arg: Option<&str>) -> Result<u64, String> {
+    arg.ok_or("command needs an id")?
+        .trim()
+        .parse()
+        .map_err(|_| "id must be a number".to_string())
+}
+
+fn split_id_text(arg: Option<&str>) -> Result<(u64, &str), String> {
+    let arg = arg.ok_or("command needs \"id text\"")?;
+    let (id, text) = arg.split_once(' ').ok_or("command needs \"id text\"")?;
+    let id = id.parse().map_err(|_| "id must be a number".to_string())?;
+    Ok((id, text))
+}
+
+fn parse_bool(text: &str) -> Result<bool, String> {
+    match text.trim() {
+        "on" | "true" | "1" => Ok(true),
+        "off" | "false" | "0" => Ok(false),
+        _ => Err("value must be on or off".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_id_is_unique_and_findable() {
+        let mut seen = HashSet::new();
+        for command in COMMANDS {
+            assert!(seen.insert(command.id), "duplicate {}", command.id);
+            assert!(find(command.id).is_some());
+        }
+        assert_eq!(seen.len(), COMMANDS.len());
+        assert!(COMMANDS.len() >= 24);
+    }
+
+    #[test]
+    fn tempo_command_changes_the_model() {
+        let mut set = LiveSet::new();
+        assert_eq!(
+            apply(&mut set, id::SET_TEMPO, Some("96")).unwrap(),
+            "tempo 96"
+        );
+        assert_eq!(set.state().tempo, 96.0);
+        assert!(apply(&mut set, id::SET_TEMPO, Some("x")).is_err());
+        assert!(apply(&mut set, id::SET_TEMPO, None).is_err());
+    }
+
+    #[test]
+    fn undo_command_works() {
+        let mut set = LiveSet::new();
+        apply(&mut set, id::SET_TEMPO, Some("96")).unwrap();
+        assert_eq!(apply(&mut set, id::EDIT_UNDO, None).unwrap(), "undo true");
+        assert_eq!(set.state().tempo, 120.0);
+    }
+
+    #[test]
+    fn track_and_clip_commands() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let note = apply(&mut set, id::CLIP_ADD, Some(&format!("{track} Bass"))).unwrap();
+        assert!(note.starts_with("clip "));
+        assert_eq!(set.state().tracks[0].clips.len(), 1);
+        apply(&mut set, id::TRACK_RENAME, Some(&format!("{track} Drums"))).unwrap();
+        assert_eq!(set.state().tracks[0].name, "Drums");
+        apply(&mut set, id::TRACK_SOLO, Some(&format!("{track} on"))).unwrap();
+        assert!(set.state().tracks[0].solo);
+    }
+
+    #[test]
+    fn view_commands_are_not_model_commands() {
+        let mut set = LiveSet::new();
+        let before = set.to_json();
+        apply(&mut set, id::VIEW_CLIP, None).unwrap();
+        assert_eq!(set.to_json(), before);
+        assert_eq!(find(id::VIEW_CLIP).unwrap().scope, Scope::View);
+    }
+
+    #[test]
+    fn unknown_command_is_an_error() {
+        let mut set = LiveSet::new();
+        assert!(apply(&mut set, "nope.nope", None).is_err());
+    }
+}

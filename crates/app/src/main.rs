@@ -3,6 +3,7 @@
 mod cli;
 mod screenshot;
 
+use ableton_model::LiveSet;
 use ableton_theme::ThemeKind;
 use ableton_ui::{Screen, Shell};
 
@@ -20,6 +21,20 @@ impl App {
         shell.screen = args.screen;
         shell.detail_open = !args.no_detail;
         shell.info_open = !args.no_info;
+        if let Some(path) = &args.set {
+            shell.status = match std::fs::read_to_string(path) {
+                Ok(text) => match LiveSet::from_json(&text) {
+                    Ok(set) => format!(
+                        "{} · {} tracks · {}",
+                        set.state().name,
+                        set.state().tracks.len(),
+                        path.display()
+                    ),
+                    Err(err) => format!("cannot open {}: {err}", path.display()),
+                },
+                Err(err) => format!("cannot read {}: {err}", path.display()),
+            };
+        }
         Self {
             shell,
             shot: args.screenshot.clone().map(screenshot::Shot::new),

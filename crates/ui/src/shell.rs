@@ -26,6 +26,8 @@ pub struct Shell {
     pub time: [u32; 4],
     pub info_text: String,
     pub selected: Option<(u16, u16)>,
+    pub status: String,
+    pub last_command: Option<&'static str>,
 }
 
 impl Shell {
@@ -45,6 +47,8 @@ impl Shell {
             time: [1, 1, 1, 0],
             info_text: "Hover a control to see its name and a short description.".to_string(),
             selected: None,
+            status: "Able-ton 0.1.0 · shell only, no audio engine yet".to_string(),
+            last_command: None,
         }
     }
 
@@ -165,6 +169,7 @@ impl Shell {
 
     /// Apply one action. This is the only place that changes view state from a command.
     pub fn apply(&mut self, action: Action) {
+        self.last_command = Some(action.id());
         match action {
             Action::ToggleView => {
                 self.screen = match self.screen {
@@ -954,7 +959,7 @@ impl Shell {
         p.text(
             bar.left_center() + Vec2::new(10.0, 0.0),
             Align2::LEFT_CENTER,
-            "Able-ton 0.1.0 · shell only, no audio engine yet",
+            &self.status,
             FontId::proportional(m.font_small),
             c.text_dim,
         );
@@ -1076,5 +1081,45 @@ mod tests {
         assert!(s.detail_open);
         assert!(s.mixer_open);
         assert_eq!(s.tempo, 120.0);
+    }
+
+    #[test]
+    fn actions_change_view_state() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::ToggleView);
+        assert_eq!(s.screen, Screen::Arrangement);
+        s.apply(Action::ToggleDetailPage);
+        assert_eq!(s.detail_page, DetailPage::Device);
+        s.apply(Action::ToggleBrowser);
+        assert!(!s.browser_open);
+        s.apply(Action::ToggleMixer);
+        assert!(!s.mixer_open);
+        s.apply(Action::TogglePlay);
+        assert!(s.playing);
+        s.apply(Action::SelectSlot { track: 2, scene: 3 });
+        assert_eq!(s.selected, Some((2, 3)));
+    }
+
+    #[test]
+    fn hit_map_covers_the_navigation() {
+        let s = Shell::new(ThemeKind::Dark);
+        let r = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let hits = s.hits(&r);
+        assert!(hits.len() > 10);
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::ShowScreen(Screen::Arrangement))));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::SetDetailPage(DetailPage::Device))));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.action, Action::SelectSlot { .. })));
     }
 }

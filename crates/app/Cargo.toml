@@ -5,13 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+default-run = "ableton"
+
 [[bin]]
 name = "ableton"
 path = "src/main.rs"
 
+[[bin]]
+name = "ableton-cli"
+path = "src/cli_main.rs"
+
 [dependencies]
 ableton-theme.workspace = true
 ableton-ui.workspace = true
+ableton-model.workspace = true
+ableton-commands.workspace = true
 eframe.workspace = true
 egui.workspace = true
 png = "0.17"

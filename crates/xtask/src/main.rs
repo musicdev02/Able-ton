@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         "layers" => layers(&root),
         "secrets" => secrets(&root),
         "screenshots" => screenshots(&root),
+        "headless" => headless(&root),
         "catalog" => catalog(&root, &rest),
         "ci" => {
             let mut ok = true;
@@ -69,6 +70,7 @@ xtask commands:
   layers         check crate dependency rules
   secrets        scan tracked text files for token-like strings
   screenshots    render docs/images/session-*.png under Xvfb
+  headless       render one frame under Xvfb and fail if no PNG appears
   catalog        check docs/live12 catalogs; --check fails on an empty or unsourced catalog
   ci             run every check in order
 ";
@@ -240,6 +242,8 @@ fn screenshots(root: &Path) -> ExitCode {
                 "-q",
                 "-p",
                 "ableton-app",
+                "--bin",
+                "ableton",
                 "--",
                 "--screenshot",
             ])
@@ -262,6 +266,57 @@ fn screenshots(root: &Path) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn headless(root: &Path) -> ExitCode {
+    let out = root.join("out");
+    if let Err(err) = std::fs::create_dir_all(&out) {
+        eprintln!("headless: {err}");
+        return ExitCode::FAILURE;
+    }
+    let target = out.join("headless.png");
+    let _ = std::fs::remove_file(&target);
+    let mut cmd = Command::new("xvfb-run");
+    cmd.current_dir(root).args([
+        "-a",
+        "-s",
+        "-screen 0 1920x1080x24",
+        "cargo",
+        "run",
+        "-q",
+        "-p",
+        "ableton-app",
+        "--bin",
+        "ableton",
+        "--",
+        "--screenshot",
+    ]);
+    cmd.arg(&target).args(["--size", "1920x1080"]);
+    match cmd.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("headless: app exited with {status}");
+            return ExitCode::FAILURE;
+        }
+        Err(err) => {
+            eprintln!("headless: cannot run xvfb-run: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match std::fs::metadata(&target) {
+        Ok(meta) if meta.len() > 0 => {
+            println!(
+                "headless: wrote {} bytes to {}",
+                meta.len(),
+                target.display()
+            );
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("headless: no PNG at {}", target.display());
+            ExitCode::FAILURE
+        }
     }
 }
 
