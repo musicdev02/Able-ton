@@ -25,20 +25,18 @@ impl App {
         shell.selected = args.select;
         shell.selected_track = args.select.map(|(track, _)| track as usize).unwrap_or(0);
         if let Some(path) = &args.set {
-            match std::fs::read_to_string(path) {
-                Ok(text) => match LiveSet::from_json(&text) {
-                    Ok(set) => {
-                        shell = shell.with_set(set);
-                        shell.status = format!(
-                            "{} · {} tracks · {}",
-                            shell.set.state().name,
-                            shell.set.state().tracks.len(),
-                            path.display()
-                        );
-                    }
-                    Err(err) => shell.status = format!("cannot open {}: {err}", path.display()),
-                },
-                Err(err) => shell.status = format!("cannot read {}: {err}", path.display()),
+            match open_set(path) {
+                Ok((set, read_only)) => {
+                    shell = shell.with_set(set);
+                    shell.status = format!(
+                        "{} · {} tracks · {}{}",
+                        shell.set.state().name,
+                        shell.set.state().tracks.len(),
+                        path.display(),
+                        if read_only { " · read-only" } else { "" }
+                    );
+                }
+                Err(err) => shell.status = format!("cannot open {}: {err}", path.display()),
             }
         }
         // After the Set loads, so the selected slot can find its clip.
@@ -116,6 +114,21 @@ impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App").field("frames", &self.frames).finish()
     }
+}
+
+/// Open an `.ablt` or a read-only `.als` Set.
+fn open_set(path: &std::path::Path) -> Result<(LiveSet, bool), String> {
+    if ableton_model::als::is_als_path(path) {
+        let imported = ableton_model::als::open(path).map_err(|e| e.to_string())?;
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported");
+        return Ok((imported.to_set(name), true));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let set = LiveSet::from_json(&text).map_err(|e| e.to_string())?;
+    Ok((set, false))
 }
 
 /// Keep the theme and screen types referenced from the binary docs.

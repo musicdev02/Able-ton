@@ -355,6 +355,7 @@ fn catalog(root: &Path, args: &[String]) -> ExitCode {
         "browser.md",
         "clip-view.md",
         "devices.md",
+        "file-formats.md",
     ];
     let check = args.iter().any(|a| a == "--check");
     let dir = root.join("docs/live12");

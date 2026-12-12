@@ -1146,11 +1146,12 @@ impl Shell {
                         .get(t as usize)
                         .and_then(|track| track.clips.get(s as usize))
                 });
+                let tempo = self.set.state().tempo;
                 let start = selected_clip.map(|c| c.start).unwrap_or(0.0);
                 let end = selected_clip.map(|c| c.start + c.length).unwrap_or(4.0);
                 let fields = [
-                    ("Start", bar_beat(start)),
-                    ("End", bar_beat(end)),
+                    ("Start", bar_beat(beats_at(start, tempo))),
+                    ("End", bar_beat(beats_at(end, tempo))),
                     (
                         "Warp",
                         if selected_clip.map(|c| c.warp).unwrap_or(false) {
@@ -1566,6 +1567,11 @@ fn db_text(gain: f32) -> String {
     }
 }
 
+/// Seconds at a tempo to quarter notes.
+fn beats_at(seconds: f64, tempo: f64) -> f64 {
+    seconds * tempo / 60.0
+}
+
 /// Quarter notes to Live's bar.beat.sixteenth text, one based.
 fn bar_beat(beats: f64) -> String {
     let beats = beats.max(0.0);
@@ -1664,6 +1670,7 @@ mod tests {
         assert_eq!(bar_beat(0.0), "1.1.1");
         assert_eq!(bar_beat(4.0), "2.1.1");
         assert_eq!(bar_beat(5.5), "2.2.3");
+        assert_eq!(bar_beat(beats_at(1.875, 128.0)), "2.1.1");
     }
 
     #[test]

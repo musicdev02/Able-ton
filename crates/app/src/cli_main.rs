@@ -11,7 +11,10 @@ Usage: ableton-cli <verb> [args]
 
   commands            list every command: id, shortcut, section, label
   new <file.ablt>     write an empty Live Set
-  show <file.ablt>    print the Set as JSON
+  show <file.ablt|als>
+                      print the Set as JSON (an .als file is read only)
+  import <in.als> <out.ablt>
+                      read an Ableton Live Set and write our own format
   exec <file.ablt> <command> [arg]
                       run one command and save the Set
                       example: exec song.ablt track.add_audio
@@ -51,6 +54,37 @@ fn main() -> ExitCode {
             },
             None => usage(),
         },
+        "import" => {
+            let (Some(src), Some(dst)) = (args.next(), args.next()) else {
+                return usage();
+            };
+            let file = PathBuf::from(&src);
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(err) => return fail(&format!("{src}: {err}")),
+            };
+            let imported = match ableton_model::als::read_bytes(&bytes) {
+                Ok(imported) => imported,
+                Err(err) => return fail(&format!("{src}: {err}")),
+            };
+            let name = file
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Imported");
+            let set = imported.to_set(name);
+            match write_set(PathBuf::from(&dst), &set) {
+                Ok(()) => {
+                    println!(
+                        "{dst}: {} tracks, {} clips, {} devices from {src} (read-only source)",
+                        imported.tracks.len(),
+                        imported.clip_count(),
+                        imported.device_count()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err),
+            }
+        }
         "show" => match args.next() {
             Some(path) => match load(&path) {
                 Ok(set) => {
@@ -262,11 +296,28 @@ fn fail(err: &str) -> ExitCode {
 }
 
 fn load(path: &str) -> Result<LiveSet, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let file = PathBuf::from(path);
+    let bytes = std::fs::read(&file).map_err(|e| format!("{path}: {e}"))?;
+    if ableton_model::als::is_als_path(&file) || ableton_model::als::is_gzip(&bytes) {
+        let imported =
+            ableton_model::als::read_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        let name = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported");
+        return Ok(imported.to_set(name));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| format!("{path}: {e}"))?;
     LiveSet::from_json(&text).map_err(|e| e.to_string())
 }
 
 fn write_set(path: PathBuf, set: &LiveSet) -> Result<(), String> {
+    if ableton_model::als::is_als_path(&path) {
+        return Err(format!(
+            "{}: an .als file is read only; import it first",
+            path.display()
+        ));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
