@@ -54,6 +54,8 @@ pub const COMPRESSOR_PARAMS: &[ParamSpec] = &[
     p("Makeup", "dB", 0.0, 24.0, 0.0),
 ];
 
+pub const RACK_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+
 pub const UTILITY_PARAMS: &[ParamSpec] = &[
     p("Gain", "dB", -35.0, 35.0, 0.0),
     p("Pan", "", -1.0, 1.0, 0.0),
@@ -104,6 +106,12 @@ pub const SIMPLER_PARAMS: &[ParamSpec] = &[
 
 /// The devices of M5, in browser order.
 pub const DEVICES: &[DeviceSpec] = &[
+    DeviceSpec {
+        id: "rack",
+        name: "Audio Effect Rack",
+        category: "Audio Effects",
+        params: RACK_PARAMS,
+    },
     DeviceSpec {
         id: "utility",
         name: "Utility",
@@ -190,6 +198,7 @@ pub fn default_state(id: &str) -> Option<DeviceState> {
         name: spec.name.to_string(),
         values: spec.params.iter().map(|p| p.default).collect(),
         bypass: false,
+        chain: Vec::new(),
     })
 }
 
@@ -218,6 +227,7 @@ pub struct Processor {
     buffer: Vec<f32>,
     write: usize,
     phase: f32,
+    chain: Vec<Processor>,
 }
 
 impl Processor {
@@ -236,6 +246,7 @@ impl Processor {
             buffer: vec![0.0; buffer_len],
             write: 0,
             phase: 0.0,
+            chain: state.chain.iter().filter_map(Processor::new).collect(),
         })
     }
 
@@ -261,6 +272,7 @@ impl Processor {
         }
         let frames = left.len().min(right.len());
         match self.id {
+            "rack" => self.rack(left, right, frames, sample_rate),
             "utility" => self.utility(left, right, frames),
             "eq8" => self.eq8(left, right, frames),
             "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
@@ -271,6 +283,17 @@ impl Processor {
             "chorus" => self.chorus(left, right, frames, sample_rate),
             "reverb" => self.reverb(left, right, frames),
             _ => {}
+        }
+    }
+
+    fn rack(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
+        for device in &mut self.chain {
+            device.process(left, right, sample_rate);
+        }
+        let gain = db_to_gain(self.values[0]);
+        for i in 0..frames {
+            left[i] *= gain;
+            right[i] *= gain;
         }
     }
 
@@ -456,6 +479,26 @@ mod tests {
     }
 
     #[test]
+    fn a_rack_processes_its_chain() {
+        let input = sine(1000, 440.0, 44_100);
+        let direct = run("utility", &[(0, -6.0)], &input);
+        let mut rack = default_state("rack").unwrap();
+        let mut inner = default_state("utility").unwrap();
+        inner.values[0] = -6.0;
+        rack.chain.push(inner);
+        let mut processor = Processor::new(&rack).unwrap();
+        let mut left = input.clone();
+        let mut right = input.clone();
+        processor.process(&mut left, &mut right, 44_100);
+        for (a, b) in left.iter().zip(&direct) {
+            assert!(
+                (a - b).abs() < 1e-6,
+                "rack chain differs from the direct device"
+            );
+        }
+    }
+
+    #[test]
     fn chorus_modulates_only_when_wet() {
         let input = sine(4410, 440.0, 44_100);
         let dry = run("chorus", &[(2, 0.0)], &input);
@@ -492,7 +535,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 12);
+        assert_eq!(DEVICES.len(), 13);
     }
 
     #[test]
@@ -584,6 +627,7 @@ mod tests {
     #[test]
     fn an_unknown_device_has_no_processor() {
         let state = DeviceState {
+            chain: Vec::new(),
             id: "nope".to_string(),
             name: "Nope".to_string(),
             values: vec![],

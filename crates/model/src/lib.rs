@@ -86,6 +86,9 @@ pub struct DeviceState {
     pub values: Vec<f32>,
     #[serde(default)]
     pub bypass: bool,
+    /// Devices inside a rack, in chain order.
+    #[serde(default)]
+    pub chain: Vec<DeviceState>,
 }
 
 /// One automation point: time in seconds from the Set start, value in the target's unit.
@@ -234,6 +237,7 @@ pub enum ModelError {
     NoteNotFound(usize),
     BadTime,
     MacroNotFound(usize),
+    NotARack(usize),
 }
 
 impl std::fmt::Display for ModelError {
@@ -247,6 +251,7 @@ impl std::fmt::Display for ModelError {
             Self::BadTempo => write!(f, "tempo must be between 20 and 999"),
             Self::BadTime => write!(f, "time must not be negative"),
             Self::MacroNotFound(index) => write!(f, "macro {index} not found"),
+            Self::NotARack(index) => write!(f, "device {index} is not a rack"),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -427,6 +432,37 @@ impl LiveSet {
             }
         });
         Ok(())
+    }
+
+    /// Put a device inside a rack on the track.
+    pub fn add_rack_device(
+        &mut self,
+        track_id: u64,
+        rack_index: usize,
+        device: DeviceState,
+    ) -> Result<usize, ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let rack = track
+            .devices
+            .get(rack_index)
+            .ok_or(ModelError::DeviceNotFound(rack_index))?;
+        if rack.id != "rack" {
+            return Err(ModelError::NotARack(rack_index));
+        }
+        Ok(self.edit(|s| {
+            let track = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .expect("checked");
+            track.devices[rack_index].chain.push(device);
+            track.devices[rack_index].chain.len() - 1
+        }))
     }
 
     /// Add a macro knob and return its index.
@@ -918,12 +954,49 @@ mod tests {
             name: "Utility".to_string(),
             values: vec![0.0, 0.0],
             bypass: false,
+            chain: Vec::new(),
         };
         assert_eq!(set.add_device(id, device).unwrap(), 0);
         set.set_device_param(id, 0, 0, -6.0).unwrap();
         assert_eq!(set.state().tracks[0].devices[0].values[0], -6.0);
         assert_eq!(set.remove_device(id, 0), Ok(()));
         assert!(set.state().tracks[0].devices.is_empty());
+    }
+
+    #[test]
+    fn a_rack_holds_a_chain() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        let rack = DeviceState {
+            id: "rack".to_string(),
+            name: "Audio Effect Rack".to_string(),
+            values: vec![0.0],
+            bypass: false,
+            chain: Vec::new(),
+        };
+        set.add_device(track, rack).unwrap();
+        let effect = DeviceState {
+            id: "utility".to_string(),
+            name: "Utility".to_string(),
+            values: vec![0.0, 0.0, 100.0],
+            bypass: false,
+            chain: Vec::new(),
+        };
+        set.add_rack_device(track, 0, effect).unwrap();
+        assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
+        assert!(set
+            .add_rack_device(
+                track,
+                1,
+                DeviceState {
+                    id: "utility".to_string(),
+                    name: "Utility".to_string(),
+                    values: vec![0.0, 0.0, 100.0],
+                    bypass: false,
+                    chain: Vec::new(),
+                }
+            )
+            .is_err());
     }
 
     #[test]
@@ -935,6 +1008,7 @@ mod tests {
             name: "Utility".to_string(),
             values: vec![0.0, 0.0, 100.0],
             bypass: false,
+            chain: Vec::new(),
         };
         set.add_device(track, device).unwrap();
         let mac = set.add_macro(track, "Tone").unwrap();

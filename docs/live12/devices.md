@@ -81,6 +81,24 @@ plus the CV tools. The gap is recorded as unknown #5 below.
 The Suite count is 58 audio effects on the edition comparison page. Names above are the ones the
 manual chapter names; the rest are Live 12 additions to be added per device in M5.
 
+## 2b. Implemented devices (M5 and after)
+
+| # | Device | DSP | Panel |
+|---|---|---|---|
+| 1 | Audio Effect Rack | runs its chain, then Volume | chain cells |
+| 2 | Utility | gain and pan | Gain, Pan, Width bars |
+| 3 | EQ Eight | broadband tilt from 8 gains | 8 gain bars |
+| 4 | Compressor | peak detector, attack, release, makeup | 5 bars |
+| 5 | Glue Compressor | same detector with its own defaults | 3 bars |
+| 6 | Limiter | ceiling clamp | Ceiling bar |
+| 7 | Saturator | tanh drive | 2 bars |
+| 8 | Auto Filter | one-pole low pass | Frequency, Resonance |
+| 9 | Delay | stereo delay with feedback | 3 bars |
+| 10 | Chorus-Ensemble | two modulated taps, 90 degrees apart | 3 bars |
+| 11 | Reverb | two-tap stereo tail | 2 bars |
+| 12 | Drum Rack | decaying hit per note | Chain Volume |
+| 13 | Simpler | sine voice with Start, End, Volume | 3 bars |
+
 ## 3. MIDI effects (chapter 30)
 
 | Device | Tag |

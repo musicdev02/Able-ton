@@ -24,6 +24,7 @@ pub mod id {
     pub const CLIP_SOURCE: &str = "clip.source";
     pub const CLIP_WARP: &str = "clip.warp";
     pub const AUTOMATION_ADD: &str = "automation.add";
+    pub const RACK_DEVICE_ADD: &str = "rack.device.add";
     pub const MACRO_ADD: &str = "macro.add";
     pub const MACRO_MAP: &str = "macro.map";
     pub const MACRO_SET: &str = "macro.set";
@@ -182,6 +183,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Insert Clip",
         shortcut: "",
         section: "Create",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::RACK_DEVICE_ADD,
+        label: "Add Device to Rack",
+        shortcut: "",
+        section: "Racks",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -565,6 +573,22 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_note(clip, index).map_err(err)?;
             note(format!("note {index} removed"))
         }
+        id::RACK_DEVICE_ADD => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, rack, device] = parts.as_slice() else {
+                return Err("expected: track rack device-id".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let rack: usize = rack
+                .parse()
+                .map_err(|_| "rack must be an index".to_string())?;
+            let state = ableton_devices::default_state(device)
+                .ok_or_else(|| format!("unknown device {device}"))?;
+            let index = set.add_rack_device(track, rack, state).map_err(err)?;
+            note(format!("device {index} added to rack {rack}"))
+        }
         id::MACRO_ADD => {
             let (track, name) = split_id_text(arg)?;
             let index = set.add_macro(track, name).map_err(err)?;
@@ -827,6 +851,26 @@ mod tests {
         apply(&mut set, id::NOTE_REMOVE, Some(&format!("{clip} 0"))).unwrap();
         assert_eq!(set.state().tracks[1].clips[0].notes.len(), 1);
         assert!(apply(&mut set, id::NOTE_ADD, Some(&format!("{clip} 60"))).is_err());
+    }
+
+    #[test]
+    fn rack_command_builds_a_chain() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} rack"))).unwrap();
+        apply(
+            &mut set,
+            id::RACK_DEVICE_ADD,
+            Some(&format!("{track} 0 utility")),
+        )
+        .unwrap();
+        assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
+        assert!(apply(
+            &mut set,
+            id::RACK_DEVICE_ADD,
+            Some(&format!("{track} 0 nope"))
+        )
+        .is_err());
     }
 
     #[test]
