@@ -721,6 +721,24 @@ enum Voice {
         cutoff: f32,
         gain: f32,
     },
+    Meld {
+        a_type: u8,
+        a_m1: f32,
+        a_m2: f32,
+        a_detune: f32,
+        a_gain: f32,
+        b_type: u8,
+        b_m1: f32,
+        b_m2: f32,
+        b_detune: f32,
+        b_gain: f32,
+        a_cutoff: f32,
+        b_cutoff: f32,
+        drive_db: f32,
+        gain: f32,
+        glide_ms: f32,
+        key_track: f32,
+    },
 }
 
 fn voice_for(track: &Track) -> Voice {
@@ -786,6 +804,24 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             cutoff: value(0).clamp(100.0, 12000.0),
             gain: db_gain(value(1)),
         }),
+        "meld" => Some(Voice::Meld {
+            a_type: value(0).round().clamp(0.0, 5.0) as u8,
+            a_m1: value(1).clamp(0.0, 100.0),
+            a_m2: value(2).clamp(0.0, 100.0),
+            a_detune: value(3).clamp(-100.0, 100.0),
+            a_gain: db_gain(value(4)),
+            b_type: value(5).round().clamp(0.0, 5.0) as u8,
+            b_m1: value(6).clamp(0.0, 100.0),
+            b_m2: value(7).clamp(0.0, 100.0),
+            b_detune: value(8).clamp(-100.0, 100.0),
+            b_gain: db_gain(value(9)),
+            a_cutoff: value(10).clamp(100.0, 18000.0),
+            b_cutoff: value(11).clamp(100.0, 18000.0),
+            drive_db: value(12).clamp(0.0, 24.0),
+            gain: db_gain(value(13)),
+            glide_ms: value(14).clamp(0.0, 1000.0),
+            key_track: value(15).clamp(0.0, 100.0),
+        }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
             let start = value(0).clamp(0.0, 100.0);
@@ -806,6 +842,73 @@ fn db_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
 }
 
+fn hash01(seed: u64) -> f64 {
+    (splitmix64(seed) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// One Meld macro-oscillator engine type (v1 subset of the manual's 24:
+/// 0 Basic Shapes morph, 1 Harmonic FM, 2 Sub, 3 Swarm, 4 Noise Loop, 5 Chip).
+fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8) -> f64 {
+    let phase = TAU * freq * t;
+    let frac = (freq * t).fract();
+    match kind {
+        1 => {
+            let ratio = 0.1 + (m2 as f64 / 100.0) * 3.9;
+            let index = (m1 as f64 / 100.0) * 10.0;
+            (phase + index * (TAU * freq * ratio * t).sin()).sin()
+        }
+        2 => {
+            let morph = m1 as f64 / 100.0;
+            let square = if frac < 0.5 { 1.0 } else { -1.0 };
+            phase.sin() * (1.0 - morph) + square * morph + (phase * 0.5).sin() * (m2 as f64 / 100.0)
+        }
+        3 => {
+            let spacing = (m2 as f64 / 100.0) * 50.0;
+            let wobble = (TAU * 0.5 * t).sin() * (m1 as f64 / 100.0) * 25.0;
+            let mut sum = 0.0;
+            for k in -1i32..=1 {
+                let f = freq * 2f64.powf((k as f64 * spacing + wobble) / 1200.0);
+                sum += (TAU * f * t).sin();
+            }
+            sum / 3.0
+        }
+        4 => {
+            let frag_hz = 2.0 + (m2 as f64 / 100.0) * 48.0;
+            let frag = (t * frag_hz).floor() as u64;
+            let stepped = hash01(((pitch as u64) << 32) | frag) * 2.0 - 1.0;
+            let per_sample = hash01(((pitch as u64) << 32) | (t * 44100.0) as u64) * 2.0 - 1.0;
+            let fade = m1 as f64 / 100.0;
+            stepped * (1.0 - fade) + per_sample * fade
+        }
+        5 => {
+            let width = 0.05 + (m1 as f64 / 100.0) * 0.9;
+            let chunk_rate = 2.0 + (m2 as f64 / 100.0) * 30.0;
+            let chunk = (t * chunk_rate).floor() as u64;
+            let mult = 0.9 + 0.2 * hash01(((pitch as u64) << 32) | (chunk ^ 0xc417_u64));
+            if frac * mult % 1.0 < width {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        _ => {
+            // Basic Shapes: morph sine -> triangle -> saw -> square (pulse by m2).
+            let tri = 2.0 * (2.0 * frac - 1.0).abs() - 1.0;
+            let saw = 2.0 * frac - 1.0;
+            let square = if frac < (m2 as f64 / 100.0).clamp(0.01, 0.99) {
+                1.0
+            } else {
+                -1.0
+            };
+            let waves = [phase.sin(), tri, saw, square];
+            let pos = (m1 as f64 / 100.0 * 3.0).clamp(0.0, 2.999);
+            let idx = pos.floor() as usize;
+            let f = pos - idx as f64;
+            waves[idx] * (1.0 - f) + waves[idx + 1] * f
+        }
+    }
+}
+
 /// Render a MIDI clip through `voice`: one note at a time, placed at clip start plus note start.
 fn render_notes(
     clip: &Clip,
@@ -821,6 +924,7 @@ fn render_notes(
     let attack = (0.005 * sr).max(1.0);
     let release = (0.02 * sr).max(1.0);
     let step_sec = if tempo > 0.0 { 15.0 / tempo } else { 0.125 };
+    let mut prev_freq: Option<f64> = None;
     for (note_index, note) in clip.notes.iter().enumerate() {
         let (skip, span, gain) = match voice {
             Voice::Sine => (0.0, 1.0, 1.0),
@@ -843,6 +947,7 @@ fn render_notes(
             Voice::Pluck { gain, .. } => (0.0, 1.0, gain),
             Voice::Electric { gain, .. } => (0.0, 1.0, gain),
             Voice::Drift { gain, .. } => (0.0, 1.0, gain),
+            Voice::Meld { gain, .. } => (0.0, 1.0, gain),
         };
         let note_len = note.duration.max(0.01) * span as f64;
         let groove = groove_offset(note_index, clip.groove_amount, step_sec);
@@ -850,11 +955,20 @@ fn render_notes(
             .round() as usize;
         let length = (note_len * sr).round() as usize;
         let freq = 440.0 * 2f64.powf((note.pitch as f64 - 69.0) / 12.0);
+        // Meld key tracking: 100% follows the note, 0% pins to C3 (pitch 60).
+        let base_freq = if let Voice::Meld { key_track, .. } = voice {
+            let tracked = 60.0 + (note.pitch as f64 - 60.0) * (key_track as f64 / 100.0);
+            440.0 * 2f64.powf((tracked - 69.0) / 12.0)
+        } else {
+            freq
+        };
         let amp = 0.2 * (note.velocity as f32 / 127.0) * gain;
         // Per-note physical-model state (pluck line, drift low-pass).
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
         let mut drift_lp = 0.0f32;
+        let mut meld_lp_a = 0.0f32;
+        let mut meld_lp_b = 0.0f32;
         for i in 0..length {
             let out = start + i;
             if out >= frames {
@@ -1000,11 +1114,60 @@ fn render_notes(
                     let sub = (TAU * freq * 0.5 * i as f64 / sr).sin();
                     ((drift_lp as f64 + 0.5 * sub) / 1.5) as f32 * amp * env
                 }
+                Voice::Meld {
+                    a_type,
+                    a_m1,
+                    a_m2,
+                    a_detune,
+                    a_gain,
+                    b_type,
+                    b_m1,
+                    b_m2,
+                    b_detune,
+                    b_gain,
+                    a_cutoff,
+                    b_cutoff,
+                    drive_db,
+                    glide_ms,
+                    ..
+                } => {
+                    let t = i as f64 / sr;
+                    // Portamento: pitch glides from the previous note over
+                    // Glide ms (exponential approach, tau = glide/3).
+                    let f_now = if glide_ms > 0.0 {
+                        if let Some(prev) = prev_freq {
+                            let tau = (glide_ms as f64 / 1000.0 / 3.0).max(1e-4);
+                            let k = (-t / tau).exp();
+                            base_freq * (prev / base_freq).powf(k)
+                        } else {
+                            base_freq
+                        }
+                    } else {
+                        base_freq
+                    };
+                    let fa = f_now * 2f64.powf(a_detune as f64 / 1200.0);
+                    let fb = f_now * 2f64.powf(b_detune as f64 / 1200.0);
+                    let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch);
+                    let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch);
+                    let aa = 1.0 - (-TAU * a_cutoff as f64 / sr).exp();
+                    let ab = 1.0 - (-TAU * b_cutoff as f64 / sr).exp();
+                    meld_lp_a += aa as f32 * (oa as f32 - meld_lp_a);
+                    meld_lp_b += ab as f32 * (ob as f32 - meld_lp_b);
+                    let mixed = meld_lp_a * a_gain + meld_lp_b * b_gain;
+                    let g = db_gain(drive_db);
+                    let driven = if drive_db > 0.0 {
+                        (mixed * g).tanh() / g.sqrt().max(1.0)
+                    } else {
+                        mixed
+                    };
+                    driven.clamp(-0.99, 0.99) * amp * env
+                }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
             mix.left[out] += sample * gain_l;
             mix.right[out] += sample * gain_r;
         }
+        prev_freq = Some(base_freq);
     }
 }
 
@@ -1075,6 +1238,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Pluck { gain, .. } => gain,
         Voice::Electric { gain, .. } => gain,
         Voice::Drift { gain, .. } => gain,
+        Voice::Meld { gain, .. } => gain,
     };
     for (position, &cum_position) in cum_sec.iter().enumerate() {
         let index = if clip.step_reverse {
@@ -2304,6 +2468,75 @@ mod tests {
         assert_eq!(impulse.left, simpler.left);
         let shortened = build("impulse", &[(1, 25.0)]);
         assert_ne!(shortened.left, impulse.left);
+    }
+
+    #[test]
+    fn meld_engines_keytracking_glide_and_limiter() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |pitches: &[(u8, f64)], meld_values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            for (pitch, start) in pitches {
+                set.add_note(
+                    clip,
+                    Note {
+                        pitch: *pitch,
+                        start: *start,
+                        duration: 0.5,
+                        velocity: 127,
+                    },
+                )
+                .unwrap();
+            }
+            if !meld_values.is_empty() || true {
+                let mut state = default_state("meld").unwrap();
+                for (i, v) in meld_values {
+                    state.values[*i] = *v;
+                }
+                set.add_device(track, state).unwrap();
+            }
+            render_set(&set, 2.0, 44_100)
+        };
+        let plain_build = |pitch: u8| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        // Default Meld (sine A + quiet FM B) sounds and differs from plain.
+        let meld = build(&[(69, 0.0)], &[]);
+        assert!(meld.peak() > 0.05);
+        assert_ne!(meld.left, plain_build(69).left);
+        // Key tracking 0%: pitch 69 and pitch 33 render identically (C3 drone).
+        let lo = build(&[(33, 0.0)], &[(15, 0.0), (9, -35.0)]);
+        let hi = build(&[(69, 0.0)], &[(15, 0.0), (9, -35.0)]);
+        assert_eq!(lo.left, hi.left);
+        // Glide: note 81 after 69 with 500 ms glide starts nearer 69's pitch.
+        let glided = build(&[(69, 0.0), (81, 0.5)], &[(9, -35.0), (14, 500.0)]);
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let at = |sec: f64| (sec * 44_100.0) as usize;
+        let early = crossings(&glided.left[at(0.5)..at(0.6)]);
+        let late = crossings(&glided.left[at(0.9)..at(1.0)]);
+        assert!(late > early * 14 / 10, "early {early} late {late}");
+        // Drive + limiter bound the output.
+        let driven = build(&[(69, 0.0)], &[(12, 24.0), (13, 6.0)]);
+        assert!(
+            driven.peak() <= 0.99 * 0.2 * 2.0 + 0.05,
+            "peak {}",
+            driven.peak()
+        );
     }
 
     #[test]

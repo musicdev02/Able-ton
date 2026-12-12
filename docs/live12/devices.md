@@ -20,7 +20,7 @@ manual's description of each control.
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
-| 9 | Meld | stub | not started | documented |
+| 9 | Meld | v1: dual engines (6 of 24 osc types), per-engine filter, key tracking, glide, drive/limiter | see §1b | documented |
 | 10 | Operator | stub | not started | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
@@ -171,6 +171,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 62 | Spectrum | analyser meter (passthrough audio) | Tilt bar |
 | 63 | External Audio Effect | outboard-loop staging gains (transparent headlessly) | 2 bars |
 | 64 | Impulse | one-shot slice voice over Start..Start+Length, like Simpler | instrument |
+| 65 | Meld | dual macro-oscillator engines (Basic/FM/Sub/Swarm/Noise Loop/Chip v1 types), per-engine one-pole filters, key tracking (0% = C3 drone), portamento glide, drive + limiter | instrument |
 
 Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono),
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and

@@ -362,6 +362,25 @@ pub const IMPULSE_PARAMS: &[ParamSpec] = &[
     p("Volume", "dB", -35.0, 6.0, 0.0),
 ];
 
+pub const MELD_PARAMS: &[ParamSpec] = &[
+    p("A Type", "", 0.0, 5.0, 0.0),
+    p("A Macro 1", "%", 0.0, 100.0, 0.0),
+    p("A Macro 2", "%", 0.0, 100.0, 50.0),
+    p("A Detune", "ct", -100.0, 100.0, 0.0),
+    p("A Level", "dB", -35.0, 6.0, 0.0),
+    p("B Type", "", 0.0, 5.0, 1.0),
+    p("B Macro 1", "%", 0.0, 100.0, 30.0),
+    p("B Macro 2", "%", 0.0, 100.0, 50.0),
+    p("B Detune", "ct", -100.0, 100.0, 0.0),
+    p("B Level", "dB", -35.0, 6.0, -6.0),
+    p("A Cutoff", "Hz", 100.0, 18000.0, 12000.0),
+    p("B Cutoff", "Hz", 100.0, 18000.0, 12000.0),
+    p("Drive", "dB", 0.0, 24.0, 0.0),
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Glide", "ms", 0.0, 1000.0, 0.0),
+    p("Key Track", "%", 0.0, 100.0, 100.0),
+];
+
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
@@ -754,6 +773,12 @@ pub const DEVICES: &[DeviceSpec] = &[
         name: "Impulse",
         category: "Instruments",
         params: IMPULSE_PARAMS,
+    },
+    DeviceSpec {
+        id: "meld",
+        name: "Meld",
+        category: "Instruments",
+        params: MELD_PARAMS,
     },
 ];
 
@@ -2251,7 +2276,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 64);
+        assert_eq!(DEVICES.len(), 65);
     }
 
     #[test]
