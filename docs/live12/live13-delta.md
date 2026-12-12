@@ -1,0 +1,51 @@
+# Live 13 delta
+
+Sources: [What's new in Live 13](https://www.ableton.com/en/live/),
+[Live 13 Beta Release Notes](https://www.ableton.com/en/release-notes/live-13-beta/),
+[What's coming in Live 13](https://www.ableton.com/en/blog/live-13-is-coming),
+[Push 13 Beta Release Notes](https://www.ableton.com/en/release-notes/push-13-beta/).
+
+Pinned beta: **13.0b30**, 9 December 2026. Release: early 2027. The base target stays Live 12
+Suite; this file holds the delta only.
+
+Status: `shipped` means our build has the behavior; `gap` means it is recorded and not built.
+Target names the milestone that would close the gap.
+
+| # | Delta | What Live 13 does | Status | Target |
+|---|---|---|---|---|
+| 1 | Step Sequencer | Step Sequencer clips with 8 to 128 steps, per-lane step count, playback rate, direction and swing, and per-step pitch, velocity, timing, chance, length and repeat | gap | M12 |
+| 2 | ARA 2 | ARA 2 plug-ins edit audio inside Live; Suite includes Melodyne essential | gap | M11 |
+| 3 | Drum Synth | Percussion instrument with more than 20 drum engines | gap | M5 |
+| 4 | Capture Automation | Turns recent control gestures into editable automation | gap | M9 |
+| 5 | Contextual Browsing | Load devices and swap presets from the device chain and the mixer | gap | M10 |
+| 6 | Rack Macros | Up to 32 Macros per Rack | partial: a track holds any macro count, no 32 cap in the UI | M9 |
+| 7 | Mapping curves | Custom curve for each macro mapping | gap | M9 |
+| 8 | Macros as modulators | Macros can drive modulation targets | gap | M9 |
+| 9 | Macro buttons | Buttons for Macros | gap | M9 |
+| 10 | Macro order | Reorder Macros | gap | M9 |
+| 11 | Round Robin | Cycle notes through chains | gap | M9 |
+| 12 | Looplet | Layers and loops one sample with four playheads | gap | M5 |
+| 13 | Transient Shaper | Shapes attack and sustain separately | gap | M5 |
+| 14 | Clipper | Tames peaks or drives into soft clip | gap | M5 |
+| 15 | Envelope Clips | Automate and modulate effects on return tracks | gap | M9 |
+| 16 | Multiband Rack | New Rack type that splits by band | gap | M9 |
+| 17 | Mid-Side Rack | New Rack type that splits mid and side | gap | M9 |
+| 18 | Device Slots | Shows each track's devices in the mixer | gap | M2 |
+| 19 | Core Library updates | New Drum Racks, instrument presets, Audio Effect Racks, samples and MIDI clips | gap | M10 |
+| 20 | Softube Pack | Classic Dynamics & EQ Pack by Softube in Suite | gap: third-party content, no licence to ship | none |
+| 21 | Link Arrangement Sync | Synchronizes arrangement playback positions over Link | gap | M13 |
+| 22 | Tempo automation export | Exports tempo automation | gap | M8 |
+| 23 | Signature export | Exports time signature changes | gap | M8 |
+| 24 | MIDI export timing | 480 ticks per quarter note, up from 96 | shipped: our SMF writer uses 480 PPQ | done |
+| 25 | Send sliders | Sends use sliders in the mixer | gap | M2 |
+| 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | gap | M2 |
+| 27 | Mixer resize | Smoother mixer resizing | gap | M2 |
+| 28 | Unsolo | Unsolo button on the Main track | gap | M2 |
+| 29 | Phaser-Flanger | Updated interface | gap | M5 |
+| 30 | Push Custom Layouts | Push 3 combines Session, note, XYZ and mixer controls on one page | gap | M13 |
+| 31 | Push Step Sequencer | Step editing on Push 3 with Expressive Step Editing; Push 2 gets the layout without it | gap | M13 |
+| 32 | Push Performance Mixer | Push 3 plays the mixer as an instrument | gap | M13 |
+| 33 | Push Device Mode | Jog wheel navigation and 32 Rack Macros on Push 3; most on Push 2 without jog wheel | gap | M13 |
+
+Rows 1 to 33 come from the four public pages above. No internals, class names or assets are
+used. A row that only restates a Live 12 behavior is not a delta and stays out of this table.

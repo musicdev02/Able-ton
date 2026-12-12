@@ -5,7 +5,7 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | # | Milestone | Gate (short) | State |
 |---|---|---|---|
 | M0 | Bootstrap | tests + clippy pass, PNG under Xvfb, first push | done |
-| M1 | Research catalogs | every catalog non-empty and sourced | partial: 9 catalogs; devices still stubs |
+| M1 | Research catalogs | every catalog non-empty and sourced | partial: 10 catalogs; devices still stubs |
 | M2 | Shell | 1920×1080 screenshot matches geometry within 1 px | done: screenshot gate and an accessibility tree dump; not wired to OS screen readers yet |
 | M3 | Model and commands | every panel action is a command | done: 40 commands, CLI and `xtask headless` |
 | M4 | Audio engine | 1 kHz tone plays sample-accurate; null test -120 dB | partial: offline engine, audio and MIDI clip playback, export, device probe; the stream plays silence |
@@ -16,6 +16,6 @@ Milestones and their gates come from `able-ton-spec.md` §8. This page tracks st
 | M9 | Racks, macros, modulation, automation | automation writes and plays back | partial: automation renders, macros map device parameters, a rack runs a nested chain, a sine modulator moves a parameter; no MIDI-effect racks or drum-pad view |
 | M10 | Library and content | 1000+ items indexed under a second | partial: index and search, 1000 items in 0.04 s, shown in the Browser; no packs or tags yet |
 | M11 | Plugins, ARA, patcher host | host a MIT CLAP plugin; crash isolation | not started |
-| M12 | Live 13 delta | every delta row shipped or recorded as a gap | not started |
+| M12 | Live 13 delta | every delta row shipped or recorded as a gap | partial: 33-row catalog pinned to beta 13.0b30; 1 shipped, 32 gaps recorded |
 | M13 | Push, Link, `.als` import | `.als` import visible in UI; Link within 1 ms | partial: read-only `.als` import shows tempo, tracks and clips in the UI; Push and Link pending |
 | M14 | Polish | keyboard-only path through every screen | not started |

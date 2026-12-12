@@ -32,4 +32,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-12 | implementer | M9 Audio Effect Rack with a nested chain, `rack.device.add` | 98 tests; a rack with Utility -6 dB is bit-identical to the direct device | M11 plugins |
 | 2026-12-12 | implementer | M9 sine modulator per device parameter, `modulation.add` | 101 tests; a 2 Hz LFO swings Utility gain and the loud window is 10x the quiet one | M11 plugins |
 | 2026-12-12 | implementer | M13 start: read-only `.als` reader (gzip + XML), `import` verb, window display | 108 tests; a 3-track `.als` imports 2 clips and 3 devices; the window shows 128 BPM, Drums/Bass/A Reverb, Break/Hook and `read-only`; a write to `.als` is refused | M12 delta |
+| 2026-12-12 | observer | M12 Live 13 delta catalog pinned to beta 13.0b30 | 33 rows with sources; 1 shipped (480 PPQ MIDI export), 32 gaps with target milestones | M11 CLAP host |
 
