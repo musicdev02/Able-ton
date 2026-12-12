@@ -21,6 +21,9 @@ pub mod id {
     pub const TRACK_ARM: &str = "track.arm";
     pub const CLIP_ADD: &str = "clip.add";
     pub const CLIP_REMOVE: &str = "clip.remove";
+    pub const CLIP_SOURCE: &str = "clip.source";
+    pub const CLIP_START: &str = "clip.start";
+    pub const SET_EXPORT: &str = "set.export";
     pub const EDIT_UNDO: &str = "edit.undo";
     pub const EDIT_REDO: &str = "edit.redo";
     pub const VIEW_SESSION: &str = "view.session";
@@ -168,6 +171,27 @@ pub const COMMANDS: &[CommandSpec] = &[
         shortcut: "",
         section: "Create",
         scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_SOURCE,
+        label: "Clip Sample",
+        shortcut: "",
+        section: "Clip View",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::CLIP_START,
+        label: "Clip Start",
+        shortcut: "",
+        section: "Clip View",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_EXPORT,
+        label: "Export Audio",
+        shortcut: "Ctrl Shift E",
+        section: "File",
+        scope: Scope::File,
     },
     CommandSpec {
         id: id::CLIP_REMOVE,
@@ -404,6 +428,20 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.remove_clip(id).map_err(err)?;
             note(format!("removed clip {id}"))
         }
+        id::CLIP_SOURCE => {
+            let (clip, path) = split_id_text(arg)?;
+            set.set_clip_source(clip, Some(path.to_string()))
+                .map_err(err)?;
+            note(format!("clip {clip} source set"))
+        }
+        id::CLIP_START => {
+            let (clip, seconds) = split_id_text(arg)?;
+            let seconds: f64 = seconds
+                .parse()
+                .map_err(|_| "seconds must be a number".to_string())?;
+            set.set_clip_start(clip, seconds).map_err(err)?;
+            note(format!("clip {clip} at {seconds} s"))
+        }
         id::EDIT_UNDO => note(format!("undo {}", set.undo())),
         id::EDIT_REDO => note(format!("redo {}", set.redo())),
         id::SET_NAME => {
@@ -411,7 +449,9 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.edit(|s| s.name = name);
             note("set renamed".to_string())
         }
-        id::SET_SAVE | id::SET_LOAD => Err(format!("{command} is handled by the file layer")),
+        id::SET_SAVE | id::SET_LOAD | id::SET_EXPORT => {
+            Err(format!("{command} is handled by the file layer"))
+        }
         id::VIEW_SESSION
         | id::VIEW_ARRANGEMENT
         | id::VIEW_CLIP
@@ -518,6 +558,26 @@ mod tests {
         apply(&mut set, id::DEVICE_REMOVE, Some(&format!("{track} 0"))).unwrap();
         assert!(set.state().tracks[0].devices.is_empty());
         assert!(apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} nope"))).is_err());
+    }
+
+    #[test]
+    fn clip_source_and_start_commands() {
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let clip = set.add_clip(track, "Tone", 1.0).unwrap();
+        apply(
+            &mut set,
+            id::CLIP_SOURCE,
+            Some(&format!("{clip} out/tone.wav")),
+        )
+        .unwrap();
+        assert_eq!(
+            set.state().tracks[0].clips[0].source.as_deref(),
+            Some("out/tone.wav")
+        );
+        apply(&mut set, id::CLIP_START, Some(&format!("{clip} 1.5"))).unwrap();
+        assert_eq!(set.state().tracks[0].clips[0].start, 1.5);
+        assert!(apply(&mut set, id::CLIP_START, Some(&format!("{clip} x"))).is_err());
     }
 
     #[test]

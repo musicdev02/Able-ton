@@ -19,6 +19,8 @@ Usage: ableton-cli <verb> [args]
   check               verify the command registry is complete
   render <out.wav> [seconds] [freq]
                       offline render of a reference tone and print peak/RMS
+  export <file.ablt> <out.wav> [seconds]
+                      offline render of the whole Set through its devices
 ";
 
 fn main() -> ExitCode {
@@ -95,6 +97,36 @@ fn main() -> ExitCode {
                         mix.rms(),
                         stats.blocks,
                         stats.underruns
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => fail(&err.to_string()),
+            }
+        }
+        "export" => {
+            let (Some(set_path), Some(out)) = (args.next(), args.next()) else {
+                return usage();
+            };
+            let seconds: Option<f64> = args.next().and_then(|s| s.parse().ok());
+            let set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            let length = seconds.unwrap_or_else(|| {
+                set.state()
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .map(|c| c.start + c.length)
+                    .fold(1.0f64, f64::max)
+            });
+            let mix = ableton_audio::render_set(&set, length, ableton_audio::SAMPLE_RATE);
+            match ableton_audio::write_wav(&PathBuf::from(&out), &mix) {
+                Ok(()) => {
+                    println!(
+                        "{out}: {length:.2} s, peak {:.3}, rms {:.3}",
+                        mix.peak(),
+                        mix.rms()
                     );
                     ExitCode::SUCCESS
                 }

@@ -46,9 +46,13 @@ pub struct Clip {
     pub id: u64,
     pub name: String,
     pub kind: ClipKind,
+    /// Start of the clip, in seconds, for rendering. Arrangement placement in bars comes later.
     pub start: f64,
     pub length: f64,
     pub color: u8,
+    /// Path to a WAV file, or `None` for an empty clip.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 /// One device in a track's chain. Values are raw parameter values in the device's own units.
@@ -310,6 +314,7 @@ impl LiveSet {
                     start: 0.0,
                     length,
                     color,
+                    source: None,
                 });
             }
             id
@@ -406,6 +411,48 @@ impl LiveSet {
                 .and_then(|t| t.devices.get_mut(index))
             {
                 device.bypass = bypass;
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_clip_source(
+        &mut self,
+        clip_id: u64,
+        source: Option<String>,
+    ) -> Result<(), ModelError> {
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.source = source.clone();
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub fn set_clip_start(&mut self, clip_id: u64, start: f64) -> Result<(), ModelError> {
+        let found = self
+            .state
+            .tracks
+            .iter()
+            .any(|t| t.clips.iter().any(|c| c.id == clip_id));
+        if !found {
+            return Err(ModelError::ClipNotFound(clip_id));
+        }
+        self.edit(|s| {
+            for track in &mut s.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.start = start.max(0.0);
+                }
             }
         });
         Ok(())

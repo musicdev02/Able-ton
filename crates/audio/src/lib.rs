@@ -7,6 +7,7 @@ use std::f64::consts::TAU;
 use std::io::{self, Write};
 use std::path::Path;
 
+use ableton_devices::Processor;
 use ableton_model::{LiveSet, Track};
 
 /// Default sample rate.
@@ -166,8 +167,66 @@ pub fn render_tone(
     (mix, stats)
 }
 
-/// Mix one track's clips. Clips carry no audio yet, so a clipped track renders silence; the
-/// tone path above is the reference signal for the M4 gate.
+/// Read a WAV file. Supports 16-bit PCM and 32-bit float, mono or stereo.
+pub fn read_wav(path: &Path) -> io::Result<Mixdown> {
+    let bytes = std::fs::read(path)?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not a WAV file"));
+    }
+    let mut fmt = (1u16, 1u16, 44_100u32, 16u16);
+    let mut data: Option<&[u8]> = None;
+    let mut i = 12;
+    while i + 8 <= bytes.len() {
+        let id = &bytes[i..i + 4];
+        let size =
+            u32::from_le_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]) as usize;
+        let body = bytes.get(i + 8..i + 8 + size).unwrap_or(&[]);
+        match id {
+            b"fmt " if body.len() >= 16 => {
+                let format = u16::from_le_bytes([body[0], body[1]]);
+                let channels = u16::from_le_bytes([body[2], body[3]]);
+                let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+                let bits = u16::from_le_bytes([body[14], body[15]]);
+                fmt = (format, channels, rate, bits);
+            }
+            b"data" => data = Some(body),
+            _ => {}
+        }
+        i += 8 + size + (size & 1);
+    }
+    let data = data.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no data chunk"))?;
+    let (format, channels, rate, bits) = fmt;
+    if channels == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "zero channels"));
+    }
+    let channels = channels as usize;
+    let mut mix = Mixdown::with_capacity(rate, data.len() / (bits as usize / 8) / channels);
+    let frame_bytes = (bits as usize / 8) * channels;
+    if frame_bytes == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad bit depth"));
+    }
+    for frame in data.chunks_exact(frame_bytes) {
+        let mut pair = [0.0f32; 2];
+        for (channel, slot) in pair.iter_mut().enumerate().take(channels.min(2)) {
+            let start = channel * (bits as usize / 8);
+            *slot = match (format, bits) {
+                (3, 32) => f32::from_le_bytes([
+                    frame[start],
+                    frame[start + 1],
+                    frame[start + 2],
+                    frame[start + 3],
+                ]),
+                (1, 16) => i16::from_le_bytes([frame[start], frame[start + 1]]) as f32 / 32768.0,
+                _ => 0.0,
+            };
+        }
+        mix.left.push(pair[0]);
+        mix.right.push(if channels > 1 { pair[1] } else { pair[0] });
+    }
+    Ok(mix)
+}
+
+/// Render one track: lay its clips on the timeline, apply gain and pan, then the device chain.
 pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
@@ -176,10 +235,26 @@ pub fn render_track(track: &Track, frames: usize, sample_rate: u32) -> Mixdown {
         return mix;
     }
     let (gl, gr) = pan_gains(track.pan);
-    let volume = track.volume;
-    for frame in 0..frames {
-        mix.left[frame] = 0.0 * volume * gl;
-        mix.right[frame] = 0.0 * volume * gr;
+    for clip in &track.clips {
+        let Some(source) = &clip.source else { continue };
+        let Ok(clip_audio) = read_wav(Path::new(source)) else {
+            continue;
+        };
+        let offset = (clip.start.max(0.0) * sample_rate as f64).round() as usize;
+        let limit = (clip.length.max(0.0) * sample_rate as f64).round() as usize;
+        for frame in 0..clip_audio.frames().min(limit) {
+            let out = offset + frame;
+            if out >= frames {
+                break;
+            }
+            mix.left[out] += clip_audio.left[frame] * track.volume * gl;
+            mix.right[out] += clip_audio.right[frame] * track.volume * gr;
+        }
+    }
+    for device in &track.devices {
+        if let Some(mut processor) = Processor::new(device) {
+            processor.process(&mut mix.left, &mut mix.right, sample_rate);
+        }
     }
     mix
 }
@@ -377,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clip_track_still_renders_silence_until_clips_have_audio() {
+    fn an_empty_clip_renders_silence() {
         let mut set = LiveSet::new();
         let id = set.state().tracks[0].id;
         set.add_clip(id, "Test", 1.0).unwrap();
@@ -386,5 +461,63 @@ mod tests {
         assert_eq!(mix.frames(), 100);
         assert_eq!(mix.peak(), 0.0);
         assert_eq!(set.state().tracks[0].kind, TrackKind::Audio);
+    }
+
+    fn write_tone_fixture(name: &str, seconds: f64) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(name);
+        let (mix, _) = render_tone(
+            440.0,
+            (seconds * SAMPLE_RATE as f64) as usize,
+            SAMPLE_RATE,
+            0.5,
+            BLOCK,
+        );
+        write_wav(&path, &mix).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_clip_with_a_wav_source_renders_that_source() {
+        let path = write_tone_fixture("ableton-clip-source.wav", 0.5);
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let clip = set.add_clip(track, "Tone", 0.5).unwrap();
+        set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+            .unwrap();
+        let mix = render_set(&set, 0.5, SAMPLE_RATE);
+        assert!(mix.peak() > 0.2, "peak {}", mix.peak());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn the_device_chain_changes_the_render() {
+        let path = write_tone_fixture("ableton-chain-source.wav", 0.5);
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let clip = set.add_clip(track, "Tone", 0.5).unwrap();
+        set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+            .unwrap();
+        let dry = render_set(&set, 0.5, SAMPLE_RATE).peak();
+        let device = ableton_devices::default_state("utility").unwrap();
+        set.add_device(track, device).unwrap();
+        set.set_device_param(track, 0, 0, -12.0).unwrap();
+        let wet = render_set(&set, 0.5, SAMPLE_RATE).peak();
+        assert!(wet < dry * 0.6, "dry {dry} wet {wet}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_clip_start_offsets_the_render() {
+        let path = write_tone_fixture("ableton-offset-source.wav", 0.25);
+        let mut set = LiveSet::new();
+        let track = set.state().tracks[0].id;
+        let clip = set.add_clip(track, "Tone", 0.25).unwrap();
+        set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+            .unwrap();
+        set.set_clip_start(clip, 0.5).unwrap();
+        let mix = render_set(&set, 1.0, SAMPLE_RATE);
+        assert_eq!(mix.left[0], 0.0);
+        assert!(mix.peak() > 0.2);
+        let _ = std::fs::remove_file(path);
     }
 }
