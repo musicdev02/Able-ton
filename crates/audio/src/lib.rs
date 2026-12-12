@@ -822,12 +822,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             gain: db_gain(value(1)),
         }),
         "meld" => Some(Voice::Meld {
-            a_type: value(0).round().clamp(0.0, 5.0) as u8,
+            a_type: value(0).round().clamp(0.0, 12.0) as u8,
             a_m1: value(1).clamp(0.0, 100.0),
             a_m2: value(2).clamp(0.0, 100.0),
             a_detune: value(3).clamp(-100.0, 100.0),
             a_gain: db_gain(value(4)),
-            b_type: value(5).round().clamp(0.0, 5.0) as u8,
+            b_type: value(5).round().clamp(0.0, 12.0) as u8,
             b_m1: value(6).clamp(0.0, 100.0),
             b_m2: value(7).clamp(0.0, 100.0),
             b_detune: value(8).clamp(-100.0, 100.0),
@@ -880,8 +880,10 @@ fn hash01(seed: u64) -> f64 {
     (splitmix64(seed) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// One Meld macro-oscillator engine type (v1 subset of the manual's 24:
-/// 0 Basic Shapes morph, 1 Harmonic FM, 2 Sub, 3 Swarm, 4 Noise Loop, 5 Chip).
+/// One Meld macro-oscillator engine type (v2 subset of the manual's 24:
+/// 0 Basic Shapes morph, 1 Harmonic FM, 2 Sub, 3 Swarm, 4 Noise Loop, 5 Chip,
+/// 6 Square Sync, 7 Square 5th, 8 Shepard's Pi, 9 Bitgrunge, 10 Crackle,
+/// 11 Rain, 12 Bubble).
 fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8) -> f64 {
     let phase = TAU * freq * t;
     let frac = (freq * t).fract();
@@ -924,6 +926,95 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8) -> f64 {
             } else {
                 -1.0
             }
+        }
+        6 => {
+            // Square Sync: two square waves whose frequencies are Freq 1/2
+            // (multipliers of the note frequency), summed.
+            let f1 = freq * (0.5 + (m1 as f64 / 100.0) * 3.0);
+            let f2 = freq * (0.5 + (m2 as f64 / 100.0) * 3.0);
+            let sq = |f: f64| {
+                if (f * t).fract() < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            };
+            (sq(f1) + sq(f2)) * 0.5
+        }
+        7 => {
+            // Square 5th: pulse-width square morphed toward a perfect fifth
+            // above by 5th Amt; P Width sets the pulse width of both.
+            let width = (m2 as f64 / 100.0).clamp(0.02, 0.98);
+            let amt = m1 as f64 / 100.0;
+            let sq = |f: f64| {
+                if (f * t).fract() < width {
+                    1.0
+                } else {
+                    -1.0
+                }
+            };
+            sq(freq) * (1.0 - amt) + sq(freq * 1.5) * amt
+        }
+        8 => {
+            // Shepard's Pi: octave-spaced components under a moving bell.
+            // Rate 50 is static; below falls, above rises (manual §31.8.3).
+            let speed = (m1 as f64 - 50.0) / 50.0 * 2.0;
+            let octaves = 1.0 + (m2 as f64 / 100.0) * 4.0;
+            let center = ((t * speed) % (2.0 * octaves)) - octaves;
+            let mut sum = 0.0;
+            let mut norm = 0.0;
+            for k in -2..=2 {
+                let gain = (-((k as f64 - center).powi(2)) / 2.0).exp();
+                sum += gain * (TAU * freq * 2f64.powi(k) * t).sin();
+                norm += gain;
+            }
+            sum / norm.max(1e-6)
+        }
+        9 => {
+            // Bitgrunge: square at Freq (multiplier) plus sub-octaves by Mult.
+            let f0 = freq * (0.25 + (m1 as f64 / 100.0) * 3.75);
+            let subs = (((1.0 - m2 as f64 / 100.0) * 4.0).round() as usize).min(4);
+            let mut sum = 0.0;
+            let mut norm = 0.0;
+            for k in 0..=subs {
+                let amp = 1.0 / (k as f64 + 1.0);
+                let f = f0 / 2f64.powi(k as i32);
+                sum += amp * if (f * t).fract() < 0.5 { 1.0 } else { -1.0 };
+                norm += amp;
+            }
+            sum / norm.max(1e-6)
+        }
+        10 => {
+            // Crackle: sparse decaying pops; Density sets pops/sec, Intensity level.
+            let density = 1.0 + (m1 as f64 / 100.0) * 49.0;
+            let event = (t * density).floor();
+            let p = (t * density).fract();
+            let h = hash01(((pitch as u64) << 32) | event as u64);
+            let env = (-p * 30.0).exp();
+            (h * 2.0 - 1.0) * env * (m2 as f64 / 100.0)
+        }
+        11 => {
+            // Rain: tonal droplets at the note pitch with jitter, Tone sets
+            // the ring time (resonance), Rate the droplet density.
+            let density = 1.0 + (m2 as f64 / 100.0) * 39.0;
+            let event = (t * density).floor();
+            let p = (t * density).fract();
+            let jitter = 0.9 + 0.2 * hash01(((pitch as u64) << 32) | (event as u64 ^ 0xaa55));
+            let tau = 0.01 + (m1 as f64 / 100.0) * 0.2;
+            let env = (-(p / density) / tau).exp();
+            (TAU * freq * jitter * (p / density)).sin() * env
+        }
+        12 => {
+            // Bubble: chirping droplets rising in pitch within each event;
+            // Spread randomizes each bubble's pitch excursion.
+            let density = 1.0 + (m1 as f64 / 100.0) * 29.0;
+            let event = (t * density).floor();
+            let p = (t * density).fract();
+            let spread = 0.5
+                + hash01(((pitch as u64) << 32) | (event as u64 ^ 0xbb66)) * (m2 as f64 / 100.0);
+            let chirp = 1.0 + p * spread;
+            let env = (std::f64::consts::PI * p).sin();
+            (TAU * freq * chirp * (p / density)).sin() * env
         }
         _ => {
             // Basic Shapes: morph sine -> triangle -> saw -> square (pulse by m2).
@@ -2757,6 +2848,78 @@ mod tests {
         ]);
         let without = build(&[(5, 0.0), (9, -6.0), (18, 100.0), (22, 100.0), (25, 10.0)]);
         assert_ne!(with_matrix.left, without.left);
+    }
+
+    #[test]
+    fn meld_oscillator_types_batch2_sound_and_differ() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |a_type: f32, a_m1: f32, a_m2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[0] = a_type;
+            state.values[1] = a_m1;
+            state.values[2] = a_m2;
+            state.values[9] = -35.0;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let sine = build(0.0, 0.0, 50.0);
+        let mut prev = sine.left.clone();
+        for (kind, m1, m2, name) in [
+            (6.0f32, 50.0f32, 50.0f32, "Square Sync"),
+            (7.0, 100.0, 50.0, "Square 5th amt100"),
+            (8.0, 100.0, 50.0, "Shepard rising"),
+            (9.0, 50.0, 0.0, "Bitgrunge many subs"),
+            (10.0, 50.0, 100.0, "Crackle"),
+            (11.0, 50.0, 50.0, "Rain"),
+            (12.0, 50.0, 50.0, "Bubble"),
+        ] {
+            let out = build(kind, m1, m2);
+            assert!(out.peak() > 0.02, "{name} silent: {}", out.peak());
+            assert!(out.left.iter().all(|x| x.is_finite()), "{name} not finite");
+            assert_ne!(out.left, prev, "{name} identical to previous type");
+            prev = out.left.clone();
+            assert_ne!(out.left, sine.left, "{name} identical to plain sine");
+        }
+        // Square 5th at amount 0 is the plain pulse square (differs from sine),
+        // at 100 it is the fifth above (crossings ~1.5x the root rate early).
+        let fifth = build(7.0, 100.0, 50.0);
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let dry_cross = crossings(&sine.left[10_000..20_000]);
+        let fifth_cross = crossings(&fifth.left[10_000..20_000]);
+        assert!(
+            fifth_cross > dry_cross * 13 / 10,
+            "fifth crossings {fifth_cross} vs sine {dry_cross}"
+        );
+        // Shepard at Rate 50 is static: first and last quarters have similar RMS.
+        let static_shep = build(8.0, 50.0, 50.0);
+        let rms =
+            |v: &[f32]| -> f32 { (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt() };
+        let q = 11_025usize;
+        let r_early = rms(&static_shep.left[q..2 * q]);
+        let r_late = rms(&static_shep.left[3 * q..4 * q]);
+        assert!(
+            (r_early - r_late).abs() < r_early * 0.25,
+            "static shepard {r_early} vs {r_late}"
+        );
+        // Crackle is sparse: most samples near zero, some loud pops.
+        let crackle = build(10.0, 50.0, 100.0);
+        let loud = crackle.left.iter().filter(|x| x.abs() > 0.05).count();
+        let frac = loud as f64 / crackle.left.len() as f64;
+        assert!(frac > 0.001 && frac < 0.5, "crackle density frac {frac}");
     }
 
     #[test]
