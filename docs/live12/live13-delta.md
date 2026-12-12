@@ -34,8 +34,8 @@ Target names the milestone that would close the gap.
 | 19 | Core Library updates | New Drum Racks, instrument presets, Audio Effect Racks, samples and MIDI clips | gap | M10 |
 | 20 | Softube Pack | Classic Dynamics & EQ Pack by Softube in Suite | gap: third-party content, no licence to ship | none |
 | 21 | Link Arrangement Sync | Synchronizes arrangement playback positions over Link | gap | M13 |
-| 22 | Tempo automation export | Exports tempo automation | partial: MIDI export carries the Set tempo as a tempo meta event; a tempo automation lane is pending | M8 |
-| 23 | Signature export | Exports time signature changes | partial: MIDI export carries the Set signature as a signature meta event; signature changes over time are pending | M8 |
+| 22 | Tempo automation export | Exports tempo automation | shipped: tempo points (`set.tempo_point`) export as tempo meta events merged by tick; the offline render still plays at the single Set tempo | M8 |
+| 23 | Signature export | Exports time signature changes | shipped: signature points (`set.signature_point`) export as signature meta events by tick | M8 |
 | 24 | MIDI export timing | 480 ticks per quarter note, up from 96 | shipped: our SMF writer uses 480 PPQ | done |
 | 25 | Send sliders | Sends use sliders in the mixer | partial: send levels are drawn as bars in mixer strips and exposed as sliders in the accessibility tree; drag editing is pending | M2 |
 | 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | shipped: Settings toggles mixer sections (sends, device slots, mixer, views) | M2 |

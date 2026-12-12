@@ -11,6 +11,8 @@ pub mod id {
     pub const TRANSPORT_METRONOME: &str = "transport.metronome";
     pub const SET_TEMPO: &str = "set.tempo";
     pub const SET_NAME: &str = "set.name";
+    pub const SET_TEMPO_POINT: &str = "set.tempo_point";
+    pub const SET_SIGNATURE_POINT: &str = "set.signature_point";
     pub const SET_LOOP: &str = "set.loop";
     pub const SET_PUNCH: &str = "set.punch";
     pub const TRACK_GROUP: &str = "track.group";
@@ -141,6 +143,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Set Name",
         shortcut: "",
         section: "Control Bar",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_TEMPO_POINT,
+        label: "Tempo Automation Point",
+        shortcut: "",
+        section: "Automation",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SET_SIGNATURE_POINT,
+        label: "Signature Change Point",
+        shortcut: "",
+        section: "Automation",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -616,6 +632,37 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .map_err(|_| "set.tempo needs a number".to_string())?;
             set.set_tempo(tempo).map_err(err)?;
             note(format!("tempo {tempo}"))
+        }
+        id::SET_TEMPO_POINT => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [beat, bpm] = parts.as_slice() else {
+                return Err("set.tempo_point needs \"beat bpm\"".to_string());
+            };
+            let beat: f64 = beat
+                .parse()
+                .map_err(|_| "beat must be a number".to_string())?;
+            let bpm: f64 = bpm
+                .parse()
+                .map_err(|_| "bpm must be a number".to_string())?;
+            set.set_tempo_point(beat, bpm).map_err(err)?;
+            note(format!("tempo {bpm} at beat {beat}"))
+        }
+        id::SET_SIGNATURE_POINT => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [beat, n, d] = parts.as_slice() else {
+                return Err("set.signature_point needs \"beat numerator denominator\"".to_string());
+            };
+            let beat: f64 = beat
+                .parse()
+                .map_err(|_| "beat must be a number".to_string())?;
+            let n: u8 = n
+                .parse()
+                .map_err(|_| "numerator must be a number".to_string())?;
+            let d: u8 = d
+                .parse()
+                .map_err(|_| "denominator must be a number".to_string())?;
+            set.set_signature_point(beat, (n, d)).map_err(err)?;
+            note(format!("signature {n}/{d} at beat {beat}"))
         }
         id::SET_LOOP => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
@@ -1663,6 +1710,22 @@ mod tests {
         assert_eq!(set.state().tracks[1].clips[0].swing, 0.5);
         assert!(apply(&mut set, id::STEP_SET, Some(&format!("{clip} 0"))).is_err());
         assert!(apply(&mut set, id::STEP_COUNT, Some(&format!("{clip} 4"))).is_err());
+    }
+
+    #[test]
+    fn tempo_and_signature_point_commands() {
+        let mut set = LiveSet::new();
+        assert_eq!(
+            apply(&mut set, id::SET_TEMPO_POINT, Some("16 140")).unwrap(),
+            "tempo 140 at beat 16"
+        );
+        assert_eq!(
+            apply(&mut set, id::SET_SIGNATURE_POINT, Some("16 3 4")).unwrap(),
+            "signature 3/4 at beat 16"
+        );
+        assert_eq!(set.state().tempo_points.len(), 1);
+        assert_eq!(set.state().signature_points[0].signature, (3, 4));
+        assert!(apply(&mut set, id::SET_SIGNATURE_POINT, Some("0 4 3")).is_err());
     }
 
     #[test]

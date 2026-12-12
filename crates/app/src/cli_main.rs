@@ -390,7 +390,25 @@ fn main() -> ExitCode {
                 .find(|c| c.id == clip)
                 .map(|c| c.notes.clone())
                 .unwrap_or_default();
-            let bytes = ableton_midi::write_ex(&notes, set.state().tempo, set.state().signature);
+            let tempo_points: Vec<(f64, f64)> = set
+                .state()
+                .tempo_points
+                .iter()
+                .map(|p| (p.beat, p.bpm))
+                .collect();
+            let signature_points: Vec<(f64, (u8, u8))> = set
+                .state()
+                .signature_points
+                .iter()
+                .map(|p| (p.beat, p.signature))
+                .collect();
+            let bytes = ableton_midi::write_with_maps(
+                &notes,
+                set.state().tempo,
+                set.state().signature,
+                &tempo_points,
+                &signature_points,
+            );
             if let Err(err) = std::fs::write(&file, bytes) {
                 return fail(&format!("{file}: {err}"));
             }

@@ -86,6 +86,8 @@ impl Imported {
             loop_brace: crate::LoopBrace::default(),
             punch_in: None,
             punch_out: None,
+            tempo_points: Vec::new(),
+            signature_points: Vec::new(),
             next_id: 1,
         };
         let mut next = self.tracks.len() as u64 + 1;

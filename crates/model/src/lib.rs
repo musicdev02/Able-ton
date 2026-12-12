@@ -271,6 +271,20 @@ fn default_output() -> String {
     "Master".to_string()
 }
 
+/// One tempo automation point: at `beat` quarters, the tempo is `bpm`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TempoPoint {
+    pub beat: f64,
+    pub bpm: f64,
+}
+
+/// One time-signature change point: at `beat` quarters, the signature changes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignaturePoint {
+    pub beat: f64,
+    pub signature: (u8, u8),
+}
+
 /// The arrangement loop brace, in quarter notes.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LoopBrace {
@@ -373,6 +387,12 @@ pub struct SetState {
     /// Punch-out point in seconds for arrangement recording, if set.
     #[serde(default)]
     pub punch_out: Option<f64>,
+    /// Tempo automation points, sorted by beat. Empty means the single Set tempo.
+    #[serde(default)]
+    pub tempo_points: Vec<TempoPoint>,
+    /// Time-signature change points, sorted by beat.
+    #[serde(default)]
+    pub signature_points: Vec<SignaturePoint>,
     next_id: u64,
 }
 
@@ -387,6 +407,8 @@ impl Default for SetState {
             loop_brace: LoopBrace::default(),
             punch_in: None,
             punch_out: None,
+            tempo_points: Vec::new(),
+            signature_points: Vec::new(),
             next_id: 1,
         };
         state.push_track(TrackKind::Audio);
@@ -449,6 +471,7 @@ pub enum ModelError {
     BadCurve,
     BadStepCount,
     NotAStepClip(u64),
+    BadSignature,
 }
 
 impl std::fmt::Display for ModelError {
@@ -472,6 +495,10 @@ impl std::fmt::Display for ModelError {
             Self::BadCurve => write!(f, "mapping curve must be a positive number"),
             Self::BadStepCount => write!(f, "a step clip holds 8 to 128 steps"),
             Self::NotAStepClip(id) => write!(f, "clip {id} is not a step-sequencer clip"),
+            Self::BadSignature => write!(
+                f,
+                "signature needs 1-32 beats and a power-of-two denominator 1-32"
+            ),
             Self::BadJson(err) => write!(f, "cannot read the Set: {err}"),
             Self::DeviceNotFound(index) => write!(f, "device {index} not found"),
             Self::ParamNotFound(index) => write!(f, "parameter {index} not found"),
@@ -541,6 +568,49 @@ impl LiveSet {
             return Err(ModelError::BadTempo);
         }
         self.edit(|s| s.tempo = tempo);
+        Ok(())
+    }
+
+    /// Insert or replace the tempo automation point at `beat`.
+    pub fn set_tempo_point(&mut self, beat: f64, bpm: f64) -> Result<(), ModelError> {
+        if !(20.0..=999.0).contains(&bpm) {
+            return Err(ModelError::BadTempo);
+        }
+        if beat < 0.0 || !beat.is_finite() {
+            return Err(ModelError::BadTime);
+        }
+        self.edit(|s| {
+            if let Some(point) = s.tempo_points.iter_mut().find(|p| p.beat == beat) {
+                point.bpm = bpm;
+            } else {
+                s.tempo_points.push(TempoPoint { beat, bpm });
+                s.tempo_points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            }
+        });
+        Ok(())
+    }
+
+    /// Insert or replace the signature change point at `beat`.
+    pub fn set_signature_point(
+        &mut self,
+        beat: f64,
+        signature: (u8, u8),
+    ) -> Result<(), ModelError> {
+        let (n, d) = signature;
+        if beat < 0.0 || !beat.is_finite() {
+            return Err(ModelError::BadTime);
+        }
+        if !(1..=32).contains(&n) || !(1..=32).contains(&d) || !d.is_power_of_two() {
+            return Err(ModelError::BadSignature);
+        }
+        self.edit(|s| {
+            if let Some(point) = s.signature_points.iter_mut().find(|p| p.beat == beat) {
+                point.signature = signature;
+            } else {
+                s.signature_points.push(SignaturePoint { beat, signature });
+                s.signature_points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            }
+        });
         Ok(())
     }
 
@@ -2090,6 +2160,32 @@ mod tests {
         assert_eq!(
             set.set_step(midi_clip, 0, Step::default()),
             Err(ModelError::NotAStepClip(midi_clip))
+        );
+        assert!(set.undo());
+    }
+
+    #[test]
+    fn tempo_and_signature_points_sort_replace_and_validate() {
+        let mut set = LiveSet::new();
+        set.set_tempo_point(16.0, 140.0).unwrap();
+        set.set_tempo_point(0.0, 120.0).unwrap();
+        set.set_tempo_point(16.0, 128.0).unwrap();
+        let points = &set.state().tempo_points;
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].beat, 0.0);
+        assert_eq!(points[1].bpm, 128.0);
+        assert_eq!(set.set_tempo_point(4.0, 5.0), Err(ModelError::BadTempo));
+        assert_eq!(set.set_tempo_point(-1.0, 120.0), Err(ModelError::BadTime));
+        set.set_signature_point(16.0, (3, 4)).unwrap();
+        set.set_signature_point(0.0, (4, 4)).unwrap();
+        assert_eq!(set.state().signature_points.len(), 2);
+        assert_eq!(
+            set.set_signature_point(8.0, (4, 3)),
+            Err(ModelError::BadSignature)
+        );
+        assert_eq!(
+            set.set_signature_point(8.0, (33, 4)),
+            Err(ModelError::BadSignature)
         );
         assert!(set.undo());
     }

@@ -59,31 +59,24 @@ pub fn write(notes: &[Note]) -> Vec<u8> {
 }
 
 /// Write notes to a standard MIDI file carrying the given tempo and time
-/// signature as meta events (Live 13 delta rows 22/23, single values rather
-/// than automation lanes).
+/// signature as meta events (Live 13 delta rows 22/23, single values).
 pub fn write_ex(notes: &[Note], tempo_bpm: f64, signature: (u8, u8)) -> Vec<u8> {
-    let mut events: Vec<(u32, u8, u8, u8)> = Vec::with_capacity(notes.len() * 2);
-    for note in notes {
-        let start = (note.start.max(0.0) * PPQ as f64).round() as u32;
-        let end = ((note.start + note.duration).max(0.0) * PPQ as f64).round() as u32;
-        let pitch = note.pitch.min(127);
-        events.push((start, 0x90, pitch, note.velocity.clamp(1, 127)));
-        // Note offs come first at the same tick so back-to-back notes do not stick.
-        events.push((end, 0x80, pitch, 0));
-    }
-    events.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    write_with_maps(notes, tempo_bpm, signature, &[], &[])
+}
 
-    let mut track = Vec::new();
-    // Tempo meta: microseconds per quarter note, from the requested BPM.
-    let bpm = if tempo_bpm > 0.0 && tempo_bpm.is_finite() {
-        tempo_bpm
+fn tempo_payload(bpm: f64) -> Vec<u8> {
+    let bpm = if bpm > 0.0 && bpm.is_finite() {
+        bpm
     } else {
         120.0
     };
     let micros = (60_000_000.0 / bpm).round() as u32;
-    track.extend_from_slice(&[0x00, 0xff, 0x51, 0x03]);
-    track.extend_from_slice(&micros.to_be_bytes()[1..]);
-    // Time signature meta: nn dd 24 8 (24 clocks per click, 8 32nds per quarter).
+    let mut payload = vec![0xff, 0x51, 0x03];
+    payload.extend_from_slice(&micros.to_be_bytes()[1..]);
+    payload
+}
+
+fn signature_payload(signature: (u8, u8)) -> Vec<u8> {
     let dd: u8 = match signature.1 {
         1 => 0,
         2 => 1,
@@ -94,18 +87,57 @@ pub fn write_ex(notes: &[Note], tempo_bpm: f64, signature: (u8, u8)) -> Vec<u8> 
         _ => 2,
     };
     let nn = if signature.0 == 0 { 4 } else { signature.0 };
-    track.extend_from_slice(&[0x00, 0xff, 0x58, 0x04, nn, dd, 24, 8]);
-    // Track name.
-    let name = b"Able-ton";
-    track.push(0x00);
-    track.extend_from_slice(&[0xff, 0x03, name.len() as u8]);
-    track.extend_from_slice(name);
+    vec![0xff, 0x58, 0x04, nn, dd, 24, 8]
+}
 
+/// Write notes with tempo and signature change points as meta events merged
+/// into the note stream by tick (Live 13 delta rows 22/23). Points at beat 0
+/// replace the base tempo/signature; meta events sort before notes at the
+/// same tick, and note-offs before note-ons.
+pub fn write_with_maps(
+    notes: &[Note],
+    base_tempo_bpm: f64,
+    base_signature: (u8, u8),
+    tempo_points: &[(f64, f64)],
+    signature_points: &[(f64, (u8, u8))],
+) -> Vec<u8> {
+    // (tick, priority, payload) — priority orders events sharing a tick.
+    let mut events: Vec<(u32, u8, Vec<u8>)> = Vec::new();
+    let tick_of = |beat: f64| (beat.max(0.0) * PPQ as f64).round() as u32;
+    let mut tempos: Vec<(f64, f64)> = tempo_points.to_vec();
+    if !tempos.iter().any(|(beat, _)| *beat == 0.0) {
+        tempos.push((0.0, base_tempo_bpm));
+    }
+    for (beat, bpm) in &tempos {
+        events.push((tick_of(*beat), 0, tempo_payload(*bpm)));
+    }
+    let mut sigs: Vec<(f64, (u8, u8))> = signature_points.to_vec();
+    if !sigs.iter().any(|(beat, _)| *beat == 0.0) {
+        sigs.push((0.0, base_signature));
+    }
+    for (beat, sig) in &sigs {
+        events.push((tick_of(*beat), 1, signature_payload(*sig)));
+    }
+    // Track name rides along at tick 0 after the other meta events.
+    let mut name_payload = vec![0xff, 0x03, b"Able-ton".len() as u8];
+    name_payload.extend_from_slice(b"Able-ton");
+    events.push((0, 2, name_payload));
+    for note in notes {
+        let start = tick_of(note.start);
+        let end = tick_of(note.start + note.duration);
+        let pitch = note.pitch.min(127);
+        events.push((start, 4, vec![0x90, pitch, note.velocity.clamp(1, 127)]));
+        // Note offs come first at the same tick so back-to-back notes do not stick.
+        events.push((end, 3, vec![0x80, pitch, 0]));
+    }
+    events.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
+    let mut track = Vec::new();
     let mut last = 0u32;
-    for (tick, status, data1, data2) in events {
+    for (tick, _, payload) in &events {
         write_vlq(&mut track, tick - last);
-        last = tick;
-        track.extend_from_slice(&[status, data1, data2]);
+        last = *tick;
+        track.extend_from_slice(payload);
     }
     write_vlq(&mut track, 0);
     track.extend_from_slice(&[0xff, 0x2f, 0x00]);
@@ -609,6 +641,28 @@ mod tests {
         let plain = write(&notes());
         let plain_tempo: &[u8] = &[0xff, 0x51, 0x03, 0x07, 0xa1, 0x20];
         assert!(plain.windows(plain_tempo.len()).any(|w| w == plain_tempo));
+    }
+
+    #[test]
+    fn export_with_maps_carries_change_points() {
+        let bytes = write_with_maps(
+            &notes(),
+            120.0,
+            (4, 4),
+            &[(0.0, 120.0), (2.0, 140.0)],
+            &[(0.0, (4, 4)), (2.0, (3, 4))],
+        );
+        let t120: &[u8] = &[0xff, 0x51, 0x03, 0x07, 0xa1, 0x20];
+        let t140: &[u8] = &[0xff, 0x51, 0x03, 0x06, 0x8a, 0x1b];
+        assert!(bytes.windows(6).any(|w| w == t120));
+        assert!(bytes.windows(6).any(|w| w == t140));
+        let sig34: &[u8] = &[0xff, 0x58, 0x04, 0x03, 0x02, 24, 8];
+        assert!(bytes.windows(sig34.len()).any(|w| w == sig34));
+        assert_eq!(read(&bytes).unwrap(), notes());
+        // A beat-0 point replaces the base values instead of duplicating them.
+        let replaced = write_with_maps(&notes(), 120.0, (4, 4), &[(0.0, 140.0)], &[]);
+        assert!(replaced.windows(6).any(|w| w == t140));
+        assert!(!replaced.windows(6).any(|w| w == t120));
     }
 
     #[test]
