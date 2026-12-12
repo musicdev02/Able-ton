@@ -22,10 +22,8 @@ impl App {
         shell.detail_page = args.detail;
         shell.detail_open = !args.no_detail;
         shell.info_open = !args.no_info;
-        if let Some((track, scene)) = args.select {
-            shell.selected = Some((track, scene));
-            shell.selected_track = track as usize;
-        }
+        shell.selected = args.select;
+        shell.selected_track = args.select.map(|(track, _)| track as usize).unwrap_or(0);
         if let Some(path) = &args.set {
             match std::fs::read_to_string(path) {
                 Ok(text) => match LiveSet::from_json(&text) {
@@ -42,6 +40,10 @@ impl App {
                 },
                 Err(err) => shell.status = format!("cannot read {}: {err}", path.display()),
             }
+        }
+        // After the Set loads, so the selected slot can find its clip.
+        if args.launch {
+            shell.apply(ableton_ui::Action::LaunchSelected);
         }
         Self {
             shell,

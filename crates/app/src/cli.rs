@@ -17,6 +17,7 @@ Usage: ableton [options]
   --no-info              hide the info view
   --set <file.ablt>      open this Live Set at start
   --select <t>,<s>       select clip slot at track t, scene s (zero based)
+  --launch               launch the selected clip slot at start
   -h, --help             show this text
 ";
 
@@ -32,6 +33,7 @@ pub struct Args {
     pub no_info: bool,
     pub set: Option<PathBuf>,
     pub select: Option<(u16, u16)>,
+    pub launch: bool,
 }
 
 impl Default for Args {
@@ -47,6 +49,7 @@ impl Default for Args {
             no_info: false,
             set: None,
             select: None,
+            launch: false,
         }
     }
 }
@@ -141,6 +144,7 @@ impl Args {
                         None => return Err(ParseError::BadValue { flag, value }),
                     }
                 }
+                "--launch" => args.launch = true,
                 "--no-detail" => args.no_detail = true,
                 "--no-info" => args.no_info = true,
                 other => return Err(ParseError::Unknown(other.to_string())),

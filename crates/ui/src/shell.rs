@@ -29,6 +29,7 @@ pub struct Shell {
     pub info_text: String,
     pub selected: Option<(u16, u16)>,
     pub selected_track: usize,
+    pub launched: Option<(u16, u16)>,
     pub status: String,
     pub last_command: Option<&'static str>,
     pub set: LiveSet,
@@ -54,6 +55,7 @@ impl Shell {
             info_text: "Hover a control to see its name and a short description.".to_string(),
             selected: None,
             selected_track: 0,
+            launched: None,
             status: "Able-ton 0.1.0 · 1 track · no audio engine yet".to_string(),
             last_command: None,
             set: LiveSet::new(),
@@ -181,6 +183,7 @@ impl Shell {
                 (egui::Key::Tab, egui::Modifiers::SHIFT),
                 (egui::Key::Questionmark, egui::Modifiers::SHIFT),
                 (egui::Key::Space, egui::Modifiers::NONE),
+                (egui::Key::Enter, egui::Modifiers::NONE),
                 (egui::Key::F9, egui::Modifiers::NONE),
                 (egui::Key::O, egui::Modifiers::NONE),
                 (
@@ -264,6 +267,30 @@ impl Shell {
             }
             Action::SelectTrack(track) => {
                 self.info_text = format!("Track {} selected.", track + 1);
+            }
+            Action::LaunchSelected => {
+                let Some((track, scene)) = self.selected else {
+                    self.info_text = "No clip slot selected.".to_string();
+                    return;
+                };
+                let clip = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(track as usize)
+                    .and_then(|t| t.clips.get(scene as usize));
+                match clip {
+                    Some(clip) => {
+                        self.launched = Some((track, scene));
+                        self.playing = true;
+                        self.transport.playing = true;
+                        self.info_text = format!("Launched {}", clip.name);
+                    }
+                    None => {
+                        self.launched = None;
+                        self.info_text = "That clip slot is empty.".to_string();
+                    }
+                }
             }
             Action::AddAudioTrack | Action::AddMidiTrack | Action::AddReturnTrack => {
                 let command = action.id();
@@ -437,9 +464,9 @@ impl Shell {
             mono.clone(),
             c.text,
         );
-        x += 92.0;
+        x += 112.0;
         p.text(
-            Pos2::new(x + 8.0, cy),
+            Pos2::new(x + 4.0, cy),
             Align2::LEFT_CENTER,
             seconds_text(self.transport.seconds()),
             FontId::monospace(m.font_body),
@@ -706,6 +733,18 @@ impl Shell {
                         Stroke::new(1.0_f32, c.selection),
                         egui::StrokeKind::Inside,
                     );
+                }
+                if self.launched == Some((*t as u16, *row as u16)) {
+                    let pos = Pos2::new(slot.right() - 10.0, slot.center().y);
+                    p.add(egui::Shape::convex_polygon(
+                        vec![
+                            pos + Vec2::new(-4.0, -4.0),
+                            pos + Vec2::new(-4.0, 4.0),
+                            pos + Vec2::new(4.0, 0.0),
+                        ],
+                        c.play,
+                        Stroke::NONE,
+                    ));
                 }
             }
 
@@ -1402,6 +1441,22 @@ mod tests {
         s.advance(2.0);
         assert_eq!(s.time, [2, 1, 1, 0]);
         assert_eq!(seconds_text(61.0), "00:01:01");
+    }
+
+    #[test]
+    fn launching_a_clip_starts_the_transport() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        s.set.add_clip(track, "Loop", 4.0).unwrap();
+        s.apply(Action::SelectSlot { track: 0, scene: 0 });
+        s.apply(Action::LaunchSelected);
+        assert_eq!(s.launched, Some((0, 0)));
+        assert!(s.playing);
+        assert!(s.transport.playing);
+        assert_eq!(s.last_command, Some(ableton_commands::id::SLOT_LAUNCH));
+        s.apply(Action::SelectSlot { track: 0, scene: 5 });
+        s.apply(Action::LaunchSelected);
+        assert_eq!(s.launched, None);
     }
 
     #[test]

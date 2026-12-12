@@ -44,6 +44,7 @@ pub mod id {
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
     pub const SLOT_SELECT: &str = "slot.select";
+    pub const SLOT_LAUNCH: &str = "slot.launch";
     pub const TRACK_SELECT: &str = "track.select";
     pub const VIEW_SETTINGS: &str = "view.settings";
     pub const SET_SAVE: &str = "set.save";
@@ -361,6 +362,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::View,
     },
     CommandSpec {
+        id: id::SLOT_LAUNCH,
+        label: "Launch Clip",
+        shortcut: "Enter",
+        section: "Session",
+        scope: Scope::View,
+    },
+    CommandSpec {
         id: id::TRACK_SELECT,
         label: "Select Track",
         shortcut: "",
@@ -566,6 +574,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
         | id::VIEW_INFO
         | id::VIEW_SETTINGS
         | id::SLOT_SELECT
+        | id::SLOT_LAUNCH
         | id::TRACK_SELECT
         | id::TRANSPORT_PLAY
         | id::TRANSPORT_STOP

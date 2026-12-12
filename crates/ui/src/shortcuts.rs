@@ -25,6 +25,7 @@ pub enum Action {
     SetDetailPage(DetailPage),
     SelectSlot { track: u16, scene: u16 },
     SelectTrack(u16),
+    LaunchSelected,
     AddAudioTrack,
     AddMidiTrack,
     AddReturnTrack,
@@ -55,6 +56,7 @@ impl Action {
             SetDetailPage(DetailPage::Device) => c::VIEW_DEVICE,
             SelectSlot { .. } => c::SLOT_SELECT,
             SelectTrack(_) => c::TRACK_SELECT,
+            LaunchSelected => c::SLOT_LAUNCH,
             AddAudioTrack => c::TRACK_ADD_AUDIO,
             AddMidiTrack => c::TRACK_ADD_MIDI,
             AddReturnTrack => c::TRACK_ADD_RETURN,
@@ -71,6 +73,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
     if mods == Modifiers::NONE {
         return match key {
             Key::Tab => Some(ToggleView),
+            Key::Enter => Some(LaunchSelected),
             Key::Space => Some(TogglePlay),
             Key::F9 => Some(ToggleRecord),
             Key::O => Some(ToggleMetronome),
@@ -195,6 +198,7 @@ mod tests {
             Action::SetDetailPage(DetailPage::Device),
             Action::SelectSlot { track: 0, scene: 0 },
             Action::SelectTrack(0),
+            Action::LaunchSelected,
             Action::AddAudioTrack,
             Action::AddMidiTrack,
             Action::AddReturnTrack,
