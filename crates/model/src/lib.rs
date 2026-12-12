@@ -974,22 +974,27 @@ impl LiveSet {
         min: f32,
         max: f32,
     ) -> Result<(), ModelError> {
-        self.map_macro_curve(track_id, macro_index, device, param, min, max, 1.0)
+        self.map_macro_curve(
+            track_id,
+            MacroMapping {
+                macro_index,
+                device,
+                param,
+                min,
+                max,
+                curve: 1.0,
+            },
+        )
     }
 
     /// Map a macro to a device parameter. The macro sweeps the parameter from
-    /// `min` to `max` along a curve: value^curve normalized to 0..1.
+    /// `min` to `max` along the mapping's curve: value^curve normalized to 0..1.
     pub fn map_macro_curve(
         &mut self,
         track_id: u64,
-        macro_index: usize,
-        device: usize,
-        param: usize,
-        min: f32,
-        max: f32,
-        curve: f64,
+        mapping: MacroMapping,
     ) -> Result<(), ModelError> {
-        if curve <= 0.0 || !curve.is_finite() {
+        if mapping.curve <= 0.0 || !mapping.curve.is_finite() {
             return Err(ModelError::BadCurve);
         }
         let track = self
@@ -998,26 +1003,19 @@ impl LiveSet {
             .iter()
             .find(|t| t.id == track_id)
             .ok_or(ModelError::TrackNotFound(track_id))?;
-        if macro_index >= track.macros.len() {
-            return Err(ModelError::MacroNotFound(macro_index));
+        if mapping.macro_index >= track.macros.len() {
+            return Err(ModelError::MacroNotFound(mapping.macro_index));
         }
         let device_state = track
             .devices
-            .get(device)
-            .ok_or(ModelError::DeviceNotFound(device))?;
-        if param >= device_state.values.len() {
-            return Err(ModelError::ParamNotFound(param));
+            .get(mapping.device)
+            .ok_or(ModelError::DeviceNotFound(mapping.device))?;
+        if mapping.param >= device_state.values.len() {
+            return Err(ModelError::ParamNotFound(mapping.param));
         }
         self.edit(|s| {
             if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
-                track.macro_mappings.push(MacroMapping {
-                    macro_index,
-                    device,
-                    param,
-                    min,
-                    max,
-                    curve,
-                });
+                track.macro_mappings.push(mapping.clone());
             }
         });
         Ok(())
@@ -1813,10 +1811,30 @@ mod tests {
             state_hex: None,
         };
         set.add_device(track, device).unwrap();
-        set.map_macro_curve(track, 0, 0, 0, -35.0, 0.0, 2.0)
-            .unwrap();
+        set.map_macro_curve(
+            track,
+            MacroMapping {
+                macro_index: 0,
+                device: 0,
+                param: 0,
+                min: -35.0,
+                max: 0.0,
+                curve: 2.0,
+            },
+        )
+        .unwrap();
         assert_eq!(
-            set.map_macro_curve(track, 0, 0, 0, 0.0, 1.0, 0.0),
+            set.map_macro_curve(
+                track,
+                MacroMapping {
+                    macro_index: 0,
+                    device: 0,
+                    param: 0,
+                    min: 0.0,
+                    max: 1.0,
+                    curve: 0.0,
+                }
+            ),
             Err(ModelError::BadCurve)
         );
         set.set_macro(track, 0, 0.5).unwrap();

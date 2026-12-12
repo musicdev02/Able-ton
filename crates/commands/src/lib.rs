@@ -920,12 +920,14 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             };
             set.map_macro_curve(
                 track,
-                mac,
-                device,
-                param,
-                parse(min, "min")?,
-                parse(max, "max")?,
-                curve,
+                ableton_model::MacroMapping {
+                    macro_index: mac,
+                    device,
+                    param,
+                    min: parse(min, "min")?,
+                    max: parse(max, "max")?,
+                    curve,
+                },
             )
             .map_err(err)?;
             note(format!(
