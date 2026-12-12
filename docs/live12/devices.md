@@ -30,6 +30,27 @@ manual's description of each control.
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
 plus the CV tools. The gap is recorded as unknown #5 below.
 
+## 1b. Meld catalog (manual §31.8, observer synthesis in own words)
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Two independent macro-oscillator engines (A and B) in one device; each engine has its own filter, envelopes, LFOs and modulation matrix; engines toggle independently, and disabling an engine disables its filter | §31.8.1–31.8.2 | documented |
+| Pitch controls | Each engine has Octaves, Semitones and Cents controls; with Use Current Scale on, semitone indications become scale degrees | §31.8.2 | documented |
+| Oscillator types | The manual counts 24 types per engine (its list names Basic Shapes, Dual Basic Shapes, Noisy Shapes, Square Sync, Square 5th, Sub, Swarm Sine/Triangle/Saw/Square, Harmonic Fm, Fold Fm, Squelch, Simple Fm, Chip, Shepard's Pi, Tarp, Extratone, Noise Loop, Filtered Noise, Bitgrunge, Crackle, Rain, Bubble, Chord); six are scale-aware (Dual Basic Shapes, the four Swarms, Chip) | §31.8.2–31.8.3 | documented |
+| Oscillator macros | Each type has two macro knobs whose meanings change per type (e.g. Basic Shapes: Shape morphs sine/triangle/saw/square, Tone is pulse width; Harmonic Fm: Amount and Ratio; Chip: Tone and Rate) | §31.8.3 | documented |
+| Envelopes | Per-engine amplitude and modulation envelopes with Attack/Decay/Sustain/Release, slope controls, and loop modes Trigger, Loop and AD Loop; the modulation envelope adds Initial/Peak/Final; Link Envelopes ties the engines | §31.8.4 | documented |
+| LFOs | Two per engine; LFO 1 types include Basic Shapes, Ramp, Wander, Alternate, Euclid, Pulsate plus two serial FX slots; LFO 2 is classic (sine/triangle/saw up/down/rectangle/random S&H) | §31.8.5 | documented |
+| Modulation matrix | Sources across the top (envelopes, LFOs, MIDI/MPE), targets down the side; MIDI tab sources are Velocity, Pitch and Random per-note, plus hardware Pitch Bend/Press/Modwheel and MPE Note Pitch Bend/Slide/Press | §31.8.6–31.8.7 | documented |
+| Settings per engine | Osc Key Tracking (off = constant C3, or scale root in the C3 octave), Phase Reset with optional Phase Spread, Oscillator/Filter Scale Awareness, Glide with Porta and Glissando modes plus Glide Time | §31.8.8 | documented |
+| Filters | One per engine, on/off independently, 17 types including SVF 12/24 dB with an L-B-H-N morph macro, MS2 low/high-pass with soft clipping, OSR band-pass, LP Crunch, LP Switched Res (Lofi macro), Filther, Eq Peak/Notch, six-stage Phaser, Redux resampler, Vowel formant morph, Comb + and Comb − (Feedback/Damp macros), Plate Resonator and Membrane Resonator (32 modes); Q and Drive are the common macros | §31.8.9 | documented |
+| Mix/global | Per-engine Volume, Pan and Tone Filter (positive reduces lows, negative reduces highs); a per-voice limiter after the global Mixer Drive; Mono/Poly (2–12 voices) with Legato in Mono, Spread, Stacked Voices, Mixer Drive, Volume, Use Current Scale | §31.8.10–31.8.11 | documented |
+
+Unknowns for Meld: exact per-type macro ranges and the other 18 oscillator
+types' algorithms beyond their macro names are not in this catalog pass;
+a clean-room v1 can only implement the types whose behaviour the manual
+describes in enough detail (Basic Shapes morph, FM amount/ratio, Sub,
+Swarm, Noise Loop, Chip), with the rest recorded as gaps in §2b.
+
 ## 2. Audio effects (named in chapter 29)
 
 | Device | Notes | Tag |
