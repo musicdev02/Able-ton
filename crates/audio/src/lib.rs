@@ -961,8 +961,8 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             filter_scale_amt: value(50).clamp(0.0, 100.0) / 100.0,
             stack_n: value(51).round().clamp(0.0, 3.0) as u8 + 1,
             stack_spread: value(52).clamp(0.0, 100.0) / 100.0,
-            a_lfo_wave: value(53).round().clamp(0.0, 5.0) as u8,
-            b_lfo_wave: value(54).round().clamp(0.0, 5.0) as u8,
+            a_lfo_wave: value(53).round().clamp(0.0, 9.0) as u8,
+            b_lfo_wave: value(54).round().clamp(0.0, 9.0) as u8,
             a_lfo2_wave: value(55).round().clamp(0.0, 5.0) as u8,
             b_lfo2_wave: value(56).round().clamp(0.0, 5.0) as u8,
             matrix_ab_dest: value(57).round().clamp(0.0, 3.0) as u8,
@@ -1062,7 +1062,11 @@ fn hash01(seed: u64) -> f64 {
 
 /// Meld LFO waveform (manual §31.8.5): 0 Sine (default, bit-identical to
 /// the v2 sine LFOs), 1 Triangle, 2 Square, 3 Ramp Up, 4 Ramp Down,
-/// 5 Random sample-and-hold (deterministic hash per cycle, per seed).
+/// 5 Random sample-and-hold (deterministic hash per cycle, per seed),
+/// plus the LFO1 named types 6 Wander (smooth interpolated hash walk),
+/// 7 Alternate (sign alternates per cycle), 8 Euclid (E(3,8) pulse
+/// pattern, 8 steps per cycle), 9 Pulsate (25% duty pulse train).
+/// Kinds 6–9 are LFO1 types; LFO2 selectors clamp to 0–5.
 /// Output in -1..=1; `t` is seconds into the note, `rate` in Hz.
 fn meld_lfo(kind: u8, rate: f64, t: f64, seed: u64) -> f64 {
     match kind {
@@ -1083,6 +1087,41 @@ fn meld_lfo(kind: u8, rate: f64, t: f64, seed: u64) -> f64 {
         5 => {
             let cycle = (rate * t).floor() as u64;
             hash01(seed ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15)) * 2.0 - 1.0
+        }
+        6 => {
+            // Wander: smoothstep interpolation between hashed values
+            // at successive cycle boundaries (continuous, bounded).
+            let x = rate * t;
+            let i = x.floor();
+            let f = x - i;
+            let s = f * f * (3.0 - 2.0 * f);
+            let a = hash01(seed ^ (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) * 2.0 - 1.0;
+            let b = hash01(seed ^ ((i as u64).wrapping_add(1)).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                * 2.0
+                - 1.0;
+            a + (b - a) * s
+        }
+        7 => {
+            // Alternate: constant sign per cycle, flipping each cycle.
+            let cycle = (rate * t).floor() as i64;
+            if cycle.rem_euclid(2) == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        8 => {
+            // Euclid: E(3, 8) pulse pattern over 8 steps per cycle.
+            let step = ((rate * t * 8.0).floor() as i64).rem_euclid(8);
+            [1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0][step as usize]
+        }
+        9 => {
+            // Pulsate: +1 for the first quarter of each cycle, -1 after.
+            if (rate * t).rem_euclid(1.0) < 0.25 {
+                1.0
+            } else {
+                -1.0
+            }
         }
         _ => (TAU * rate * t).sin(),
     }
@@ -5969,6 +6008,122 @@ mod tests {
             peak(&b_fx, 0.26, 0.29),
             peak(&b_raw, 0.26, 0.29)
         );
+    }
+
+    #[test]
+    fn meld_lfo_named_waveforms_are_correct() {
+        // Wander (6): bounded, continuous across cycle boundaries,
+        // deterministic, and not a sine.
+        for k in 0..40 {
+            let v = meld_lfo(6, 3.0, k as f64 * 0.017, 42);
+            assert!((-1.0..=1.0).contains(&v), "wander bound {v}");
+        }
+        let before = meld_lfo(6, 1.0, 0.999, 42);
+        let after = meld_lfo(6, 1.0, 1.001, 42);
+        assert!(
+            (before - after).abs() < 0.05,
+            "wander continuity {before} {after}"
+        );
+        assert_eq!(meld_lfo(6, 2.0, 0.37, 7), meld_lfo(6, 2.0, 0.37, 7));
+        // Alternate (7): sign flips per cycle at 1 Hz.
+        assert_eq!(meld_lfo(7, 1.0, 0.5, 7), 1.0);
+        assert_eq!(meld_lfo(7, 1.0, 1.5, 7), -1.0);
+        assert_eq!(meld_lfo(7, 1.0, 2.5, 7), 1.0);
+        assert_eq!(meld_lfo(7, 1.0, 3.5, 7), -1.0);
+        // Euclid (8): E(3,8) pulses on steps 0, 3, 6 of each cycle.
+        assert_eq!(meld_lfo(8, 1.0, 0.05, 7), 1.0); // step 0
+        assert_eq!(meld_lfo(8, 1.0, 0.2, 7), -1.0); // step 1
+        assert_eq!(meld_lfo(8, 1.0, 0.4, 7), 1.0); // step 3
+        assert_eq!(meld_lfo(8, 1.0, 0.55, 7), -1.0); // step 4
+        assert_eq!(meld_lfo(8, 1.0, 0.8, 7), 1.0); // step 6
+        assert_eq!(meld_lfo(8, 1.0, 0.95, 7), -1.0); // step 7
+        assert_eq!(meld_lfo(8, 1.0, 1.05, 7), 1.0); // wraps to step 0
+                                                    // Pulsate (9): 25% duty.
+        assert_eq!(meld_lfo(9, 1.0, 0.1, 7), 1.0);
+        assert_eq!(meld_lfo(9, 1.0, 0.3, 7), -1.0);
+        assert_eq!(meld_lfo(9, 1.0, 0.9, 7), -1.0);
+        assert_eq!(meld_lfo(9, 1.0, 1.1, 7), 1.0);
+    }
+
+    #[test]
+    fn meld_lfo1_named_waveforms_render() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[12] = 0.0;
+            state.values[9] = -35.0;
+            state.values[4] = -12.0;
+            state.values[18] = 100.0;
+            state.values[25] = 10.0;
+            state.values[26] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        let sine = build(&[(53, 0.0)]);
+        // Each named wave differs from sine, sounds, and is finite.
+        for kind in [6.0f32, 7.0, 8.0, 9.0] {
+            let m = build(&[(53, kind)]);
+            assert_ne!(m.left, sine.left, "kind {kind} differs from sine");
+            assert!(m.peak() > 0.02);
+            assert!(m.left.iter().all(|x| x.is_finite()));
+        }
+        // Alternate at 10 Hz: cycles 0,2,4 positive (loud windows near
+        // 0.22 s), cycle 3 negative (quiet near 0.32 s, factor ~0).
+        let alt = build(&[(53, 7.0)]);
+        assert!(
+            peak(&alt, 0.22, 0.24) > peak(&alt, 0.32, 0.34) * 3.0 + 0.01,
+            "alternate loud {} quiet {}",
+            peak(&alt, 0.22, 0.24),
+            peak(&alt, 0.32, 0.34)
+        );
+        // Euclid at 10 Hz: steps are 12.5 ms; step 6 pulse window
+        // (0.275–0.285 s) is loud, step 4 window (0.25–0.2625) quiet.
+        let euc = build(&[(53, 8.0)]);
+        assert!(
+            peak(&euc, 0.275, 0.285) > peak(&euc, 0.25, 0.26) * 2.0 + 0.005,
+            "euclid pulse {} gap {}",
+            peak(&euc, 0.275, 0.285),
+            peak(&euc, 0.25, 0.26)
+        );
+        // Wander through Detune differs from sine detune and is
+        // deterministic across renders.
+        let w1 = build(&[(53, 6.0), (26, 0.0), (27, 100.0), (25, 3.0)]);
+        let w2 = build(&[(53, 6.0), (26, 0.0), (27, 100.0), (25, 3.0)]);
+        assert_eq!(w1.left, w2.left);
+        let sdet = build(&[(53, 0.0), (26, 0.0), (27, 100.0), (25, 3.0)]);
+        assert_ne!(w1.left, sdet.left);
+        // Pulsate (25% duty) differs from Square (50% duty).
+        let pul = build(&[(53, 9.0)]);
+        let sq = build(&[(53, 2.0)]);
+        assert_ne!(pul.left, sq.left);
+        // B engine LFO1 named wave differs from sine too (wave idx 54).
+        let b_alt = build(&[(54, 7.0), (29, 100.0), (9, 0.0), (4, -35.0)]);
+        let b_sine = build(&[(54, 0.0), (29, 100.0), (9, 0.0), (4, -35.0)]);
+        assert_ne!(b_alt.left, b_sine.left);
     }
 
     #[test]
