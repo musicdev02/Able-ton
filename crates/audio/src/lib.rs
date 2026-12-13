@@ -1205,14 +1205,19 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
             phase.sin() * (1.0 - morph) + square * morph + (phase * 0.5).sin() * (m2 as f64 / 100.0)
         }
         3 => {
+            // Swarm: seven detuned copies (spacing from Rate/m2) with a
+            // shared slow wobble (Amount/m1), edge voices weighted down.
             let spacing = (m2 as f64 / 100.0) * 50.0;
             let wobble = (TAU * 0.5 * t).sin() * (m1 as f64 / 100.0) * 25.0;
             let mut sum = 0.0;
-            for k in -1i32..=1 {
+            let mut norm = 0.0;
+            for k in -3i32..=3 {
+                let wgt = 1.0 - (k.abs() as f64) * 0.12;
                 let f = freq * 2f64.powf((k as f64 * spacing + wobble) / 1200.0);
-                sum += (TAU * f * t).sin();
+                sum += wgt * (TAU * f * t).sin();
+                norm += wgt;
             }
-            sum / 3.0
+            sum / norm.max(1e-6)
         }
         4 => {
             let frag_hz = 2.0 + (m2 as f64 / 100.0) * 48.0;
@@ -1223,29 +1228,29 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
             stepped * (1.0 - fade) + per_sample * fade
         }
         5 => {
+            // Chip (manual §31.8.3 Tone + Rate): pulse-width square
+            // (Tone/m1) sample-and-held at a crushed Rate (m2):
+            // 100 Hz at 0 to ~204.8 kHz at 100 (above sr = transparent).
             let width = 0.05 + (m1 as f64 / 100.0) * 0.9;
-            let chunk_rate = 2.0 + (m2 as f64 / 100.0) * 30.0;
-            let chunk = (t * chunk_rate).floor() as u64;
-            let mult = 0.9 + 0.2 * hash01(((pitch as u64) << 32) | (chunk ^ 0xc417_u64));
-            if frac * mult % 1.0 < width {
+            let rate_hz = 100.0 * 2f64.powf((m2 as f64 / 100.0) * 11.0);
+            let qt = (t * rate_hz).floor() / rate_hz;
+            if (freq * qt).fract() < width {
                 1.0
             } else {
                 -1.0
             }
         }
         6 => {
-            // Square Sync: two square waves whose frequencies are Freq 1/2
-            // (multipliers of the note frequency), summed.
+            // Square Sync: osc2 hard-syncs to osc1 — its phase resets
+            // every osc1 cycle. Macros are the two frequency
+            // multipliers (0.5x..3.5x the note frequency).
             let f1 = freq * (0.5 + (m1 as f64 / 100.0) * 3.0);
             let f2 = freq * (0.5 + (m2 as f64 / 100.0) * 3.0);
-            let sq = |f: f64| {
-                if (f * t).fract() < 0.5 {
-                    1.0
-                } else {
-                    -1.0
-                }
-            };
-            (sq(f1) + sq(f2)) * 0.5
+            let sq1 = if (f1 * t).fract() < 0.5 { 1.0 } else { -1.0 };
+            let cycle_start = (f1 * t).floor() / f1;
+            let lt = t - cycle_start;
+            let sq2 = if (f2 * lt).fract() < 0.5 { 1.0 } else { -1.0 };
+            (sq1 + sq2) * 0.5
         }
         7 => {
             // Square 5th: pulse-width square morphed toward a perfect fifth
@@ -5007,8 +5012,10 @@ mod tests {
         let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         // Swarm (scale-aware) at pitch 61 (C#4): amount 100 snaps to C4/D4,
         // audibly fewer crossings over 0.8 s than the unsnapped C#.
-        let snapped = build(61, &[(0, 3.0), (47, 100.0)]);
-        let unsnapped = build(61, &[(0, 3.0), (47, 0.0)]);
+        // Swarm macros zeroed (unison voices) so crossings measure the
+        // snapped pitch directly, not detune beating.
+        let snapped = build(61, &[(0, 3.0), (1, 0.0), (2, 0.0), (47, 100.0)]);
+        let unsnapped = build(61, &[(0, 3.0), (1, 0.0), (2, 0.0), (47, 0.0)]);
         let c_snap = crossings(&snapped.left[4410..39_690]);
         let c_unsnap = crossings(&unsnapped.left[4410..39_690]);
         assert!(
@@ -5017,7 +5024,7 @@ mod tests {
         );
         // Root 2 (D major): C# is in scale, so snapping changes nothing
         // relative to root 0's snap.
-        let snapped_d = build(61, &[(0, 3.0), (47, 100.0), (49, 2.0)]);
+        let snapped_d = build(61, &[(0, 3.0), (1, 0.0), (2, 0.0), (47, 100.0), (49, 2.0)]);
         assert_ne!(snapped_d.left, snapped.left);
         // Basic Shapes (not scale-aware): amount changes nothing.
         let basic_on = build(61, &[(0, 0.0), (47, 100.0)]);
@@ -6494,6 +6501,79 @@ mod tests {
             rms(&damp_on, 0.3, 0.5),
             rms(&damp_off, 0.3, 0.5)
         );
+    }
+
+    #[test]
+    fn meld_osc_macro_refinements_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |atype: f32, m1: f32, m2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[0] = atype;
+            state.values[1] = m1;
+            state.values[2] = m2;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Swarm identity: spacing 0 + wobble 0 collapses all seven
+        // copies to one sine — bit-identical to Basic Shapes at
+        // sine morph (type 0, m1 0).
+        let swarm_flat = build(3.0, 0.0, 0.0);
+        let sine = build(0.0, 0.0, 50.0);
+        let max_diff = swarm_flat
+            .left
+            .iter()
+            .zip(sine.left.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-5, "swarm-flat vs sine max diff {max_diff}");
+        // Swarm spreads: detuned copies beat (buffer differs, sounds).
+        let swarm_wide = build(3.0, 50.0, 100.0);
+        assert_ne!(swarm_wide.left, sine.left);
+        assert!(swarm_wide.peak() > 0.02);
+        // Chip Rate: at 0 (100 Hz hold) crossings collapse vs the
+        // transparent rate at 100; both sound.
+        let chip_slow = build(5.0, 50.0, 0.0);
+        let chip_fast = build(5.0, 50.0, 100.0);
+        let c_slow = crossings(&chip_slow.left);
+        let c_fast = crossings(&chip_fast.left);
+        assert!(
+            c_slow < c_fast / 4,
+            "chip slow crossings {c_slow} fast {c_fast}"
+        );
+        assert!(chip_slow.peak() > 0.02 && chip_fast.peak() > 0.02);
+        // Square Sync at equal multipliers (both 2x at m=50): the
+        // synced pair is a 2x-frequency square — roughly double the
+        // crossings of the plain square Sub type 2 at morph 100
+        // (square at 1x). At unequal multipliers it still sounds and
+        // differs.
+        let sync_eq = build(6.0, 50.0, 50.0);
+        let square1x = build(2.0, 100.0, 0.0);
+        let c_sync = crossings(&sync_eq.left);
+        let c_sq = crossings(&square1x.left);
+        assert!(
+            c_sync > c_sq * 3 / 2 && c_sync < c_sq * 5 / 2,
+            "sync crossings {c_sync} square1x {c_sq}"
+        );
+        let sync_uneq = build(6.0, 50.0, 0.0);
+        assert_ne!(sync_uneq.left, sync_eq.left);
+        assert!(sync_uneq.peak() > 0.02);
     }
 
     #[test]
