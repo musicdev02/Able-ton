@@ -1365,11 +1365,14 @@ fn meld_osc(
             // waveform), replacing the previous fixed 0.5 Hz sine. Its
             // depth couples to spacing: 12.5c base vibrato at spacing 0
             // rising to the previous fixed 25c at spacing 50, so wider
-            // swarms wobble proportionally deeper. Amount uses a
-            // square curve for finer low-end control: endpoints
-            // 0/100 unchanged, Amt 50 now quarter depth.
+            // swarms wobble proportionally deeper. The coupling growth
+            // is quadratic in spacing (midpoint ~15.6c instead of
+            // linear 18.75c). Amount uses a square curve for finer
+            // low-end control: endpoints 0/100 unchanged, Amt 50 now
+            // quarter depth.
             let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
-            let wobble = lfo_value * amt * amt * (12.5 + spacing * 0.25);
+            let depth = 12.5 + 12.5 * (spacing / 50.0) * (spacing / 50.0);
+            let wobble = lfo_value * amt * amt * depth;
             let mut sum = 0.0;
             let mut norm = 0.0;
             // Voice weights taper Gaussianly with detune distance in
@@ -10410,6 +10413,46 @@ mod tests {
             "swarm amount100 crossings {c100}"
         );
         assert!(c100 > c50 && c50 > c25 && c25 >= base);
+    }
+
+    #[test]
+    fn meld_swarm_wobble_depth_spacing_curve_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        3,
+                        100.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        1.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Quadratic depth coupling: spacing ~25c (m2=71) depth is
+        // ~15.7c, giving ~1776 crossings over 4 s (previous linear
+        // coupling depth ~18.8c gave ~1779). Endpoints unchanged:
+        // spacing 0 depth 12.5c (~1773), spacing 50 depth 25c.
+        let mid = crossings(&seq(71.0, 176_400));
+        assert!(
+            (1774..1778).contains(&mid),
+            "swarm depth-curve crossings {mid}"
+        );
+        let wide = crossings(&seq(100.0, 176_400));
+        assert!(
+            wide > mid + 8,
+            "swarm depth-curve wide crossings {wide} mid {mid}"
+        );
+        assert!(seq(71.0, 4410)
+            .iter()
+            .all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
