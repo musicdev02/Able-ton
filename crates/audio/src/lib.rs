@@ -1515,19 +1515,23 @@ fn meld_osc(
             let oct_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let octaves = 1.0 + oct_raw * oct_raw * 4.0;
             // Bell travel = time term (Rate direction/speed) plus an
-            // LFO-driven offset scaled by Rate/50 octaves: at Rate 50
-            // the bell is static only when the LFO value is 0, and
+            // LFO-driven offset. The LFO coupling factor follows the
+            // same signed-square Rate curve shifted to 0..2
+            // (1 + sign(x)*x^2): anchors Rate 0/50/100 unchanged at
+            // 0/1/2, Rate 75 now 1.25 instead of linear 1.5. At Rate
+            // 50 the bell is static only when the LFO value is 0, and
             // otherwise follows the engine LFO; at Rate 0 the LFO
             // term vanishes and the bell simply falls.
-            let travel = t * speed + lfo_value * (m1 as f64 / 50.0);
+            let lfo_rate_factor = 1.0 + rate_norm.signum() * rate_norm * rate_norm;
+            let travel = t * speed + lfo_value * lfo_rate_factor;
             let center = travel.rem_euclid(2.0 * octaves) - octaves;
             let half_span = 1 + octaves.ceil() as i32;
             let mut sum = 0.0;
             let mut norm = 0.0;
-            // Bell width also breathes with |LFO|, scaled by Rate/50
-            // like the travel offset: sigma *= (1 + 0.5*|lfo|*Rate/50),
-            // identity at LFO 0 and at Rate 0.
-            let sigma = octaves * 0.5 * (1.0 + 0.5 * lfo_value.abs() * (m1 as f64 / 50.0));
+            // Bell width also breathes with |LFO| by the same factor:
+            // sigma *= (1 + 0.5*|lfo|*factor), identity at LFO 0 and
+            // at Rate 0.
+            let sigma = octaves * 0.5 * (1.0 + 0.5 * lfo_value.abs() * lfo_rate_factor);
             for k in -half_span..=half_span {
                 let gain = (-0.5 * ((k as f64 - center) / sigma).powi(2)).exp();
                 sum += gain * (TAU * freq * 2f64.powi(k) * t).sin();
@@ -9568,6 +9572,58 @@ mod tests {
         let shifted = seq(100.0, &|_| 1.0, 4410);
         assert_ne!(shifted, still);
         assert_ne!(shifted, wobbling);
+    }
+
+    #[test]
+    fn meld_shepard_lfo_rate_coupling_curve_behaves() {
+        let seq = |m1: f32, lfo: f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        8,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        lfo,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let voice_amp = |v: &[f64], k: i32| -> f64 {
+            let f = 440.0 * 2f64.powi(k);
+            let s: f64 = v
+                .iter()
+                .enumerate()
+                .map(|(i, y)| y * (TAU * f * i as f64 / 44_100.0).sin())
+                .sum();
+            (2.0 * s / v.len() as f64).abs()
+        };
+        // First 50 ms at Rate 75, LFO=+1, Octaves=1: time travel is
+        // negligible (speed +0.5), so the bell sits near the LFO
+        // offset. Signed-square coupling gives factor 1.25 (center
+        // ~+0.25, sigma ~0.81: voice+1/voice0 ~0.69); the previous
+        // linear factor 1.5 centered it at +0.5 (ratio ~1.0).
+        let driven = seq(75.0, 1.0, 2205);
+        let r = voice_amp(&driven, 1) / voice_amp(&driven, 0).max(1e-9);
+        assert!(
+            (0.62..0.76).contains(&r),
+            "shepard lfo coupling75 ratio {r}"
+        );
+        assert!(driven.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Anchors unchanged: Rate 50 still couples at factor 1
+        // (center ~0 at LFO +1, voice+1 clearly below voice0), and
+        // Rate 0 ignores the LFO entirely.
+        let at50 = seq(50.0, 1.0, 2205);
+        let r50 = voice_amp(&at50, 1) / voice_amp(&at50, 0).max(1e-9);
+        assert!(r50 < 0.45, "shepard lfo coupling50 ratio {r50}");
+        let fall_a = seq(0.0, 1.0, 4410);
+        let fall_b = seq(0.0, 0.0, 4410);
+        assert_eq!(fall_a, fall_b);
     }
 
     #[test]
