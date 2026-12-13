@@ -833,6 +833,14 @@ enum Voice {
         mod_own_a_dest: u8,
         mod_own_b_amt: f32,
         mod_own_b_dest: u8,
+        a_fx1_type: u8,
+        a_fx1_amt: f32,
+        b_fx1_type: u8,
+        b_fx1_amt: f32,
+        a_fx2_type: u8,
+        a_fx2_amt: f32,
+        b_fx2_type: u8,
+        b_fx2_amt: f32,
     },
 }
 
@@ -993,6 +1001,14 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             mod_own_a_dest: value(90).round().clamp(0.0, 3.0) as u8,
             mod_own_b_amt: value(91).clamp(0.0, 100.0) / 100.0,
             mod_own_b_dest: value(92).round().clamp(0.0, 3.0) as u8,
+            a_fx1_type: value(93).round().clamp(0.0, 2.0) as u8,
+            a_fx1_amt: value(94).clamp(0.0, 100.0) / 100.0,
+            b_fx1_type: value(95).round().clamp(0.0, 2.0) as u8,
+            b_fx1_amt: value(96).clamp(0.0, 100.0) / 100.0,
+            a_fx2_type: value(97).round().clamp(0.0, 3.0) as u8,
+            a_fx2_amt: value(98).clamp(0.0, 100.0) / 100.0,
+            b_fx2_type: value(99).round().clamp(0.0, 3.0) as u8,
+            b_fx2_amt: value(100).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1070,6 +1086,39 @@ fn meld_lfo(kind: u8, rate: f64, t: f64, seed: u64) -> f64 {
         }
         _ => (TAU * rate * t).sin(),
     }
+}
+
+/// Meld LFO1 serial FX slot 2 waveshaper (§31.8.5 v1): 0 Off, 1 Soft
+/// Clip (tanh, normalized to ±1 peaks), 2 Foldback (triangle fold of
+/// 2× input), 3 Rectify. `amt` (0..1) blends raw→shaped, so amt 0 and
+/// type 0 are both the identity.
+fn meld_lfo_fx_shape(kind: u8, w: f64, amt: f64) -> f64 {
+    let a = amt.clamp(0.0, 1.0);
+    if kind == 0 || a <= 0.0 {
+        return w;
+    }
+    let shaped = match kind {
+        1 => {
+            let k = 5.0f64;
+            (k * w).tanh() / k.tanh()
+        }
+        2 => {
+            let x = (2.0 * w + 1.0).rem_euclid(4.0);
+            if x < 2.0 {
+                x - 1.0
+            } else {
+                3.0 - x
+            }
+        }
+        _ => w.abs(),
+    };
+    w * (1.0 - a) + shaped * a
+}
+
+/// Meld LFO1 serial FX slot 1 slew limiter (§31.8.5 v1): move the
+/// previous output toward `w` by at most `max_delta`.
+fn meld_lfo_slew(prev: f64, w: f64, max_delta: f64) -> f64 {
+    prev + (w - prev).clamp(-max_delta.max(0.0), max_delta.max(0.0))
 }
 
 /// One Meld macro-oscillator engine type (v3: 0 Basic Shapes morph,
@@ -1770,6 +1819,9 @@ fn render_notes(
             freq
         };
         let amp = 0.2 * (note.velocity as f32 / 127.0) * gain;
+        // LFO1 FX slot-1 state (slew previous value / lag state).
+        let mut meld_lfo_fx_a = 0.0f64;
+        let mut meld_lfo_fx_b = 0.0f64;
         // Per-note physical-model state (pluck line, drift low-pass).
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
@@ -2033,6 +2085,14 @@ fn render_notes(
                     mod_own_a_dest,
                     mod_own_b_amt,
                     mod_own_b_dest,
+                    a_fx1_type,
+                    a_fx1_amt,
+                    b_fx1_type,
+                    b_fx1_amt,
+                    a_fx2_type,
+                    a_fx2_amt,
+                    b_fx2_type,
+                    b_fx2_amt,
                     ..
                 } => {
                     // Legato (Mono): envelopes/LFOs/oscillator phase run
@@ -2318,8 +2378,49 @@ fn render_notes(
                         )
                     };
                     let seed_base = 0xA5A5_0000u64 ^ ((note.pitch as u64) << 8);
-                    let lfo_a = meld_lfo(a_lfo_wave, a_lfo_rate as f64, t, seed_base ^ 0xA1);
-                    let lfo_b = meld_lfo(b_lfo_wave, b_lfo_rate as f64, t, seed_base ^ 0xB2);
+                    let lfo_a_raw = meld_lfo(a_lfo_wave, a_lfo_rate as f64, t, seed_base ^ 0xA1);
+                    let lfo_b_raw = meld_lfo(b_lfo_wave, b_lfo_rate as f64, t, seed_base ^ 0xB2);
+                    // LFO1 serial FX slots (§31.8.5 v1; LFO2 stays raw):
+                    // FX1 = slew limiter (Amt² × 40 units/s max slope) or
+                    // one-pole lag (tau = Amt² × 0.5 s), state per note;
+                    // FX2 = waveshaper blend. Type 0 = bypass (defaults
+                    // render bit-identically to the pre-FX LFOs).
+                    let lfo_a = {
+                        let mut v = lfo_a_raw;
+                        match a_fx1_type {
+                            1 => {
+                                let max_delta = (a_fx1_amt as f64).powi(2) * 40.0 / sr;
+                                meld_lfo_fx_a = meld_lfo_slew(meld_lfo_fx_a, v, max_delta);
+                                v = meld_lfo_fx_a;
+                            }
+                            2 => {
+                                let tau = (a_fx1_amt as f64).powi(2) * 0.5;
+                                let coeff = (-1.0 / (tau * sr).max(1.0)).exp();
+                                meld_lfo_fx_a = coeff * meld_lfo_fx_a + (1.0 - coeff) * v;
+                                v = meld_lfo_fx_a;
+                            }
+                            _ => {}
+                        }
+                        meld_lfo_fx_shape(a_fx2_type, v, a_fx2_amt as f64)
+                    };
+                    let lfo_b = {
+                        let mut v = lfo_b_raw;
+                        match b_fx1_type {
+                            1 => {
+                                let max_delta = (b_fx1_amt as f64).powi(2) * 40.0 / sr;
+                                meld_lfo_fx_b = meld_lfo_slew(meld_lfo_fx_b, v, max_delta);
+                                v = meld_lfo_fx_b;
+                            }
+                            2 => {
+                                let tau = (b_fx1_amt as f64).powi(2) * 0.5;
+                                let coeff = (-1.0 / (tau * sr).max(1.0)).exp();
+                                meld_lfo_fx_b = coeff * meld_lfo_fx_b + (1.0 - coeff) * v;
+                                v = meld_lfo_fx_b;
+                            }
+                            _ => {}
+                        }
+                        meld_lfo_fx_shape(b_fx2_type, v, b_fx2_amt as f64)
+                    };
                     let lfo2_a = meld_lfo(a_lfo2_wave, a_lfo2_rate as f64, t, seed_base ^ 0xA3);
                     let lfo2_b = meld_lfo(b_lfo2_wave, b_lfo2_rate as f64, t, seed_base ^ 0xB4);
                     // Matrix destinations (§31.8.6 v1): 0 Level (v2 default),
@@ -5694,6 +5795,180 @@ mod tests {
         // (buffers all distinct, own+cross differs from own alone).
         let both = a_own(&[(89, 100.0), (90, 0.0), (28, 2.0), (32, 100.0), (58, 0.0)]);
         assert_ne!(both.left, own_level.left);
+    }
+
+    #[test]
+    fn meld_lfo_fx_shape_helpers_behave() {
+        // Identity: type 0, and any type at amount 0.
+        assert_eq!(meld_lfo_fx_shape(0, 0.5, 1.0), 0.5);
+        assert_eq!(meld_lfo_fx_shape(1, 0.5, 0.0), 0.5);
+        assert_eq!(meld_lfo_fx_shape(2, -0.3, 0.0), -0.3);
+        // Soft clip pushes mid values toward the peaks, sign preserved.
+        let sc = meld_lfo_fx_shape(1, 0.5, 1.0);
+        assert!(sc > 0.9 && sc <= 1.0, "softclip {sc}");
+        assert!((meld_lfo_fx_shape(1, -0.5, 1.0) + sc).abs() < 1e-12);
+        assert!((meld_lfo_fx_shape(1, 1.0, 1.0) - 1.0).abs() < 1e-12);
+        // Foldback: 2× input folded into [-1, 1].
+        assert!((meld_lfo_fx_shape(2, 0.75, 1.0) - 0.5).abs() < 1e-12);
+        assert!((meld_lfo_fx_shape(2, 1.0, 1.0)).abs() < 1e-12);
+        assert!((meld_lfo_fx_shape(2, 0.0, 1.0)).abs() < 1e-12);
+        // Rectify at full amount; blend at half amount.
+        assert_eq!(meld_lfo_fx_shape(3, -0.5, 1.0), 0.5);
+        assert_eq!(meld_lfo_fx_shape(3, -0.5, 0.5), 0.0);
+        // Slew: moves at most max_delta toward the target.
+        assert!((meld_lfo_slew(0.0, 1.0, 0.01) - 0.01).abs() < 1e-12);
+        assert!((meld_lfo_slew(0.5, -0.5, 0.1) - 0.4).abs() < 1e-12);
+        assert_eq!(meld_lfo_slew(0.5, 0.55, 0.1), 0.55);
+    }
+
+    #[test]
+    fn meld_lfo1_fx_slots_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[12] = 0.0;
+            state.values[18] = 100.0;
+            state.values[22] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Defaults identity: FX types 0 explicit == plain render.
+        let plain = build(&[(26, 100.0), (25, 10.0)]);
+        let explicit = build(&[
+            (26, 100.0),
+            (25, 10.0),
+            (93, 0.0),
+            (95, 0.0),
+            (97, 0.0),
+            (99, 0.0),
+        ]);
+        assert_eq!(plain.left, explicit.left);
+        // Square-wave LFO1 (wave 2, 2 Hz) routed A->B Level at 100%:
+        // raw steps to -1 at 0.25 s (B muted); slew (Amt 50 -> 10/s)
+        // and lag (Amt 100, tau 0.5 s) are still crossing zero there,
+        // so B is loud in the post-step window.
+        let square_base: [(usize, f32); 8] = [
+            (4, -35.0),
+            (9, -12.0),
+            (25, 2.0),
+            (53, 2.0),
+            (31, 100.0),
+            (57, 0.0),
+            (93, 0.0),
+            (94, 50.0),
+        ];
+        let with_fx = |fx1: f32, amt: f32| {
+            let mut v: Vec<(usize, f32)> = square_base.to_vec();
+            v[6].1 = fx1;
+            v[7].1 = amt;
+            build(&v)
+        };
+        let raw = with_fx(0.0, 50.0);
+        let slewed = with_fx(1.0, 50.0);
+        let lagged = with_fx(2.0, 100.0);
+        assert!(
+            peak(&raw, 0.26, 0.29) < 0.01,
+            "raw square step should mute B, peak {}",
+            peak(&raw, 0.26, 0.29)
+        );
+        assert!(
+            peak(&slewed, 0.26, 0.29) > peak(&raw, 0.26, 0.29) * 3.0 + 0.01,
+            "slewed post-step {} raw {}",
+            peak(&slewed, 0.26, 0.29),
+            peak(&raw, 0.26, 0.29)
+        );
+        assert!(
+            peak(&lagged, 0.26, 0.29) > peak(&raw, 0.26, 0.29) * 3.0 + 0.01,
+            "lagged post-step {} raw {}",
+            peak(&lagged, 0.26, 0.29),
+            peak(&raw, 0.26, 0.29)
+        );
+        // FX2 waveshaper on sine LFO1 (own Level tremolo): soft clip,
+        // fold and rectify each change the render and stay bounded.
+        let sine_base: [(usize, f32); 5] =
+            [(9, -35.0), (25, 10.0), (26, 100.0), (53, 0.0), (4, -12.0)];
+        let with_fx2 = |kind: f32| {
+            let mut v: Vec<(usize, f32)> = sine_base.to_vec();
+            v.push((97, kind));
+            v.push((98, 100.0));
+            build(&v)
+        };
+        let fx_plain = build(&sine_base);
+        let clipped = with_fx2(1.0);
+        let folded = with_fx2(2.0);
+        let rectified = with_fx2(3.0);
+        for m in [&clipped, &folded, &rectified] {
+            assert_ne!(m.left, fx_plain.left);
+            assert!(m.peak() > 0.02);
+            assert!(m.left.iter().all(|x| x.is_finite()));
+        }
+        assert_ne!(clipped.left, folded.left);
+        assert_ne!(clipped.left, rectified.left);
+        // Serial: FX1 slew + FX2 soft clip differs from slew alone.
+        let serial = build(&[
+            (4, -35.0),
+            (9, -12.0),
+            (25, 2.0),
+            (53, 2.0),
+            (31, 100.0),
+            (57, 0.0),
+            (93, 1.0),
+            (94, 50.0),
+            (97, 1.0),
+            (98, 100.0),
+        ]);
+        assert_ne!(serial.left, slewed.left);
+        // B-engine FX: B LFO1 square+slew into A via B->A Level matrix.
+        let b_fx = build(&[
+            (9, -35.0),
+            (4, -12.0),
+            (28, 2.0),
+            (54, 2.0),
+            (32, 100.0),
+            (58, 0.0),
+            (95, 1.0),
+            (96, 50.0),
+        ]);
+        let b_raw = build(&[
+            (9, -35.0),
+            (4, -12.0),
+            (28, 2.0),
+            (54, 2.0),
+            (32, 100.0),
+            (58, 0.0),
+            (95, 0.0),
+        ]);
+        assert_ne!(b_fx.left, b_raw.left);
+        assert!(
+            peak(&b_fx, 0.26, 0.29) > peak(&b_raw, 0.26, 0.29) * 3.0 + 0.005,
+            "B slewed post-step {} raw {}",
+            peak(&b_fx, 0.26, 0.29),
+            peak(&b_raw, 0.26, 0.29)
+        );
     }
 
     #[test]

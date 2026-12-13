@@ -456,6 +456,14 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("A ModEnv Own Dest", "", 0.0, 3.0, 0.0),
     p("B ModEnv Own Amt", "%", 0.0, 100.0, 0.0),
     p("B ModEnv Own Dest", "", 0.0, 3.0, 0.0),
+    p("A LFO FX1 Type", "", 0.0, 2.0, 0.0),
+    p("A LFO FX1 Amt", "%", 0.0, 100.0, 50.0),
+    p("B LFO FX1 Type", "", 0.0, 2.0, 0.0),
+    p("B LFO FX1 Amt", "%", 0.0, 100.0, 50.0),
+    p("A LFO FX2 Type", "", 0.0, 3.0, 0.0),
+    p("A LFO FX2 Amt", "%", 0.0, 100.0, 100.0),
+    p("B LFO FX2 Type", "", 0.0, 3.0, 0.0),
+    p("B LFO FX2 Amt", "%", 0.0, 100.0, 100.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[
