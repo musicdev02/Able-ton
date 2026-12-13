@@ -903,6 +903,13 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
         x ^= x >> 31;
         (((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
     };
+    let hash01_local = |i: usize| -> f32 {
+        let mut x = (i as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x71aa;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        ((x >> 11) as f64 / (1u64 << 53) as f64) as f32
+    };
     let write_mono = |name: &str, left: Vec<f32>| -> Result<(), String> {
         let mut m = ableton_audio::Mixdown::with_capacity(sr, left.len());
         m.right = left.clone();
@@ -1096,6 +1103,30 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
         })
         .collect();
     write_mono("sub-drop.wav", sub_drop)?;
+    // Vinyl loop: 2 s of sparse crackle over smoothed noise, faded ends.
+    let vinyl_loop: Vec<f32> = (0..sr as usize * 2)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            let fade = (t / 0.25).min(1.0) * (((2.0 - t) / 0.25).min(1.0));
+            let crackle = if hash01_local(i) > 0.995 { 0.5 } else { 0.0 };
+            let hiss = (noise_at(i, 0x71aa)
+                + noise_at(i.saturating_sub(1), 0x71aa)
+                + noise_at(i.saturating_sub(2), 0x71aa))
+                / 3.0
+                * 0.08;
+            (crackle + hiss) * fade
+        })
+        .collect();
+    write_mono("vinyl-loop.wav", vinyl_loop)?;
+    // Riser: 2 s of rising differenced noise with a hard cut at the top.
+    let riser: Vec<f32> = (0..sr as usize * 2)
+        .map(|i| {
+            let t = i as f64 / sr as f64;
+            let d = (noise_at(i, 0x51a5) - noise_at(i.saturating_sub(1), 0x51a5)) as f64;
+            (d * (t / 2.0).powi(2) * 0.7) as f32
+        })
+        .collect();
+    write_mono("riser.wav", riser)?;
     let (pad, _) = ableton_audio::render_tone(220.0, sr as usize, sr, 0.35, ableton_audio::BLOCK);
     ableton_audio::write_wav(&root.join("pad.wav"), &pad).map_err(|e| e.to_string())?;
     // MIDI clips (starts in seconds at the writer's tempo, as bass did).
@@ -1180,6 +1211,25 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
         .collect();
     std::fs::write(root.join("pads.mid"), ableton_midi::write(&pads))
         .map_err(|e| format!("pads.mid: {e}"))?;
+    // Groove templates: 16th-note timing patterns encoded in note
+    // starts (swing delays odd 16ths, rush pulls them early, layback
+    // drags progressively). The Browser indexes them as MIDI clips.
+    let groove_template = |name: &str, offset: &dyn Fn(usize) -> f64| -> Result<(), String> {
+        let notes: Vec<ableton_model::Note> = (0..16usize)
+            .map(|i| note(60, i as f64 * 0.125 + offset(i), 0.08, 100))
+            .collect();
+        std::fs::write(root.join(name), ableton_midi::write(&notes))
+            .map_err(|e| format!("{name}: {e}"))
+    };
+    groove_template("groove-swing.mid", &|i| {
+        if i % 2 == 1 {
+            0.0375
+        } else {
+            0.0
+        }
+    })?;
+    groove_template("groove-rush.mid", &|i| if i % 2 == 0 { 0.02 } else { 0.0 })?;
+    groove_template("groove-layback.mid", &|i| i as f64 * 0.0025)?;
     // Device presets in a Presets pack (`<device>-preset.ablt`).
     let presets = root.join("Presets");
     std::fs::create_dir_all(&presets).map_err(|e| e.to_string())?;
@@ -1298,6 +1348,36 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     instrrack.chain.push(ir_op);
     instrrack.chain.push(preset_state("utility")?);
     write_preset("instrrack-preset.ablt", &instrrack)?;
+    // Keys instrument rack: Wavetable (position 65) -> Utility.
+    let mut keys_rack = preset_state("instrrack")?;
+    let mut keys_wt = preset_state("wavetable")?;
+    keys_wt.values[0] = 65.0;
+    keys_rack.chain.push(keys_wt);
+    keys_rack.chain.push(preset_state("utility")?);
+    write_preset("instrrack-keys-preset.ablt", &keys_rack)?;
+    // Bass instrument rack: Operator (ratio 0.5, index 2) -> Utility.
+    let mut bass_rack = preset_state("instrrack")?;
+    let mut bass_op = preset_state("operator")?;
+    bass_op.values[0] = 0.5;
+    bass_op.values[1] = 2.0;
+    bass_rack.chain.push(bass_op);
+    bass_rack.chain.push(preset_state("utility")?);
+    write_preset("instrrack-bass-preset.ablt", &bass_rack)?;
+    // Third drum kit: long-sub kick / metallic FM / spray / crackle pads.
+    let mut drumrack_c = preset_state("drumrack")?;
+    for (engine, decay, tone) in [
+        (14.0f32, 0.5f32, 90.0f32),
+        (16.0, 0.15, 300.0),
+        (17.0, 0.25, 6000.0),
+        (18.0, 0.4, 2000.0),
+    ] {
+        let mut pad = preset_state("drumsynth")?;
+        pad.values[0] = decay;
+        pad.values[1] = tone;
+        pad.values[3] = engine;
+        drumrack_c.chain.push(pad);
+    }
+    write_preset("drumrack-c-preset.ablt", &drumrack_c)?;
     build_demo(root.join("demo.ablt"))?;
     Ok(())
 }
@@ -1476,16 +1556,20 @@ mod tests {
         use ableton_model::library::ItemKind;
         // Samples: kick, pad, snare, hihat, clap, rim, shaker loop.
         assert!(
-            count(ItemKind::Audio) >= 15,
+            count(ItemKind::Audio) >= 17,
             "audio {}",
             count(ItemKind::Audio)
         );
         // MIDI clips: bass, chords, arp, drums.
-        assert!(count(ItemKind::Midi) >= 8, "midi {}", count(ItemKind::Midi));
+        assert!(
+            count(ItemKind::Midi) >= 11,
+            "midi {}",
+            count(ItemKind::Midi)
+        );
         // Presets: utility, eq-eight, meld, wavetable, operator,
         // compressor, reverb, rack, drumrack.
         assert!(
-            count(ItemKind::Preset) >= 20,
+            count(ItemKind::Preset) >= 23,
             "presets {}",
             count(ItemKind::Preset)
         );
@@ -1515,6 +1599,22 @@ mod tests {
         assert_eq!(drums.len(), 14);
         let melody = ableton_midi::read(&std::fs::read(dir.join("melody.mid")).unwrap()).unwrap();
         assert_eq!(melody.len(), 9);
+        // Groove template: swing stretches the first interval and
+        // compresses the second (odd 16ths delayed by 37.5 ms).
+        let swing =
+            ableton_midi::read(&std::fs::read(dir.join("groove-swing.mid")).unwrap()).unwrap();
+        assert_eq!(swing.len(), 16);
+        let d0 = swing[1].start - swing[0].start;
+        let d1 = swing[2].start - swing[1].start;
+        assert!(d0 > d1 + 0.03, "swing intervals {d0} {d1}");
+        let keys_text =
+            std::fs::read_to_string(dir.join("Presets/instrrack-keys-preset.ablt")).unwrap();
+        let keys: ableton_model::DeviceState = serde_json::from_str(&keys_text).unwrap();
+        assert_eq!(keys.chain[0].id, "wavetable");
+        let kit_c_text =
+            std::fs::read_to_string(dir.join("Presets/drumrack-c-preset.ablt")).unwrap();
+        let kit_c: ableton_model::DeviceState = serde_json::from_str(&kit_c_text).unwrap();
+        assert_eq!(kit_c.chain[0].values[3], 14.0);
         let groove = ableton_midi::read(&std::fs::read(dir.join("groove.mid")).unwrap()).unwrap();
         assert_eq!(groove.len(), 16);
         let ir_text = std::fs::read_to_string(dir.join("Presets/instrrack-preset.ablt")).unwrap();
