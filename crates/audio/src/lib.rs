@@ -1295,10 +1295,18 @@ fn meld_osc(
             sum / norm.max(1e-6)
         }
         4 => {
+            // Noise Loop: short hashed-noise grains loop under the note
+            // (Rate/m2 = grains/sec), each grain advancing at the pitch
+            // ratio freq/440 so the loop tracks pitch; Amount/m1 fades
+            // between the grain loop and raw per-sample noise. (The
+            // per-sample index previously hard-coded 44100; it now uses
+            // the render sample rate.)
             let frag_hz = 2.0 + (m2 as f64 / 100.0) * 48.0;
-            let frag = (t * frag_hz).floor() as u64;
-            let stepped = hash01(((pitch as u64) << 32) | frag) * 2.0 - 1.0;
-            let per_sample = hash01(((pitch as u64) << 32) | (t * 44100.0) as u64) * 2.0 - 1.0;
+            let frag_idx = (t * frag_hz).floor();
+            let local = (t * frag_hz).fract() / frag_hz;
+            let j = (local * sr * (freq / 440.0)).floor() as i64;
+            let stepped = noise_at(frag_idx as i64 * 1_000_003 + j);
+            let per_sample = noise_at((t * sr).round() as i64);
             let fade = m1 as f64 / 100.0;
             stepped * (1.0 - fade) + per_sample * fade
         }
@@ -1442,10 +1450,13 @@ fn meld_osc(
             (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + copy) * 0.5
         }
         14 => {
-            // Noisy Shapes: Shape morph plus Rough noise distortion.
+            // Noisy Shapes: Shape morph plus Rough noise distortion,
+            // normalized by (1 + rough*0.5) so the sum stays bounded
+            // by 1 at full Rough (previously reached 1.5).
             let idx = (t * sr).round() as i64;
-            basic_wave(m1 as f64 / 100.0, 0.5, phase, frac)
-                + noise_at(idx) * (m2 as f64 / 100.0) * 0.5
+            let rough = (m2 as f64 / 100.0) * 0.5;
+            (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + noise_at(idx) * rough)
+                / (1.0 + rough)
         }
         15 => {
             // Fold Fm: FM (Amount/m1) at modulator ratio 1 whose
@@ -7577,6 +7588,51 @@ mod tests {
         let rot0 = seq(21, 0.0, 0.0, 440.0, 4410);
         assert_ne!(rot1, rot0);
         assert!(rot1.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+    }
+
+    #[test]
+    fn meld_noise_loop_and_shapes_refinements_behave() {
+        let seq = |kind: u8, m1: f32, m2: f32, freq: f64, sr: f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| meld_osc(kind, m1, m2, freq, i as f64 / sr, 69, sr, &mut state))
+                .collect()
+        };
+        // Noise Loop grains advance at the pitch ratio: freq 880 vs
+        // 440 (same seed pitch class) produce different sequences,
+        // and the render rate now matters (sr is no longer hard-coded).
+        let g440 = seq(4, 0.0, 50.0, 440.0, 44_100.0, 4410);
+        let g880 = seq(4, 0.0, 50.0, 880.0, 44_100.0, 4410);
+        assert_ne!(g440, g880);
+        let g22050 = seq(4, 0.0, 50.0, 440.0, 22_050.0, 2205);
+        let g44100 = seq(4, 0.0, 50.0, 440.0, 44_100.0, 2205);
+        assert_ne!(g22050, g44100);
+        assert!(g440.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Fade endpoints: m1=0 pure grain loop, m1=100 raw per-sample
+        // noise — both bounded, different buffers.
+        let raw = seq(4, 100.0, 50.0, 440.0, 44_100.0, 4410);
+        assert_ne!(raw, g440);
+        assert!(raw.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Noisy Shapes at full Rough stays bounded by 1 (normalized);
+        // at Rough 0 + Shape sine it is a plain sine.
+        let noisy = seq(14, 50.0, 100.0, 440.0, 44_100.0, 4410);
+        assert!(noisy.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        let clean = seq(14, 0.0, 0.0, 440.0, 44_100.0, 4410);
+        let max_diff = clean
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-9, "noisy-shapes clean identity {max_diff}");
+        // Dual Basic Shapes at Detune 0: both copies identical, so the
+        // average is exactly the single Basic sine at Shape 0.
+        let dual_flat = seq(13, 0.0, 0.0, 440.0, 44_100.0, 4410);
+        let sine_seq: Vec<f64> = (0..4410)
+            .map(|i| (TAU * 440.0 * i as f64 / 44_100.0).sin())
+            .collect();
+        assert_eq!(dual_flat, sine_seq);
+        let dual_detuned = seq(13, 0.0, 100.0, 440.0, 44_100.0, 4410);
+        assert_ne!(dual_detuned, dual_flat);
     }
 
     #[test]
