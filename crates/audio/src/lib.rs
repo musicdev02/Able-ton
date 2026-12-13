@@ -1744,9 +1744,13 @@ fn meld_osc(
             // Width sets the long-window span with a guaranteed minimum
             // separation (long >= 1.5x short) so Width 0 is the narrowest
             // band, not silence (previously long == short gave exactly 0).
-            let center = 100.0 * 80f64.powf(m1 as f64 / 100.0);
+            // Width uses a square curve for finer low-end control:
+            // endpoints 1.5x/9x unchanged, midpoint now 3.375x instead
+            // of 5.25x the short window.
+            let center = 100.0 * 80f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
             let short = ((sr / (center * 4.0)).round() as i64).clamp(1, 64);
-            let long = ((short as f64 * (1.5 + (m2 as f64 / 100.0) * 7.5)).round() as i64)
+            let width = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let long = ((short as f64 * (1.5 + width * width * 7.5)).round() as i64)
                 .clamp(short + 1, 4096);
             let idx = (t * sr).round() as i64;
             let avg = |from: i64, to: i64| -> f64 {
@@ -8459,6 +8463,54 @@ mod tests {
         assert!(bubble.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
         assert_eq!(bubble[0], 0.0);
         assert!(bubble[2000..].iter().any(|y| y.abs() > 0.05));
+    }
+
+    #[test]
+    fn meld_filtered_noise_width_curve_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        20,
+                        50.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+
+        // At m1=50 the short window is 12 samples. Square Width curve
+        // gives long windows 18/24/40/108 samples at Width
+        // 0/25/50/100 (endpoints unchanged; midpoint 40 instead of
+        // the previous linear 63), reflected in RMS/crossings.
+        let cases = [
+            (0.0f32, 0.24, 0.27, 400usize, 435usize),
+            (25.0, 0.285, 0.315, 330, 355),
+            (50.0, 0.32, 0.35, 300, 325),
+            (100.0, 0.38, 0.405, 240, 260),
+        ];
+        for (width, lo, hi, clo, chi) in cases {
+            let v = seq(width, 4410);
+            let r = rms(&v);
+            assert!((lo..hi).contains(&r), "filtered width {width} rms {r}");
+            let c = crossings(&v);
+            assert!(
+                (clo..=chi).contains(&c),
+                "filtered width {width} crossings {c}"
+            );
+            assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
+        }
     }
 
     #[test]
