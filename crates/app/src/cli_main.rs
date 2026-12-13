@@ -974,6 +974,34 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
         })
         .collect();
     write_mono("shaker-loop.wav", shaker)?;
+    // Second kit: deeper kick, brighter snare, open hat, bass tone.
+    let mut kick_deep = vec![0.0f32; frames];
+    for beat in 0..2 {
+        let at = beat * sr as usize / 2;
+        for i in 0..(0.2 * sr as f64) as usize {
+            let decay = (-(i as f64) / (0.07 * sr as f64)).exp() as f32;
+            kick_deep[at + i] = (TAU * 90.0 * i as f64 / sr as f64).sin() as f32 * 0.85 * decay;
+        }
+    }
+    write_mono("kick-deep.wav", kick_deep)?;
+    let snare_bright: Vec<f32> = (0..(sr as f64 * 0.2) as usize)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            noise_at(i, 0x5eed) * (-t / 0.03).exp() * 0.8
+                + (TAU as f32 * 240.0 * t).sin() * (-t / 0.025).exp() * 0.2
+        })
+        .collect();
+    write_mono("snare-bright.wav", snare_bright)?;
+    let hat_open: Vec<f32> = (0..(sr as f64 * 0.4) as usize)
+        .map(|i| {
+            let t = i as f32 / sr as f32;
+            (noise_at(i, 0xaa7) - noise_at(i.saturating_sub(1), 0xaa7)) * (-t / 0.18).exp() * 0.5
+        })
+        .collect();
+    write_mono("hat-open.wav", hat_open)?;
+    let (bass_tone, _) =
+        ableton_audio::render_tone(55.0, sr as usize, sr, 0.3, ableton_audio::BLOCK);
+    ableton_audio::write_wav(&root.join("bass-tone.wav"), &bass_tone).map_err(|e| e.to_string())?;
     let (pad, _) = ableton_audio::render_tone(220.0, sr as usize, sr, 0.35, ableton_audio::BLOCK);
     ableton_audio::write_wav(&root.join("pad.wav"), &pad).map_err(|e| e.to_string())?;
     // MIDI clips (starts in seconds at the writer's tempo, as bass did).
@@ -1020,6 +1048,33 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     }
     std::fs::write(root.join("drums.mid"), ableton_midi::write(&drums))
         .map_err(|e| format!("drums.mid: {e}"))?;
+    let melody: Vec<ableton_model::Note> = [
+        (69u8, 0.0f64),
+        (72, 0.25),
+        (76, 0.5),
+        (79, 0.75),
+        (76, 1.0),
+        (72, 1.25),
+        (69, 1.5),
+        (67, 1.75),
+        (69, 2.0),
+    ]
+    .iter()
+    .map(|(p, t)| note(*p, *t, 0.22, 95))
+    .collect();
+    std::fs::write(root.join("melody.mid"), ableton_midi::write(&melody))
+        .map_err(|e| format!("melody.mid: {e}"))?;
+    let mut progression = Vec::new();
+    for (bar, root) in [45u8, 41, 48, 43].iter().enumerate() {
+        for interval in [0u8, 7, 12] {
+            progression.push(note(root + interval, bar as f64 * 2.0, 1.8, 85));
+        }
+    }
+    std::fs::write(
+        root.join("progression.mid"),
+        ableton_midi::write(&progression),
+    )
+    .map_err(|e| format!("progression.mid: {e}"))?;
     // Device presets in a Presets pack (`<device>-preset.ablt`).
     let presets = root.join("Presets");
     std::fs::create_dir_all(&presets).map_err(|e| e.to_string())?;
@@ -1077,6 +1132,54 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
         drumrack.chain.push(pad);
     }
     write_preset("drumrack-preset.ablt", &drumrack)?;
+    // Second kit (deep kick / snare body / hat / rimshot engines).
+    let mut drumrack_b = preset_state("drumrack")?;
+    for (engine, decay, tone) in [
+        (4.0f32, 0.35f32, 100.0f32),
+        (15.0, 0.2, 190.0),
+        (6.0, 0.08, 8000.0),
+        (13.0, 0.06, 1700.0),
+    ] {
+        let mut pad = preset_state("drumsynth")?;
+        pad.values[0] = decay;
+        pad.values[1] = tone;
+        pad.values[3] = engine;
+        drumrack_b.chain.push(pad);
+    }
+    write_preset("drumrack-b-preset.ablt", &drumrack_b)?;
+    // Parametric tweaks for the remaining preset categories: set the
+    // named parameter to a normalized position within its spec range.
+    let tweak01 = |state: &mut ableton_model::DeviceState, index: usize, frac: f64| {
+        if let Some(param) =
+            ableton_devices::spec(&state.id).and_then(|spec| spec.params.get(index))
+        {
+            state.values[index] = param.min + (param.max - param.min) * frac as f32;
+        }
+    };
+    let mut delay = preset_state("delay")?;
+    tweak01(&mut delay, 0, 0.6);
+    write_preset("delay-preset.ablt", &delay)?;
+    let mut chorus = preset_state("chorus")?;
+    tweak01(&mut chorus, 0, 0.5);
+    write_preset("chorus-preset.ablt", &chorus)?;
+    let mut saturator = preset_state("saturator")?;
+    tweak01(&mut saturator, 0, 0.7);
+    write_preset("saturator-preset.ablt", &saturator)?;
+    let mut limiter = preset_state("limiter")?;
+    tweak01(&mut limiter, 0, 0.4);
+    write_preset("limiter-preset.ablt", &limiter)?;
+    let mut analog = preset_state("analog")?;
+    tweak01(&mut analog, 0, 0.3);
+    write_preset("analog-preset.ablt", &analog)?;
+    let mut tension = preset_state("tension")?;
+    tweak01(&mut tension, 0, 0.6);
+    write_preset("tension-preset.ablt", &tension)?;
+    // Vocal chain rack preset: EQ -> Compressor -> Limiter.
+    let mut vocal_rack = preset_state("rack")?;
+    vocal_rack.chain.push(eq.clone());
+    vocal_rack.chain.push(compressor.clone());
+    vocal_rack.chain.push(limiter);
+    write_preset("rack-vocal-preset.ablt", &vocal_rack)?;
     build_demo(root.join("demo.ablt"))?;
     Ok(())
 }
@@ -1255,7 +1358,7 @@ mod tests {
         use ableton_model::library::ItemKind;
         // Samples: kick, pad, snare, hihat, clap, rim, shaker loop.
         assert!(
-            count(ItemKind::Audio) >= 7,
+            count(ItemKind::Audio) >= 11,
             "audio {}",
             count(ItemKind::Audio)
         );
@@ -1264,7 +1367,7 @@ mod tests {
         // Presets: utility, eq-eight, meld, wavetable, operator,
         // compressor, reverb, rack, drumrack.
         assert!(
-            count(ItemKind::Preset) >= 9,
+            count(ItemKind::Preset) >= 17,
             "presets {}",
             count(ItemKind::Preset)
         );
@@ -1278,11 +1381,22 @@ mod tests {
         let drumrack: ableton_model::DeviceState = serde_json::from_str(&drums_text).unwrap();
         assert_eq!(drumrack.chain.len(), 4);
         assert_eq!(drumrack.chain[2].values[3], 3.0);
+        let vocal_text =
+            std::fs::read_to_string(dir.join("Presets/rack-vocal-preset.ablt")).unwrap();
+        let vocal: ableton_model::DeviceState = serde_json::from_str(&vocal_text).unwrap();
+        assert_eq!(vocal.chain.len(), 3);
+        assert_eq!(vocal.chain[2].id, "limiter");
+        let kit_b_text =
+            std::fs::read_to_string(dir.join("Presets/drumrack-b-preset.ablt")).unwrap();
+        let kit_b: ableton_model::DeviceState = serde_json::from_str(&kit_b_text).unwrap();
+        assert_eq!(kit_b.chain[0].values[3], 4.0);
         // MIDI clips parse back with the expected note counts.
         let chords = ableton_midi::read(&std::fs::read(dir.join("chords.mid")).unwrap()).unwrap();
         assert_eq!(chords.len(), 12);
         let drums = ableton_midi::read(&std::fs::read(dir.join("drums.mid")).unwrap()).unwrap();
         assert_eq!(drums.len(), 14);
+        let melody = ableton_midi::read(&std::fs::read(dir.join("melody.mid")).unwrap()).unwrap();
+        assert_eq!(melody.len(), 9);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
