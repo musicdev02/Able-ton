@@ -1681,11 +1681,12 @@ fn meld_osc(
             // detune magnitude (0.5 - 0.3*|cents|/50: 50% at unison,
             // 20% at full detune) since Detune occupies m2 and no free
             // macro remains for Tone in this type. The main voice's
-            // pulse derives from Shape morph (0.5 - 0.3*morph^2, as
-            // in Sub/Noisy Shapes/Fold Fm): irrelevant at the sine
-            // endpoint, 20% at the exact square endpoint.
+            // pulse derives from the effective (square-curved) Shape
+            // morph (0.5 - 0.3*shaped^2, as in Sub): irrelevant at the
+            // sine endpoint, 20% at the exact square endpoint.
             let morph = (m1 as f64 / 100.0).clamp(0.0, 1.0);
-            let main_pulse = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
+            let shaped = morph * morph;
+            let main_pulse = (0.5 - 0.3 * shaped * shaped).clamp(0.05, 0.95);
             let detuned = freq * 2f64.powf((m2 as f64 - 50.0) / 1200.0);
             let copy_pulse = 0.5 - 0.3 * ((m2 as f64 - 50.0).abs() / 50.0);
             let copy = basic_wave(morph, copy_pulse, TAU * detuned * t, (detuned * t).fract());
@@ -10650,6 +10651,15 @@ mod tests {
         let uni = seq(100.0, 50.0, 44_100);
         let d_uni = duty(&uni);
         assert!((0.17..0.23).contains(&d_uni), "dual unison duty {d_uni}");
+        // Main pulse follows the effective squared morph: at knob
+        // 90 (shaped 0.81) main pulse is ~0.303 (raw-morph formula
+        // gave 0.257), so unison positive duty lands near 0.30.
+        let mid_high = seq(90.0, 50.0, 44_100);
+        let d_mid_high = duty(&mid_high);
+        assert!(
+            (0.28..0.32).contains(&d_mid_high),
+            "dual shaped-morph duty {d_mid_high}"
+        );
         // Full detune (m2=100, +50c): main pulse remains morph-derived
         // 20% and copy pulse narrows to 20% by detune, so both-positive
         // overlap over drifting phases drops to ~4% (0.2 x 0.2).
