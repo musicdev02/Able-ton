@@ -869,7 +869,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             decay: value(0).clamp(0.01, 2.0),
             tone: value(1).clamp(40.0, 1000.0),
             gain: db_gain(value(2)),
-            engine: value(3).round().clamp(0.0, 2.0) as u8,
+            engine: value(3).round().clamp(0.0, 11.0) as u8,
         }),
         "sampler" => Some(Voice::Sampler {
             start: value(0).clamp(0.0, 100.0),
@@ -1955,18 +1955,76 @@ fn render_notes(
                     let cycles = tone as f64
                         * (0.25 * i as f64 + 0.75 * tau * (1.0 - (-(i as f64) / tau).exp()))
                         / sr;
+                    // Engine family (v2: 12 engines; names/order are our
+                    // own labels — Live's engine names are not in the
+                    // catalog, unknown #9). 0 pitch-drop chirp, 1 noise
+                    // burst, 2 square blip, 3 click, 4 sub sine, 5 FM
+                    // bell, 6 hat (differenced noise), 7 triangle body,
+                    // 8 saw buzz, 9 clap bursts, 10 sine ping, 11 cowbell
+                    // (paired squares).
+                    let noise_at = |k: usize, seed: u64| -> f64 {
+                        ((splitmix64(k as u64 ^ seed) >> 11) as f64 / (1u64 << 53) as f64) * 2.0
+                            - 1.0
+                    };
+                    let frac = cycles.fract();
                     match engine {
-                        // 0: pitch-dropping chirp toward tone/4.
                         0 => (TAU * cycles).sin() as f32 * amp * env,
-                        // 1: filtered-noise burst (deterministic per sample).
                         1 => {
-                            let h = splitmix64(i as u64 ^ 0x5eed_u64);
-                            let noise = ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0;
+                            let noise = noise_at(i, 0x5eed);
                             (noise * 0.7 + (TAU * cycles).sin() * 0.3) as f32 * amp * env
                         }
-                        // 2: square blip at the chirp pitch.
+                        2 => {
+                            let v = if frac < 0.5 { 1.0 } else { -1.0 };
+                            v as f32 * amp * env
+                        }
+                        3 => {
+                            let click_env = (-(i as f64) / (tau * 0.04).max(1.0)).exp();
+                            (noise_at(i, 0xc11c) * click_env) as f32 * amp
+                        }
+                        4 => (TAU * cycles * 0.5).sin() as f32 * amp * env,
+                        5 => {
+                            let mod_idx = 4.0 * (-(i as f64) / (tau * 0.35).max(1.0)).exp();
+                            (TAU * cycles + (TAU * cycles * 2.76).sin() * mod_idx).sin() as f32
+                                * amp
+                                * env
+                        }
+                        6 => {
+                            let d = noise_at(i, 0xaa7) - noise_at(i.saturating_sub(1), 0xaa7);
+                            (d * 0.7) as f32 * amp * env
+                        }
+                        7 => {
+                            let tri = if frac < 0.5 {
+                                4.0 * frac - 1.0
+                            } else {
+                                3.0 - 4.0 * frac
+                            };
+                            tri as f32 * amp * env
+                        }
+                        8 => ((2.0 * frac - 1.0) * amp as f64 * env as f64) as f32,
+                        9 => {
+                            let ts = i as f64 / sr;
+                            let gate = if ts < 0.12 {
+                                (-(ts % 0.03) / 0.008).exp()
+                            } else {
+                                (-(ts - 0.12) / (decay as f64 * 0.5).max(0.01)).exp()
+                            };
+                            (noise_at(i, 0xc1a9) * gate) as f32 * amp
+                        }
+                        10 => {
+                            let ping_env = (-(i as f64) / (tau * 0.25).max(1.0)).exp();
+                            let click_env = (-(i as f64) / (tau * 0.04).max(1.0)).exp();
+                            ((TAU * tone as f64 * i as f64 / sr).sin() * ping_env
+                                + noise_at(i, 0xc11c) * 0.3 * click_env)
+                                as f32
+                                * amp
+                        }
+                        11 => {
+                            let sq = |c: f64| if c.fract() < 0.5 { 1.0 } else { -1.0 };
+                            let bell_env = (-(i as f64) / (tau * 0.2).max(1.0)).exp();
+                            ((sq(cycles) + sq(cycles * 1.5)) * 0.5 * bell_env) as f32 * amp
+                        }
                         _ => {
-                            let v = if cycles.fract() < 0.5 { 1.0 } else { -1.0 };
+                            let v = if frac < 0.5 { 1.0 } else { -1.0 };
                             v as f32 * amp * env
                         }
                     }
@@ -3663,6 +3721,82 @@ mod tests {
         assert!(looped.peak() > 0.05);
         assert_ne!(looped.left, plain.left);
         assert!(looped.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn drum_synth_engine_family_behaves() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |engine: usize| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Hit", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 36,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("drumsynth").unwrap();
+            state.values[0] = 0.3;
+            state.values[3] = engine as f32;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // All twelve engines sound, are finite, and are pairwise
+        // distinct renders.
+        let mut renders: Vec<Mixdown> = Vec::new();
+        for engine in 0..12usize {
+            let m = build(engine);
+            assert!(m.peak() > 0.03, "engine {engine} peak {}", m.peak());
+            assert!(
+                m.left.iter().all(|x| x.is_finite()),
+                "engine {engine} finite"
+            );
+            for prev in &renders {
+                assert_ne!(m.left, prev.left, "engine {engine} pairwise distinct");
+            }
+            renders.push(m);
+        }
+        // Click (3) is gone long before the chirp (0) rings down.
+        assert!(
+            peak(&renders[3], 0.2, 0.3) < peak(&renders[0], 0.2, 0.3) * 0.3,
+            "click late {} chirp late {}",
+            peak(&renders[3], 0.2, 0.3),
+            peak(&renders[0], 0.2, 0.3)
+        );
+        // Sub (4) crosses at roughly half the chirp's early rate.
+        let c_sub = crossings(&renders[4].left[0..2205]);
+        let c_chirp = crossings(&renders[0].left[0..2205]);
+        assert!(
+            c_sub < c_chirp * 3 / 4,
+            "sub crossings {c_sub} chirp {c_chirp}"
+        );
+        // Hat (6) differenced noise crosses vastly more than the sine
+        // chirp in the same window.
+        let c_hat = crossings(&renders[6].left[2205..6615]);
+        let c_sine = crossings(&renders[0].left[2205..6615]);
+        assert!(c_hat > c_sine * 4, "hat crossings {c_hat} sine {c_sine}");
+        // Clap (9) still has burst energy at 0.1-0.13 s where the
+        // click (3) is long silent.
+        assert!(
+            peak(&renders[9], 0.1, 0.13) > peak(&renders[3], 0.1, 0.13) * 3.0 + 0.005,
+            "clap late {} click late {}",
+            peak(&renders[9], 0.1, 0.13),
+            peak(&renders[3], 0.1, 0.13)
+        );
     }
 
     #[test]

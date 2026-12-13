@@ -161,7 +161,7 @@ pub const DRUMSYNTH_PARAMS: &[ParamSpec] = &[
     p("Decay", "s", 0.01, 2.0, 0.15),
     p("Tone", "Hz", 40.0, 1000.0, 180.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
-    p("Engine", "", 0.0, 2.0, 0.0),
+    p("Engine", "", 0.0, 11.0, 0.0),
 ];
 
 pub const LOOPLET_PARAMS: &[ParamSpec] = &[
