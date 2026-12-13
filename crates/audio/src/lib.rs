@@ -370,6 +370,7 @@ fn render_clips_map(
                     tempo_points,
                     gain: track.volume,
                     voice,
+                    robin: robin.as_deref(),
                 },
             );
             continue;
@@ -2997,6 +2998,7 @@ struct StepRender<'a> {
     tempo_points: &'a [ableton_model::TempoPoint],
     gain: f32,
     voice: Voice,
+    robin: Option<&'a [Voice]>,
 }
 
 /// Render a step-sequencer clip: one step per sixteenth, following the
@@ -3010,6 +3012,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         tempo_points,
         gain,
         voice,
+        robin,
     } = *ctx;
     if clip.steps.is_empty() || base_tempo <= 0.0 {
         return;
@@ -3028,21 +3031,15 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
     for position in 1..count {
         cum_sec[position] = cum_sec[position - 1] + step_sec_at(position - 1);
     }
-    let voice_gain = match voice {
-        Voice::Sine => 1.0,
-        Voice::Simpler { gain, .. } => gain,
-        Voice::Drum { gain } => gain,
-        Voice::DrumSynth { gain, .. } => gain,
-        Voice::Sampler { gain, .. } => gain,
-        Voice::Looplet { gain, .. } => gain,
-        Voice::Operator { gain, .. } => gain,
-        Voice::Wavetable { gain, .. } => gain,
-        Voice::Analog { gain, .. } => gain,
-        Voice::Pluck { gain, .. } => gain,
-        Voice::Electric { gain, .. } => gain,
-        Voice::Drift { gain, .. } => gain,
-        Voice::Meld { gain, .. } => gain,
-    };
+    // First pass: audible step events (chance applied) in seconds.
+    struct StepEvent {
+        pitch: u8,
+        start_sec: f64,
+        velocity: u8,
+        gate_sec: f64,
+        repeats: usize,
+    }
+    let mut events: Vec<StepEvent> = Vec::new();
     for (position, &cum_position) in cum_sec.iter().enumerate() {
         let index = if clip.step_reverse {
             count - 1 - position
@@ -3071,13 +3068,65 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
             + step.shift_beats * 4.0 * step_sec
             + swing_delay
             + groove_offset(position, clip.groove_amount, step_sec);
-        let start = (start_sec.max(0.0) * sr).round() as usize;
-        let gate_sec = step_sec * step.gate.clamp(0.01, 1.0);
-        let repeats = step.repeat.clamp(1, 16) as usize;
-        let note_len = (gate_sec / repeats as f64 * sr).round() as usize;
-        let freq = 440.0 * 2f64.powf((pitch as f64 - 69.0) / 12.0);
-        let amp = 0.2 * (step.velocity as f32 / 127.0) * voice_gain * gain;
-        for repeat in 0..repeats {
+        events.push(StepEvent {
+            pitch,
+            start_sec,
+            velocity: step.velocity,
+            gate_sec: step_sec * step.gate.clamp(0.01, 1.0),
+            repeats: step.repeat.clamp(1, 16) as usize,
+        });
+    }
+    // Round Robin (Live 13 row 11): with rack voices, hand the events
+    // to render_notes as ordinary notes (full voice rendering, cycling
+    // by chronological rank, repeats counting as successive hits).
+    if let Some(voices) = robin.filter(|v| !v.is_empty()) {
+        let mut tmp = clip.clone();
+        tmp.start = 0.0;
+        tmp.groove_amount = 0.0;
+        tmp.notes = events
+            .iter()
+            .flat_map(|e| {
+                let chunk = e.gate_sec / e.repeats.max(1) as f64;
+                (0..e.repeats).map(move |r| ableton_model::Note {
+                    pitch: e.pitch,
+                    start: e.start_sec + r as f64 * chunk,
+                    duration: chunk,
+                    velocity: e.velocity,
+                })
+            })
+            .collect();
+        render_notes(
+            &tmp,
+            mix,
+            frames,
+            sample_rate,
+            base_tempo,
+            [gain, gain],
+            voice,
+            Some(voices),
+        );
+        return;
+    }
+    let voice_gain = match voice {
+        Voice::Sine => 1.0,
+        Voice::Simpler { gain, .. } => gain,
+        Voice::Drum { gain } => gain,
+        Voice::DrumSynth { gain, .. } => gain,
+        Voice::Sampler { gain, .. } => gain,
+        Voice::Looplet { gain, .. } => gain,
+        Voice::Operator { gain, .. } => gain,
+        Voice::Wavetable { gain, .. } => gain,
+        Voice::Analog { gain, .. } => gain,
+        Voice::Pluck { gain, .. } => gain,
+        Voice::Electric { gain, .. } => gain,
+        Voice::Drift { gain, .. } => gain,
+        Voice::Meld { gain, .. } => gain,
+    };
+    for e in &events {
+        let note_len = (e.gate_sec / e.repeats as f64 * sr).round() as usize;
+        let amp = 0.2 * (e.velocity as f32 / 127.0) * voice_gain * gain;
+        let start = (e.start_sec.max(0.0) * sr).round() as usize;
+        for repeat in 0..e.repeats {
             let note_start = start + repeat * note_len.max(1);
             for i in 0..note_len {
                 let out = note_start + i;
@@ -3098,6 +3147,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
                         }
                     }
                 };
+                let freq = 440.0 * 2f64.powf((e.pitch as f64 - 69.0) / 12.0);
                 let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
                 mix.left[out] += sample;
                 mix.right[out] += sample;
@@ -6921,6 +6971,78 @@ mod tests {
         assert!(four.peak() > 0.02);
         assert!(four.left.iter().all(|x| x.is_finite()));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn instrrack_round_robin_cycles_step_clip_notes() {
+        use ableton_devices::default_state;
+        use ableton_model::{Step, TrackKind};
+        let build = |rr: f32, first_chance: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_step_clip(track, "Seq", 8).unwrap();
+            for step_index in 0..8usize {
+                set.set_step(
+                    clip,
+                    step_index,
+                    Step {
+                        pitch: Some(36),
+                        velocity: 127,
+                        gate: 0.9,
+                        repeat: 1,
+                        chance: if step_index == 0 { first_chance } else { 1.0 },
+                        shift_beats: 0.0,
+                    },
+                )
+                .unwrap();
+            }
+            let mut rack = default_state("instrrack").unwrap();
+            if rack.values.len() < 2 {
+                rack.values.resize(2, 0.0);
+            }
+            rack.values[1] = rr;
+            for engine in [0.0f32, 2.0] {
+                let mut ds = default_state("drumsynth").unwrap();
+                ds.values[0] = 0.3;
+                ds.values[3] = engine;
+                rack.chain.push(ds);
+            }
+            set.add_device(track, rack).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        // Steps are 125 ms at 120 BPM; windows sit mid-step.
+        let on = build(1.0, 1.0);
+        let off = build(0.0, 1.0);
+        assert_ne!(on.left, off.left);
+        // RR off (existing sine step path): step windows match.
+        let off0 = rms(&off, 0.04, 0.08);
+        let off1 = rms(&off, 0.165, 0.205);
+        assert!(
+            (off1 / off0.max(1e-9) - 1.0).abs() < 0.25,
+            "rr-off step windows {off0} {off1}"
+        );
+        // RR on: step 0 chirp sine, step 1 square blip (RMS ~1.4x),
+        // step 2 back to chirp.
+        let on0 = rms(&on, 0.04, 0.08);
+        let on1 = rms(&on, 0.165, 0.205);
+        let on2 = rms(&on, 0.29, 0.33);
+        assert!(on1 > on0 * 1.2, "rr step1 square {on1} step0 chirp {on0}");
+        assert!(on2 < on1 * 0.85, "rr step2 chirp {on2} step1 square {on1}");
+        // A muted first step (chance 0) does not consume a voice:
+        // step 1 is then the first audible hit (chirp), step 2 square.
+        let muted_first = build(1.0, 0.0);
+        let m1 = rms(&muted_first, 0.165, 0.205);
+        let m2 = rms(&muted_first, 0.29, 0.33);
+        assert!(
+            m2 > m1 * 1.2,
+            "muted-first step2 square {m2} step1 chirp {m1}"
+        );
     }
 
     #[test]
