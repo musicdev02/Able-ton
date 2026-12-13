@@ -7,6 +7,7 @@ use std::f64::consts::TAU;
 use std::io::{self, Write};
 use std::path::Path;
 
+pub mod analog;
 pub mod device;
 
 use ableton_devices::Processor;
@@ -774,8 +775,7 @@ enum Voice {
         gain: f32,
     },
     Analog {
-        wave: f32,
-        detune: f32,
+        params: analog::AnalogParams,
         gain: f32,
     },
     Pluck {
@@ -960,11 +960,20 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             position: value(0).clamp(0.0, 100.0) / 100.0,
             gain: db_gain(value(1)),
         }),
-        "analog" => Some(Voice::Analog {
-            wave: value(0).round().clamp(0.0, 2.0),
-            detune: value(1).clamp(-100.0, 100.0),
-            gain: db_gain(value(2)),
-        }),
+        "analog" => {
+            let params = analog::AnalogParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::ANALOG_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Analog {
+                gain: params.gain,
+                params,
+            })
+        }
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
         "tension" | "collision" => Some(Voice::Pluck {
@@ -2405,9 +2414,14 @@ fn render_notes(
         {
             let rel = if link_env { a_rel } else { a_rel.max(b_rel) };
             length + ((rel as f64 / 1000.0) * sr).round() as usize
+        } else if let Voice::Analog { params, .. } = voice {
+            length + params.release_frames(sr)
         } else {
             length
         };
+        let held_frames = (note_len * sr).round() as usize;
+        let mut analog_note =
+            analog::AnalogNote::new(0xa7a1 ^ (note_index as u64) << 8 ^ note.pitch as u64);
         // Voice-stealing truncation (Meld plans; empty for other voices).
         let (trunc_end_sec, t_offset_sec) =
             meld_plans.get(note_index).copied().unwrap_or((None, 0.0));
@@ -2735,22 +2749,8 @@ fn render_notes(
                     }
                     (sum / norm.max(1e-6)) as f32 * amp * env
                 }
-                Voice::Analog { wave, detune, .. } => {
-                    let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
-                    let cycles = detuned * i as f64 / sr;
-                    let frac = cycles.fract();
-                    let v = match wave as i32 {
-                        0 => (TAU * cycles).sin(),
-                        2 => {
-                            if frac < 0.5 {
-                                1.0
-                            } else {
-                                -1.0
-                            }
-                        }
-                        _ => 2.0 * frac - 1.0,
-                    };
-                    v as f32 * amp * env
+                Voice::Analog { params, .. } => {
+                    analog_note.sample(&params, freq, i, held_frames, sr) * amp
                 }
                 Voice::Pluck { feedback, .. } => {
                     if pluck_line.is_empty() {
