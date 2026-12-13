@@ -1510,11 +1510,13 @@ fn meld_osc(
             // sub-octaves counted by Mult (m2): 0 = fundamental only,
             // 100 = +4 sub-octaves (direction fixed from v1's inverted
             // mapping; the default m2=50 still yields 2 subs). Freq
-            // and Mult occupy both macros, so each voice's pulse
-            // derives from its depth: the fundamental stays at 50%
-            // and deeper subs narrow progressively to 20% at k=4
-            // (0.5 - 0.3*k/4).
-            let f0 = freq * (0.25 + (m1 as f64 / 100.0) * 3.75);
+            // is a log sweep over -2..+2 octaves (0.25x..4x, 1x at
+            // m1=50), matching Meld's other pitch multipliers
+            // instead of a linear frequency midpoint. Freq and Mult
+            // occupy both macros, so each voice's pulse derives from
+            // its depth: the fundamental stays at 50% and deeper subs
+            // narrow progressively to 20% at k=4 (0.5 - 0.3*k/4).
+            let f0 = freq * 2f64.powf(-2.0 + 4.0 * (m1 as f64 / 100.0).clamp(0.0, 1.0));
             let subs = (((m2 as f64 / 100.0) * 4.0).round() as usize).min(4);
             let mut sum = 0.0;
             let mut norm = 0.0;
@@ -8222,11 +8224,13 @@ mod tests {
         let rms = |v: &[f64]| -> f64 {
             (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
         };
-        // Bitgrunge Mult 0 = plain square at f0 (m1=50 -> 2.125x440).
+        // Bitgrunge Mult 0 = plain square at f0. The Freq sweep is
+        // logarithmic (-2..+2 octaves): m1=50 lands on 1x440, while
+        // the endpoints remain 0.25x/4x as before.
         let plain = seq(9, 50.0, 0.0, 4410);
         let square_seq: Vec<f64> = (0..4410)
             .map(|i| {
-                if (935.0 * i as f64 / 44_100.0).fract() < 0.5 {
+                if (440.0 * i as f64 / 44_100.0).fract() < 0.5 {
                     1.0
                 } else {
                     -1.0
@@ -8234,12 +8238,23 @@ mod tests {
             })
             .collect();
         assert_eq!(plain, square_seq);
+        let high = seq(9, 100.0, 0.0, 4410);
+        let high_expected: Vec<f64> = (0..4410)
+            .map(|i| {
+                if (1760.0 * i as f64 / 44_100.0).fract() < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect();
+        assert_eq!(high, high_expected);
         // Full Mult adds sub-octaves: low-frequency energy (256-sample
         // moving average) is far stronger than the fundamental alone.
         let grunge = seq(9, 50.0, 100.0, 4410);
         let smooth_rms = |v: &[f64]| -> f64 {
-            // 1024-sample moving average rejects the 935 Hz fundamental
-            // while the deepest sub-octave (f0/16 ~ 58 Hz) survives.
+            // 1024-sample moving average rejects the 440 Hz fundamental
+            // while the deepest sub-octave (f0/16 ~ 27.5 Hz) survives.
             let smoothed: Vec<f64> = v
                 .windows(1024)
                 .map(|w| w.iter().sum::<f64>() / w.len() as f64)
