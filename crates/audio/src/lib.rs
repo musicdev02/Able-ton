@@ -769,6 +769,12 @@ enum Voice {
         b_lfo2_rate: f32,
         b_lfo2_level: f32,
         b_lfo2_detune: f32,
+        a_scale_amt: f32,
+        b_scale_amt: f32,
+        scale_root: i32,
+        filter_scale_amt: f32,
+        stack_n: u8,
+        stack_spread: f32,
     },
 }
 
@@ -883,6 +889,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_lfo2_rate: value(44).clamp(0.01, 20.0),
             b_lfo2_level: value(45).clamp(0.0, 100.0) / 100.0,
             b_lfo2_detune: value(46).clamp(0.0, 100.0) / 100.0,
+            a_scale_amt: value(47).clamp(0.0, 100.0) / 100.0,
+            b_scale_amt: value(48).clamp(0.0, 100.0) / 100.0,
+            scale_root: value(49).round().clamp(0.0, 11.0) as i32,
+            filter_scale_amt: value(50).clamp(0.0, 100.0) / 100.0,
+            stack_n: value(51).round().clamp(0.0, 3.0) as u8 + 1,
+            stack_spread: value(52).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -902,6 +914,32 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
 
 fn db_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
+}
+
+/// Nearest major-scale midi note to `midi` in the scale rooted at `root`.
+fn snap_midi(midi: f64, root: i32) -> f64 {
+    let mut best = midi.round();
+    let mut best_dist = f64::INFINITY;
+    for off in -6..=6 {
+        let cand = midi.round() + off as f64;
+        let pc = ((cand as i32 - root).rem_euclid(12)) as f64;
+        if [0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0].contains(&pc) && (cand - midi).abs() < best_dist {
+            best_dist = (cand - midi).abs();
+            best = cand;
+        }
+    }
+    best
+}
+
+/// Blend a frequency toward its snapped scale tone by `amount` (0..1).
+fn snap_freq(freq: f64, root: i32, amount: f64) -> f64 {
+    if amount <= 0.0 || freq <= 0.0 {
+        return freq;
+    }
+    let midi = 69.0 + 12.0 * (freq / 440.0).log2();
+    let target = snap_midi(midi, root);
+    let snapped = midi + (target - midi) * amount.clamp(0.0, 1.0);
+    440.0 * 2f64.powf((snapped - 69.0) / 12.0)
 }
 
 fn hash01(seed: u64) -> f64 {
@@ -1725,6 +1763,12 @@ fn render_notes(
                     b_lfo2_rate,
                     b_lfo2_level,
                     b_lfo2_detune,
+                    a_scale_amt,
+                    b_scale_amt,
+                    scale_root,
+                    filter_scale_amt,
+                    stack_n,
+                    stack_spread,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -1848,12 +1892,45 @@ fn render_notes(
                                 + b_lfo2_detune as f64 * 50.0 * lfo2_b)
                                 / 1200.0,
                         );
-                    let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch, sr);
-                    let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch, sr);
+                    // Scale awareness: snap scale-aware engine pitches
+                    // (Swarm, Chip, Dual Basic Shapes, Chord) to the scale.
+                    let fa = if matches!(a_type, 3 | 5 | 13 | 21) {
+                        snap_freq(fa, scale_root, a_scale_amt as f64)
+                    } else {
+                        fa
+                    };
+                    let fb = if matches!(b_type, 3 | 5 | 13 | 21) {
+                        snap_freq(fb, scale_root, b_scale_amt as f64)
+                    } else {
+                        fb
+                    };
+                    // Stacked voices: duplicate both engines detuned by the
+                    // spread step (filters/env shared in this v1).
+                    let mut oa = 0.0f64;
+                    let mut ob = 0.0f64;
+                    for vi in 0..stack_n {
+                        let cents =
+                            (vi as f64 - (stack_n as f64 - 1.0) / 2.0) * stack_spread as f64 * 50.0;
+                        let mult = 2f64.powf(cents / 1200.0);
+                        oa += meld_osc(a_type, a_m1, a_m2, fa * mult, t, note.pitch, sr);
+                        ob += meld_osc(b_type, b_m1, b_m2, fb * mult, t, note.pitch, sr);
+                    }
+                    let oa = oa / stack_n.max(1) as f64;
+                    let ob = ob / stack_n.max(1) as f64;
+                    let a_cut_eff = if matches!(a_ftype, 15 | 16) {
+                        snap_freq(a_cutoff as f64, scale_root, filter_scale_amt as f64) as f32
+                    } else {
+                        a_cutoff
+                    };
+                    let b_cut_eff = if matches!(b_ftype, 15 | 16) {
+                        snap_freq(b_cutoff as f64, scale_root, filter_scale_amt as f64) as f32
+                    } else {
+                        b_cutoff
+                    };
                     let filt_a = meld_filter(
                         a_ftype,
                         oa as f32,
-                        a_cutoff,
+                        a_cut_eff,
                         a_morph,
                         a_fdrive,
                         sr,
@@ -1869,7 +1946,7 @@ fn render_notes(
                     let filt_b = meld_filter(
                         b_ftype,
                         ob as f32,
-                        b_cutoff,
+                        b_cut_eff,
                         b_morph,
                         b_fdrive,
                         sr,
@@ -3793,6 +3870,77 @@ mod tests {
         let detuned = build(&[(18, 100.0), (41, 2.0), (43, 100.0)]);
         let plain = build(&[(18, 100.0)]);
         assert_ne!(detuned.left, plain.left);
+    }
+
+    #[test]
+    fn meld_scale_snap_and_stacked_voices_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |pitch: u8, values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Swarm (scale-aware) at pitch 61 (C#4): amount 100 snaps to C4/D4,
+        // audibly fewer crossings over 0.8 s than the unsnapped C#.
+        let snapped = build(61, &[(0, 3.0), (47, 100.0)]);
+        let unsnapped = build(61, &[(0, 3.0), (47, 0.0)]);
+        let c_snap = crossings(&snapped.left[4410..39_690]);
+        let c_unsnap = crossings(&unsnapped.left[4410..39_690]);
+        assert!(
+            c_snap < c_unsnap - 3,
+            "snapped crossings {c_snap} vs unsnapped {c_unsnap}"
+        );
+        // Root 2 (D major): C# is in scale, so snapping changes nothing
+        // relative to root 0's snap.
+        let snapped_d = build(61, &[(0, 3.0), (47, 100.0), (49, 2.0)]);
+        assert_ne!(snapped_d.left, snapped.left);
+        // Basic Shapes (not scale-aware): amount changes nothing.
+        let basic_on = build(61, &[(0, 0.0), (47, 100.0)]);
+        let basic_off = build(61, &[(0, 0.0), (47, 0.0)]);
+        assert_eq!(basic_on.left, basic_off.left);
+        // Filter scale: Plate cutoff 300 Hz snaps toward D4 with amount 100.
+        let plate_snap = build(69, &[(33, 15.0), (10, 300.0), (50, 100.0)]);
+        let plate_raw = build(69, &[(33, 15.0), (10, 300.0), (50, 0.0)]);
+        assert_ne!(plate_snap.left, plate_raw.left);
+        assert!(plate_snap.peak() > 0.02);
+        // Stacked voices: spread 0 with 4 voices is identical to 1 voice;
+        // spread 100 detunes the copies and changes the buffer.
+        let single = build(69, &[]);
+        let stacked_flat = build(69, &[(51, 3.0), (52, 0.0)]);
+        assert_eq!(stacked_flat.left, single.left);
+        let stacked_wide = build(69, &[(51, 3.0), (52, 100.0)]);
+        assert_ne!(stacked_wide.left, single.left);
+        assert!(stacked_wide.peak() > 0.02);
+    }
+
+    #[test]
+    fn snap_helpers_quantize_to_the_scale() {
+        assert_eq!(snap_midi(61.0, 0), 60.0);
+        assert_eq!(snap_midi(61.0, 2), 61.0);
+        assert_eq!(snap_midi(69.0, 0), 69.0);
+        let snapped = snap_freq(277.18263, 0, 1.0);
+        assert!((snapped - 261.6256).abs() < 0.01, "snapped {snapped}");
+        assert_eq!(snap_freq(277.18263, 0, 0.0), 277.18263);
     }
 
     #[test]
