@@ -12,6 +12,7 @@ pub mod collision;
 pub mod device;
 pub mod drift;
 pub mod electric;
+pub mod impulse;
 pub mod operator;
 pub mod sampler;
 pub mod tension;
@@ -372,6 +373,11 @@ fn render_clips_map(
         .iter()
         .find(|d| voice_from_device(d).is_some())
         .and_then(sample_instrument);
+    let kit = track
+        .devices
+        .iter()
+        .find(|d| voice_from_device(d).is_some())
+        .and_then(impulse_kit);
     let pad_chain = track
         .devices
         .iter()
@@ -417,6 +423,16 @@ fn render_clips_map(
                 pitch,
                 velocity: note.velocity,
             };
+            if let Some((params, samples)) = &kit {
+                let notes: Vec<_> = clip
+                    .notes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| event(i, n, n.pitch))
+                    .collect();
+                impulse::render(params, samples, &notes, &mut mix, gains);
+                continue;
+            }
             if let Some((params, audio)) = &sampled {
                 let notes: Vec<_> = clip
                     .notes
@@ -1191,6 +1207,36 @@ fn midi_effect(
         _ => return notes,
     };
     ableton_midi::transform(&notes, effect, &params).unwrap_or(notes)
+}
+
+/// An Impulse whose slots (its chain entries, in order) hold at least one readable WAV.
+fn impulse_kit(
+    device: &ableton_model::DeviceState,
+) -> Option<(impulse::ImpulseParams, Vec<Option<Mixdown>>)> {
+    if device.id != "impulse" {
+        return None;
+    }
+    let samples: Vec<Option<Mixdown>> = device
+        .chain
+        .iter()
+        .take(8)
+        .map(|slot| {
+            slot.source
+                .as_deref()
+                .and_then(|p| read_wav(Path::new(p)).ok())
+        })
+        .collect();
+    if samples.iter().all(Option::is_none) {
+        return None;
+    }
+    let params = impulse::ImpulseParams::from_values(|i| {
+        device.values.get(i).copied().unwrap_or_else(|| {
+            ableton_devices::IMPULSE_PARAMS
+                .get(i)
+                .map_or(0.0, |p| p.default)
+        })
+    });
+    Some((params, samples))
 }
 
 /// A Simpler or Sampler whose `source` is a readable WAV: its sample engine and audio.
@@ -4731,6 +4777,44 @@ mod tests {
         set2.add_device(t2, minor).unwrap();
         let t = set2.state().device_track(t2).unwrap();
         assert_eq!(midi_effects(t, &t.clips[0].notes).unwrap()[0].pitch, 63);
+    }
+
+    #[test]
+    fn impulse_slots_play_their_files_on_their_keys() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join(format!("able-ton-impulse-{}", std::process::id()));
+        let wav = dir.join("hit.wav");
+        let hit: Vec<f32> = (0..4_410)
+            .map(|i| if i % 50 < 25 { 0.5 } else { -0.5 })
+            .collect();
+        let file = Mixdown {
+            sample_rate: 44_100,
+            left: hit.clone(),
+            right: hit,
+        };
+        write_wav(&wav, &file).unwrap();
+        let render_pitch = |pitch: u8| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Kit", 1.0).unwrap();
+            let note = Note {
+                pitch,
+                start: 0.0,
+                duration: 0.1,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut kit = ableton_devices::default_state("impulse").unwrap();
+            let mut slot = kit.clone();
+            slot.id = "impulse.slot".to_string();
+            slot.source = Some(wav.to_string_lossy().into_owned());
+            kit.chain = vec![slot];
+            set.add_device(track, kit).unwrap();
+            render_set(&set, 0.2, 44_100).peak()
+        };
+        assert!(render_pitch(60) > 0.2);
+        assert_eq!(render_pitch(62), 0.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -1081,10 +1081,31 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .and_then(|t| t.devices.get(index))
                 .cloned()
                 .ok_or_else(|| format!("no device {index} on track {track}"))?;
-            if device.id != "simpler" && device.id != "sampler" {
-                return Err(format!("{} does not hold a sample", device.name));
+            match device.id.as_str() {
+                "simpler" | "sampler" => device.source = Some(path.to_string()),
+                // Impulse: "N=path" loads slot N (1-8); its slots are its chain entries.
+                "impulse" => {
+                    let (slot, file) = path
+                        .split_once('=')
+                        .and_then(|(n, f)| Some((n.parse::<usize>().ok()?, f)))
+                        .filter(|(n, _)| (1..=8).contains(n))
+                        .ok_or("Impulse needs \"N=wav-file\" with a slot 1-8")?;
+                    while device.chain.len() < slot {
+                        device.chain.push(ableton_model::DeviceState {
+                            id: "impulse.slot".to_string(),
+                            name: format!("Slot {}", device.chain.len() + 1),
+                            values: Vec::new(),
+                            bypass: false,
+                            chain: Vec::new(),
+                            source: None,
+                            state_hex: None,
+                            chain_mix: None,
+                        });
+                    }
+                    device.chain[slot - 1].source = Some(file.to_string());
+                }
+                _ => return Err(format!("{} does not hold a sample", device.name)),
             }
-            device.source = Some(path.to_string());
             set.replace_device(track, index, device).map_err(err)?;
             note(format!("device {index} sample {path}"))
         }
@@ -1584,6 +1605,27 @@ mod tests {
         assert!(set.state().device_track(track).unwrap().devices[0].chain[0]
             .chain_mix
             .is_none());
+    }
+
+    #[test]
+    fn device_sample_loads_impulse_slots() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(ableton_model::TrackKind::Midi);
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} impulse"))).unwrap();
+        let load = |set: &mut LiveSet, arg: &str| {
+            apply(set, id::DEVICE_SAMPLE, Some(&format!("{track} 0 {arg}")))
+        };
+        load(&mut set, "3=kit/snare.wav").unwrap();
+        let slots = &set.state().device_track(track).unwrap().devices[0].chain;
+        assert_eq!(slots.len(), 3);
+        assert_eq!(slots[2].source.as_deref(), Some("kit/snare.wav"));
+        assert!(slots[0].source.is_none());
+        assert!(load(&mut set, "9=a.wav").is_err());
+        assert!(load(&mut set, "a.wav").is_err());
+        set.undo();
+        assert!(set.state().device_track(track).unwrap().devices[0]
+            .chain
+            .is_empty());
     }
 
     #[test]
