@@ -1349,15 +1349,18 @@ fn meld_osc(
         3 => {
             // Swarm: seven detuned copies (spacing from Rate/m2) with a
             // shared slow wobble (Amount/m1), edge voices weighted down.
-            let spacing = (m2 as f64 / 100.0) * 50.0;
+            // Spacing uses a square curve in cents for finer low-end
+            // detune control: endpoints 0/50c unchanged, midpoint now
+            // 12.5c instead of 25c.
+            let spacing_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let spacing = 50.0 * spacing_raw * spacing_raw;
             // Wobble tracks the engine's post-FX LFO1 value (rate and
             // waveform), replacing the previous fixed 0.5 Hz sine. Its
             // depth couples to spacing: 12.5c base vibrato at spacing 0
             // rising to the previous fixed 25c at spacing 50, so wider
             // swarms wobble proportionally deeper. Amount uses a
-            // square curve for finer low-end control (spacing itself
-            // stays linear in cents, the perceptual pitch domain):
-            // endpoints 0/100 unchanged, Amt 50 now quarter depth.
+            // square curve for finer low-end control: endpoints
+            // 0/100 unchanged, Amt 50 now quarter depth.
             let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let wobble = lfo_value * amt * amt * (12.5 + spacing * 0.25);
             let mut sum = 0.0;
@@ -9469,10 +9472,11 @@ mod tests {
     fn meld_swarm_weight_shaping_behaves() {
         // Measure per-voice amplitudes by correlating the rendered
         // 1 s swarm against sines at each voice frequency. With
-        // Amount 0 (no wobble) and spacing 25c (m2=50), the edge
-        // voice (k=+3) should sit at ~0.79 of the center voice under
-        // the Gaussian taper (sigma = 60 + 2*spacing cents), not the
-        // old fixed linear taper value 0.64.
+        // Amount 0 (no wobble) and spacing ~25c (m2=71 under the
+        // square spacing curve), the edge voice (k=+3) should sit
+        // at ~0.79 of the center voice under the Gaussian taper
+        // (sigma = 60 + 2*spacing cents), not the old fixed linear
+        // taper value 0.64.
         let seq = |m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
             (0..n)
@@ -9500,11 +9504,20 @@ mod tests {
                 .sum();
             (2.0 * s / v.len() as f64).abs()
         };
-        let at25 = seq(50.0, 44_100);
-        let ratio25 = voice_amp(&at25, 75.0) / voice_amp(&at25, 0.0).max(1e-9);
+        let at25 = seq(71.0, 44_100);
+        let ratio25 = voice_amp(&at25, 75.6) / voice_amp(&at25, 0.0).max(1e-9);
         assert!(
             (0.68..0.9).contains(&ratio25),
             "swarm edge ratio at 25c spacing {ratio25}"
+        );
+        // Square spacing curve: m2=50 now gives 12.5c spacing, so
+        // the edge voice sits 37.5c out at ~0.91 of center (sigma
+        // 85c) instead of 75c out.
+        let at125 = seq(50.0, 176_400);
+        let ratio125 = voice_amp(&at125, 37.5) / voice_amp(&at125, 0.0).max(1e-9);
+        assert!(
+            (0.84..0.96).contains(&ratio125),
+            "swarm edge ratio at 12.5c spacing {ratio125}"
         );
         // At spacing 50c (m2=100) the edge voice (k=+3, 150c out)
         // tapers further to ~0.64.
