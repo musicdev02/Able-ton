@@ -1352,12 +1352,16 @@ fn meld_osc(
         8 => {
             // Shepard's Pi: octave-spaced components under a moving bell.
             // Rate 50 is static; below falls, above rises (manual §31.8.3).
+            // Octaves (m2) sets both the bell travel range and the voice
+            // span (half-span = 1 + ceil(octaves), so edge voices sit in
+            // the bell's tails at every setting instead of a fixed 5).
             let speed = (m1 as f64 - 50.0) / 50.0 * 2.0;
             let octaves = 1.0 + (m2 as f64 / 100.0) * 4.0;
             let center = ((t * speed) % (2.0 * octaves)) - octaves;
+            let half_span = 1 + octaves.ceil() as i32;
             let mut sum = 0.0;
             let mut norm = 0.0;
-            for k in -2..=2 {
+            for k in -half_span..=half_span {
                 let gain = (-((k as f64 - center).powi(2)) / 2.0).exp();
                 sum += gain * (TAU * freq * 2f64.powi(k) * t).sin();
                 norm += gain;
@@ -1365,9 +1369,12 @@ fn meld_osc(
             sum / norm.max(1e-6)
         }
         9 => {
-            // Bitgrunge: square at Freq (multiplier) plus sub-octaves by Mult.
+            // Bitgrunge: square at Freq (multiplier from m1) plus
+            // sub-octaves counted by Mult (m2): 0 = fundamental only,
+            // 100 = +4 sub-octaves (direction fixed from v1's inverted
+            // mapping; the default m2=50 still yields 2 subs).
             let f0 = freq * (0.25 + (m1 as f64 / 100.0) * 3.75);
-            let subs = (((1.0 - m2 as f64 / 100.0) * 4.0).round() as usize).min(4);
+            let subs = (((m2 as f64 / 100.0) * 4.0).round() as usize).min(4);
             let mut sum = 0.0;
             let mut norm = 0.0;
             for k in 0..=subs {
@@ -7638,6 +7645,81 @@ mod tests {
         assert!(dual_max_diff < 1e-9, "dual flat max diff {dual_max_diff}");
         let dual_detuned = seq(13, 0.0, 100.0, 440.0, 44_100.0, 4410);
         assert_ne!(dual_detuned, dual_flat);
+    }
+
+    #[test]
+    fn meld_bitgrunge_and_shepard_refinements_behave() {
+        let seq = |kind: u8, m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        kind,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // Bitgrunge Mult 0 = plain square at f0 (m1=50 -> 2.125x440).
+        let plain = seq(9, 50.0, 0.0, 4410);
+        let square_seq: Vec<f64> = (0..4410)
+            .map(|i| {
+                if (935.0 * i as f64 / 44_100.0).fract() < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect();
+        assert_eq!(plain, square_seq);
+        // Full Mult adds sub-octaves: low-frequency energy (256-sample
+        // moving average) is far stronger than the fundamental alone.
+        let grunge = seq(9, 50.0, 100.0, 4410);
+        let smooth_rms = |v: &[f64]| -> f64 {
+            // 1024-sample moving average rejects the 935 Hz fundamental
+            // while the deepest sub-octave (f0/16 ~ 58 Hz) survives.
+            let smoothed: Vec<f64> = v
+                .windows(1024)
+                .map(|w| w.iter().sum::<f64>() / w.len() as f64)
+                .collect();
+            rms(&smoothed)
+        };
+        assert!(
+            smooth_rms(&grunge) > smooth_rms(&plain) * 1.5,
+            "grunge low energy {} plain {}",
+            smooth_rms(&grunge),
+            smooth_rms(&plain)
+        );
+        assert!(grunge.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Shepard: bounded and normalized at both span extremes,
+        // static at Rate 50 (early/late RMS match), span changes the
+        // render.
+        let shep_lo = seq(8, 50.0, 0.0, 44_100);
+        let shep_hi = seq(8, 50.0, 100.0, 44_100);
+        assert_ne!(shep_lo, shep_hi);
+        for v in [&shep_lo, &shep_hi] {
+            assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        }
+        let e_early = rms(&shep_hi[..11_025]);
+        let e_late = rms(&shep_hi[33_075..]);
+        assert!(
+            (e_late - e_early).abs() < e_early * 0.25,
+            "shepard static {e_early} {e_late}"
+        );
+        // Rising (m1=100) still sounds and stays bounded over 2 s
+        // (several bell wraps).
+        let rising = seq(8, 100.0, 50.0, 88_200);
+        assert!(rising.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert!(rms(&rising) > 0.1);
     }
 
     #[test]
