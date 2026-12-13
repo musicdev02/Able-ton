@@ -1693,18 +1693,21 @@ fn meld_osc(
             // (m2) is bipolar around unison: knob 50 = 0 cents (both
             // copies identical), 0 = -50 cents, 100 = +50 cents
             // (previously one-sided 0..+50 with the default already
-            // detuned +25). The copy's pulse width derives from the
+            // detuned +25). The copy's pulse width starts from the
             // detune magnitude (0.5 - 0.3*|cents|/50: 50% at unison,
             // 20% at full detune) since Detune occupies m2 and no free
-            // macro remains for Tone in this type. The main voice's
-            // pulse derives from the effective (square-curved) Shape
-            // morph (0.5 - 0.3*shaped^2, as in Sub): irrelevant at the
-            // sine endpoint, 20% at the exact square endpoint.
+            // macro remains for Tone in this type, capped by the main
+            // voice's effective-morph pulse so both voices share the
+            // morph narrowing. The main voice's pulse derives from
+            // the effective (square-curved) Shape morph
+            // (0.5 - 0.3*shaped^2, as in Sub): irrelevant at the sine
+            // endpoint, 20% at the exact square endpoint.
             let morph = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let shaped = morph * morph;
             let main_pulse = (0.5 - 0.3 * shaped * shaped).clamp(0.05, 0.95);
             let detuned = freq * 2f64.powf((m2 as f64 - 50.0) / 1200.0);
-            let copy_pulse = 0.5 - 0.3 * ((m2 as f64 - 50.0).abs() / 50.0);
+            let detune_pulse = 0.5 - 0.3 * ((m2 as f64 - 50.0).abs() / 50.0);
+            let copy_pulse = detune_pulse.min(main_pulse);
             let copy = basic_wave(morph, copy_pulse, TAU * detuned * t, (detuned * t).fract());
             (basic_wave(morph, main_pulse, phase, frac) + copy) * 0.5
         }
@@ -10701,10 +10704,12 @@ mod tests {
         };
         let duty =
             |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
         // Square morph at unison (m2=50): main pulse is morph-derived
-        // 20% and copy pulse is detune-derived 50%; with identical
-        // phase the both-positive overlap is the main pulse's first
-        // 20%, so total positive duty is ~20%.
+        // 20% and the copy pulse caps to the same 20%; with identical
+        // phase the total positive duty is ~20%.
         let uni = seq(100.0, 50.0, 44_100);
         let d_uni = duty(&uni);
         assert!((0.17..0.23).contains(&d_uni), "dual unison duty {d_uni}");
@@ -10716,6 +10721,15 @@ mod tests {
         assert!(
             (0.28..0.32).contains(&d_mid_high),
             "dual shaped-morph duty {d_mid_high}"
+        );
+        // Copy pulse is capped by the same effective-morph pulse: at
+        // knob 90 unison both voices now share pulse ~0.303, so the
+        // identical voices render at full single-voice RMS (~0.29)
+        // instead of the previous discord-diluted ~0.18.
+        let r_mid_high = rms(&mid_high);
+        assert!(
+            (0.25..0.33).contains(&r_mid_high),
+            "dual shaped-morph rms {r_mid_high}"
         );
         // Full detune (m2=100, +50c): main pulse remains morph-derived
         // 20% and copy pulse narrows to 20% by detune, so both-positive
