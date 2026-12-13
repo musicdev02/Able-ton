@@ -1422,6 +1422,7 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     build_forty_second_demo(root.join("forty-second-demo.ablt"))?;
     build_forty_third_demo(root.join("forty-third-demo.ablt"))?;
     build_forty_fourth_demo(root.join("forty-fourth-demo.ablt"))?;
+    build_forty_fifth_demo(root.join("forty-fifth-demo.ablt"))?;
     Ok(())
 }
 
@@ -11068,6 +11069,247 @@ fn build_forty_fourth_demo(path: PathBuf) -> Result<String, String> {
     ))
 }
 
+/// Forty-fifth demo Set (Core Library depth): a 174 BPM
+/// techstep piece — synthesized sparse rolling drums
+/// (syncopated kick, half-time snares, 16th hats, ride pings),
+/// pulsing eighth-note Operator sub-bass, sustained dark
+/// Wavetable pads, a chance-driven sparse step arp lead, the
+/// riser texture render, and a delay return.
+fn build_forty_fifth_demo(path: PathBuf) -> Result<String, String> {
+    use ableton_model::{Note, Step, TrackKind};
+    let sr = ableton_audio::SAMPLE_RATE;
+    let tempo = 174.0;
+    let beat = 60.0 / tempo;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let noise_at = |i: usize, seed: u64| -> f32 {
+        let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        (((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
+    };
+    let loop_seconds = beat * 8.0;
+    let frames = (loop_seconds * sr as f64).round() as usize;
+    let mut drums = ableton_audio::Mixdown::with_capacity(sr, frames);
+    drums.left.resize(frames, 0.0);
+    drums.right.resize(frames, 0.0);
+    let add_burst = |drums: &mut ableton_audio::Mixdown,
+                     at: f64,
+                     dur: f64,
+                     freq: f64,
+                     amp: f32,
+                     tau: f64,
+                     noise_amt: f32| {
+        let s0 = (at * sr as f64) as usize;
+        let n = (dur * sr as f64) as usize;
+        for i in 0..n {
+            if s0 + i >= drums.left.len() {
+                break;
+            }
+            let t = i as f64 / sr as f64;
+            let v = (2.0 * std::f64::consts::PI * freq * t).sin() as f32
+                * amp
+                * (-t / tau).exp() as f32
+                + noise_at(s0 + i, 0x51a5) * noise_amt * (-t / (tau * 0.6)).exp() as f32;
+            drums.left[s0 + i] += v;
+            drums.right[s0 + i] += v;
+        }
+    };
+    for bar in 0..2 {
+        let bar_start = bar as f64 * beat * 4.0;
+        add_burst(&mut drums, bar_start, 0.18, 95.0, 0.85, 0.07, 0.0);
+        add_burst(
+            &mut drums,
+            bar_start + beat * 2.5,
+            0.16,
+            95.0,
+            0.7,
+            0.07,
+            0.0,
+        );
+        for b in [1.0f64, 3.0] {
+            add_burst(
+                &mut drums,
+                bar_start + b * beat,
+                0.14,
+                205.0,
+                0.22,
+                0.03,
+                0.75,
+            );
+        }
+        if bar == 1 {
+            add_burst(
+                &mut drums,
+                bar_start + beat * 3.75,
+                0.07,
+                205.0,
+                0.07,
+                0.015,
+                0.35,
+            );
+        }
+        for sixteenth in 0..16 {
+            let open = sixteenth == 14;
+            add_burst(
+                &mut drums,
+                bar_start + sixteenth as f64 * beat / 4.0,
+                if open { 0.3 } else { 0.05 },
+                0.0,
+                0.0,
+                if open { 0.15 } else { 0.015 },
+                if sixteenth % 4 == 0 { 0.5 } else { 0.3 },
+            );
+        }
+        for b in 0..4 {
+            add_burst(
+                &mut drums,
+                bar_start + b as f64 * beat + beat / 2.0,
+                0.07,
+                6000.0,
+                0.08,
+                0.04,
+                0.06,
+            );
+        }
+    }
+    let drums_path = dir.join("techstep-drums.wav");
+    ableton_audio::write_wav(&drums_path, &drums).map_err(|e| e.to_string())?;
+
+    let mut set = LiveSet::new();
+    set.set_tempo(tempo).map_err(|e| e.to_string())?;
+    set.edit(|s| s.name = "Techstep Demo".to_string());
+    set.set_loop(true, 0.0, 32.0).map_err(|e| e.to_string())?;
+
+    let drums_track = set.add_track(TrackKind::Audio);
+    set.rename_track(drums_track, "Techstep Drums")
+        .map_err(|e| e.to_string())?;
+    let drums_clip = set
+        .add_clip(drums_track, "Rolling Break", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(drums_clip, Some(drums_path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    set.set_clip_warp(drums_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let bass = set.add_track(TrackKind::Midi);
+    set.rename_track(bass, "Tech Sub")
+        .map_err(|e| e.to_string())?;
+    let bass_clip = set
+        .add_clip(bass, "Pulsing Eighths", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for i in 0..16usize {
+        let root = [36u8, 36, 39, 41][i % 4];
+        set.add_note(
+            bass_clip,
+            Note {
+                pitch: root,
+                start: i as f64 * beat / 2.0,
+                duration: beat * 0.42,
+                velocity: if i % 4 == 0 { 112 } else { 88 },
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut op) = ableton_devices::default_state("operator") {
+        op.values[0] = 0.5;
+        op.values[1] = 4.0;
+        set.add_device(bass, op).map_err(|e| e.to_string())?;
+    }
+
+    let pad = set.add_track(TrackKind::Midi);
+    set.rename_track(pad, "Tech Pad")
+        .map_err(|e| e.to_string())?;
+    let pad_clip = set
+        .add_clip(pad, "Dark Chords", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (start_beat, chord) in [(0.0f64, [48u8, 51, 55]), (4.0, [46, 50, 53])] {
+        for p in chord {
+            set.add_note(
+                pad_clip,
+                Note {
+                    pitch: p,
+                    start: start_beat * beat,
+                    duration: beat * 3.8,
+                    velocity: 64,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 35.0;
+        }
+        set.add_device(pad, wt).map_err(|e| e.to_string())?;
+    }
+
+    let lead = set.add_track(TrackKind::Midi);
+    set.rename_track(lead, "Tech Arp")
+        .map_err(|e| e.to_string())?;
+    let lead_clip = set
+        .add_step_clip(lead, "Dark Arp", 32)
+        .map_err(|e| e.to_string())?;
+    for i in 0..32usize {
+        let pitch = [72u8, 0, 75, 79, 0, 77, 74, 0][i % 8];
+        set.set_step(
+            lead_clip,
+            i,
+            Step {
+                pitch: if pitch == 0 { None } else { Some(pitch) },
+                velocity: 90,
+                gate: 0.5,
+                repeat: if i % 8 == 5 { 2 } else { 1 },
+                chance: 0.65,
+                shift_beats: 0.0,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 60.0;
+        }
+        set.add_device(lead, wt).map_err(|e| e.to_string())?;
+    }
+
+    let texture = set.add_track(TrackKind::Audio);
+    set.rename_track(texture, "Riser Texture")
+        .map_err(|e| e.to_string())?;
+    let texture_clip = set
+        .add_clip(texture, "Riser", 2.0)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(
+        texture_clip,
+        Some(dir.join("riser.wav").to_string_lossy().to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    set.set_clip_warp(texture_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let ret = set.add_track(TrackKind::Return);
+    set.rename_track(ret, "Tech Delay")
+        .map_err(|e| e.to_string())?;
+    if let Some(state) = ableton_devices::default_state("delay") {
+        set.add_device(ret, state).map_err(|e| e.to_string())?;
+    }
+    set.set_send(lead, 0, 0.3).map_err(|e| e.to_string())?;
+
+    write_set(path.clone(), &set)?;
+    Ok(format!(
+        "forty-fifth demo song, {} tracks, written to {} (drums {})",
+        set.state().tracks.len(),
+        path.display(),
+        drums_path.display()
+    ))
+}
+
 /// Build the demo song: a generated drums loop, a MIDI bass line, a pad tone,
 /// a return reverb send, a volume fade and a 4-bar loop brace. All audio is
 /// synthesised here; no samples ship with the project.
@@ -11259,7 +11501,7 @@ mod tests {
             "presets {}",
             count(ItemKind::Preset)
         );
-        assert!(count(ItemKind::Set) >= 44, "sets {}", count(ItemKind::Set));
+        assert!(count(ItemKind::Set) >= 45, "sets {}", count(ItemKind::Set));
         // Rack preset carries a two-device chain; drum rack four pads.
         let rack_text = std::fs::read_to_string(dir.join("Presets/rack-preset.ablt")).unwrap();
         let rack: ableton_model::DeviceState = serde_json::from_str(&rack_text).unwrap();
@@ -11652,6 +11894,15 @@ mod tests {
         assert!(
             forty_fourth_text.contains("Big Room Bass"),
             "forty-fourth demo has Big Room Bass track"
+        );
+        let forty_fifth_text = std::fs::read_to_string(dir.join("forty-fifth-demo.ablt")).unwrap();
+        assert!(
+            forty_fifth_text.contains("Techstep Demo"),
+            "forty-fifth demo named"
+        );
+        assert!(
+            forty_fifth_text.contains("Tech Sub"),
+            "forty-fifth demo has Tech Sub track"
         );
         let _ = &second;
         // Groove template: swing stretches the first interval and
