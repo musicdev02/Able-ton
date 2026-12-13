@@ -1380,8 +1380,11 @@ fn meld_osc(
             // content is 4-sample-averaged hash noise (linearly
             // interpolated), and grains overlap-add crossfade over the
             // last 25% of each grain instead of hard-switching hash
-            // values at fragment boundaries (which clicked).
-            let frag_hz = 2.0 + (m2 as f64 / 100.0) * 48.0;
+            // values at fragment boundaries (which clicked). Rate is
+            // a log sweep 2..50 grains/s (10/s at m2=50), matching
+            // Meld's other rate/frequency sweeps instead of a linear
+            // midpoint of 26/s.
+            let frag_hz = 2.0 * 25f64.powf((m2 as f64 / 100.0).clamp(0.0, 1.0));
             let ratio = freq / 440.0;
             let grain_len = (sr / frag_hz * ratio).max(2.0);
             let fade_len = (grain_len * 0.25).max(1.0);
@@ -9303,6 +9306,55 @@ mod tests {
     }
 
     #[test]
+    fn meld_noise_loop_rate_log_sweep_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        4,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // At ratio 1 every rate renders grain 0 identically until
+        // its hop (grain_len - fade), where the crossfade to grain 1
+        // begins. Log sweep hops (sr=44100): m2=0 -> 16537,
+        // m2=25 -> ~7396, m2=50 -> ~3308, m2=100 -> ~662 samples.
+        // The previous linear sweep put the m2=50 hop at 1272.
+        let slow = seq(0.0, 4410);
+        let quarter = seq(25.0, 4410);
+        assert_eq!(quarter, slow, "log rate 25 still in grain 0 at 100 ms");
+        let mid = seq(50.0, 4410);
+        assert_eq!(
+            mid[..3307],
+            slow[..3307],
+            "log rate 50 diverges only after its 3308-sample hop"
+        );
+        assert_ne!(
+            mid[4000..4410],
+            slow[4000..4410],
+            "log rate 50 crossfades to grain 1 after the hop"
+        );
+        let fast = seq(100.0, 4410);
+        assert_eq!(
+            fast[..661],
+            slow[..661],
+            "rate 100 diverges only after its ~662-sample hop"
+        );
+        assert_ne!(fast[1000..2205], slow[1000..2205]);
+        assert!(fast.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+    }
+
+    #[test]
     fn meld_noise_loop_grain_crossfade_behaves() {
         let mut state = 0.0f64;
         let seq: Vec<f64> = (0..4410)
@@ -9322,10 +9374,11 @@ mod tests {
             .collect();
         // Grain content is bounded (4-sample averaged hash noise).
         assert!(seq.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
-        // No click at the first fragment boundary (hop = 1272 samples
-        // at 26 grains/s, ratio 1): steps around it stay within the
-        // smoothed-content step bound instead of jumping hash values.
-        let boundary = 1272usize;
+        // No click at the first fragment boundary (hop = 3308 samples
+        // at the log-swept 10 grains/s for m2=50, ratio 1): steps
+        // around it stay within the smoothed-content step bound
+        // instead of jumping hash values.
+        let boundary = 3308usize;
         for idx in (boundary - 2)..=(boundary + 2) {
             let step = (seq[idx] - seq[idx - 1]).abs();
             assert!(step < 0.65, "boundary step at {idx}: {step}");
