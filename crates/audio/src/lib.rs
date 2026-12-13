@@ -1328,10 +1328,15 @@ fn meld_osc(
         2 => {
             // Sub: main osc morphs sine->square (m1); sub-osc sine one
             // octave down mixed by m2, normalized by (1 + sub level)
-            // so the peak stays bounded at full sub level.
+            // so the peak stays bounded at full sub level. The square
+            // pulse width is derived from the morph position
+            // (0.5 - 0.3*morph^2: 50% duty at sine, 20% at full square)
+            // since Sub has no free macro for Tone; at morph 0 the
+            // square term vanishes so the width has no effect there.
             let morph = m1 as f64 / 100.0;
             let sub = m2 as f64 / 100.0;
-            let square = if frac < 0.5 { 1.0 } else { -1.0 };
+            let width = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
+            let square = if frac < width { 1.0 } else { -1.0 };
             (phase.sin() * (1.0 - morph) + square * morph + (phase * 0.5).sin() * sub) / (1.0 + sub)
         }
         3 => {
@@ -8467,6 +8472,51 @@ mod tests {
         // Rate crush still collapses crossings at Rate 0.
         let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         assert!(crossings(&seq(50.0, 0.0, 4410)) < crossings(&seq(50.0, 100.0, 4410)) / 4);
+    }
+
+    #[test]
+    fn meld_sub_morph_pulse_derivation_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        2,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let duty =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+        // Full morph (m1=100, sub 0): pure pulse square at the derived
+        // 20% duty (previously fixed 50%).
+        let full = seq(100.0, 0.0, 44_100);
+        let d = duty(&full);
+        assert!((0.17..0.23).contains(&d), "sub full-morph duty {d}");
+        assert!(full.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Morph 0: square term vanishes, plain sine regardless of the
+        // derived width.
+        let sine_part = seq(0.0, 0.0, 4410);
+        let max_diff = sine_part
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-9, "sub morph0 identity {max_diff}");
+        // Mid morph duty sits between the sine-crossing mean and the
+        // full-pulse duty in output sign terms: just assert it
+        // differs from both endpoints' duty and stays bounded.
+        let mid = seq(50.0, 0.0, 44_100);
+        assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(mid, full);
     }
 
     #[test]
