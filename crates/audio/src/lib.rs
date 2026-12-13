@@ -1557,14 +1557,19 @@ fn meld_osc(
         11 => {
             // Rain: tonal droplets at the note pitch with jitter,
             // Tone sets the ring time (resonance), Rate the droplet
-            // density. Droplets overlap: analytic sum over the last
-            // 4 droplets (each still ringing), scaled by 0.5, so
-            // boundaries no longer click-reset the ring.
+            // density. Droplets overlap analytically over a window
+            // covering roughly three Tone decay times at the current
+            // density (4..24 events), instead of a fixed last 4 that
+            // truncated long rings at dense rates. The sum is scaled
+            // by 0.5*sqrt(4/window) — exactly the previous 0.5 at the
+            // minimum window 4 — so wider windows keep comparable
+            // RMS instead of accumulating level.
             let density = 1.0 + (m2 as f64 / 100.0) * 39.0;
             let tau = 0.01 + (m1 as f64 / 100.0) * 0.2;
+            let window = ((3.0 * tau * density).ceil() as i64).clamp(4, 24);
             let cur = (t * density).floor() as i64;
             let mut sum = 0.0;
-            for e in (cur - 3)..=cur {
+            for e in (cur - window + 1)..=cur {
                 if e < 0 {
                     continue;
                 }
@@ -1572,7 +1577,7 @@ fn meld_osc(
                 let jitter = 0.9 + 0.2 * hash01(((pitch as u64) << 32) | (e as u64 ^ 0xaa55));
                 sum += (TAU * freq * jitter * age).sin() * (-age / tau).exp();
             }
-            sum * 0.5
+            sum * 0.5 * (4.0 / window as f64).sqrt()
         }
         12 => {
             // Bubble: chirping droplets rising in pitch within each
@@ -7800,6 +7805,72 @@ mod tests {
         );
         assert_ne!(dense, sparse);
         assert!(dense.iter().all(|y| y.is_finite()));
+    }
+
+    #[test]
+    fn meld_rain_spacing_adaptive_overlap_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        11,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        let peak = |v: &[f64]| v.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+        let max_step = |v: &[f64]| {
+            v.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f64, f64::max)
+        };
+
+        // Dense rate + long Tone ring: density 40/s and tau 210 ms
+        // need ~25 events for 3*tau; the capped 24-event window with
+        // sqrt normalization keeps RMS/peak/step far below the old
+        // fixed-4 window, which truncated still-ringing droplets.
+        let dense_long = seq(100.0, 100.0, 44_100);
+        assert!(dense_long.iter().all(|y| y.is_finite()));
+        assert!(
+            peak(&dense_long) <= 1.25,
+            "dense long peak {}",
+            peak(&dense_long)
+        );
+        let r_long = rms(&dense_long);
+        assert!((0.20..0.32).contains(&r_long), "dense long rms {r_long}");
+        let step_long = max_step(&dense_long);
+        assert!(step_long < 0.12, "dense long max step {step_long}");
+        assert_eq!(dense_long[0], 0.0);
+
+        // Dense rate + short Tone ring (tau 10 ms) keeps the minimum
+        // 4-event window and previous 0.5 scale.
+        let dense_short = seq(0.0, 100.0, 44_100);
+        let r_short = rms(&dense_short);
+        assert!((0.13..0.19).contains(&r_short), "dense short rms {r_short}");
+        assert!(
+            peak(&dense_short) < 0.6,
+            "dense short peak {}",
+            peak(&dense_short)
+        );
+        assert_ne!(dense_long, dense_short);
+
+        // Mid-density long ring uses an intermediate window (6
+        // events at density ~8/s) and remains bounded.
+        let mid = seq(100.0, 18.0, 44_100);
+        assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
+        assert_ne!(mid, dense_long);
     }
 
     #[test]
