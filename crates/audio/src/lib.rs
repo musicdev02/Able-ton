@@ -1508,7 +1508,11 @@ fn meld_osc(
             // Bitgrunge: square at Freq (multiplier from m1) plus
             // sub-octaves counted by Mult (m2): 0 = fundamental only,
             // 100 = +4 sub-octaves (direction fixed from v1's inverted
-            // mapping; the default m2=50 still yields 2 subs).
+            // mapping; the default m2=50 still yields 2 subs). Freq
+            // and Mult occupy both macros, so each voice's pulse
+            // derives from its depth: the fundamental stays at 50%
+            // and deeper subs narrow progressively to 20% at k=4
+            // (0.5 - 0.3*k/4).
             let f0 = freq * (0.25 + (m1 as f64 / 100.0) * 3.75);
             let subs = (((m2 as f64 / 100.0) * 4.0).round() as usize).min(4);
             let mut sum = 0.0;
@@ -1516,7 +1520,8 @@ fn meld_osc(
             for k in 0..=subs {
                 let amp = 1.0 / (k as f64 + 1.0);
                 let f = f0 / 2f64.powi(k as i32);
-                sum += amp * if (f * t).fract() < 0.5 { 1.0 } else { -1.0 };
+                let pulse = 0.5 - 0.3 * (k as f64 / 4.0);
+                sum += amp * if (f * t).fract() < pulse { 1.0 } else { -1.0 };
                 norm += amp;
             }
             // Bit-crush quantization tied to the sub count: steps
@@ -7949,6 +7954,70 @@ mod tests {
         assert_ne!(dual_neg, dual_flat);
         assert_ne!(dual_neg, dual_detuned);
         assert!(dual_neg.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+    }
+
+    #[test]
+    fn meld_bitgrunge_depth_derived_sub_pulses_behave() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        9,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let frac = |v: &[f64], pred: &dyn Fn(f64) -> bool| -> f64 {
+            v.iter().filter(|y| pred(**y)).count() as f64 / v.len() as f64
+        };
+
+        // Mult 0: only the fundamental sounds, still at the previous
+        // exact 50% square (m1=0 -> f0 = 0.25*440 = 110 Hz).
+        let plain = seq(0.0, 0.0, 44_100);
+        let expected: Vec<f64> = (0..44_100)
+            .map(|i| {
+                if (110.0 * i as f64 / 44_100.0).fract() < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect();
+        assert_eq!(plain, expected);
+
+        // Mult 25: one sub-octave whose pulse narrows to 42.5%.
+        // With weights 1 / 0.5 and 8 quantization steps, the segment
+        // where the fundamental is negative while the sub is still
+        // positive renders at -3/8 for ~17.5% of the time (a fixed
+        // 50% sub pulse would hold that segment for 25% instead);
+        // the opposite discord segment renders at +3/8 for 25%.
+        let one_sub = seq(0.0, 25.0, 44_100);
+        let neg_mid = frac(&one_sub, &|y| (y + 0.375).abs() < 1e-9);
+        let pos_mid = frac(&one_sub, &|y| (y - 0.375).abs() < 1e-9);
+        assert!(
+            (0.15..0.20).contains(&neg_mid),
+            "one-sub -3/8 frac {neg_mid}"
+        );
+        assert!(
+            (0.23..0.27).contains(&pos_mid),
+            "one-sub +3/8 frac {pos_mid}"
+        );
+
+        // Full Mult: deeper subs narrow further (deepest 20%); the
+        // summed/quantized output stays bounded and differs.
+        let full = seq(0.0, 100.0, 44_100);
+        assert!(full.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(full, one_sub);
+        assert_ne!(full, plain);
     }
 
     #[test]
