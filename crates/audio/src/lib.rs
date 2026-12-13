@@ -1195,7 +1195,21 @@ fn meld_lfo_slew(prev: f64, w: f64, max_delta: f64) -> f64 {
 /// positions in the same snap zone render identically.
 fn meld_fm_ratio(m2: f32) -> f64 {
     let raw = 0.5 * 16f64.powf((m2.clamp(0.0, 100.0) / 100.0) as f64);
-    let candidates: [f64; 10] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    snap_ratio(raw, &[0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+}
+
+/// Simple Fm ratio (v1 quantization, consistent with Harmonic Fm):
+/// log sweep 0.5x..2x snapped to {0.5, 1, 1.5, 2}. Anchors at
+/// m2 = 0/50/100 land on 0.5/1/2 exactly (default m2=50 is ratio 1,
+/// replacing the previous continuous 1.25 — inaudible at default
+/// Amount 0).
+fn meld_simple_fm_ratio(m2: f32) -> f64 {
+    let raw = 0.5 * 4f64.powf((m2.clamp(0.0, 100.0) / 100.0) as f64);
+    snap_ratio(raw, &[0.5, 1.0, 1.5, 2.0])
+}
+
+/// Nearest candidate to `raw` by log distance.
+fn snap_ratio(raw: f64, candidates: &[f64]) -> f64 {
     candidates
         .iter()
         .copied()
@@ -1438,8 +1452,9 @@ fn meld_osc(
             y
         }
         17 => {
-            // Simple Fm: sine FM, gentler index/ratio ranges than Harmonic Fm.
-            let ratio = 0.5 + (m2 as f64 / 100.0) * 1.5;
+            // Simple Fm: sine FM, gentler index than Harmonic Fm and a
+            // quantized ratio sweep over 0.5x..2x (see meld_simple_fm_ratio).
+            let ratio = meld_simple_fm_ratio(m2);
             let index = (m1 as f64 / 100.0) * 5.0;
             (phase + index * (TAU * freq * ratio * t).sin()).sin()
         }
@@ -7274,6 +7289,58 @@ mod tests {
         assert_ne!(at75.left, at50.left);
         assert!(at75.peak() > 0.02);
         assert!(at75.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn meld_simple_fm_ratio_quantization_behaves() {
+        // Anchors and range of the gentle log sweep.
+        assert_eq!(meld_simple_fm_ratio(0.0), 0.5);
+        assert_eq!(meld_simple_fm_ratio(50.0), 1.0);
+        assert_eq!(meld_simple_fm_ratio(100.0), 2.0);
+        let mut prev = 0.0;
+        for m2 in 0..=100 {
+            let r = meld_simple_fm_ratio(m2 as f32);
+            assert!([0.5, 1.0, 1.5, 2.0].contains(&r), "m2 {m2} ratio {r}");
+            assert!(r >= prev, "monotonic at {m2}");
+            prev = r;
+        }
+        // Harmonic helper unchanged by the refactor.
+        assert_eq!(meld_fm_ratio(50.0), 2.0);
+        assert_eq!(meld_fm_ratio(100.0), 8.0);
+        // Snap-zone identity on Simple Fm (type 17) at high index:
+        // m2 50 and 55 both snap to ratio 1.0 and render identically;
+        // m2 100 (ratio 2.0) differs.
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |m2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[0] = 17.0;
+            state.values[1] = 80.0;
+            state.values[2] = m2;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        assert_eq!(meld_simple_fm_ratio(55.0), 1.0);
+        assert_eq!(build(50.0).left, build(55.0).left);
+        let at100 = build(100.0);
+        assert_ne!(at100.left, build(50.0).left);
+        assert!(at100.peak() > 0.02);
+        assert!(at100.left.iter().all(|x| x.is_finite()));
     }
 
     #[test]
