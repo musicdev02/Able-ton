@@ -22,8 +22,8 @@ manual's description of each control.
 | 8 | Instrument Rack | stub | not started | documented |
 | 9 | Meld | v94: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank (17 types incl. 32-mode Plate/Membrane resonator banks, modes 9–32 generated — see unknown #8; per-type Macro2: Q/feedback/damp/rate/threshold/tilt) + ADSR (Trigger/Loop/AD Loop modes, slope curves) + modulation envelopes (Initial/Peak/Final with Trigger/Loop/AD Loop modes and slopes; cross-engine and own-engine matrix targets) + LFO1 named waveforms (Wander/Alternate/Euclid/Pulsate) and serial FX slots (slew/lag → soft clip/fold/rectify) + refined osc macros (7-voice Swarm, Chip Tone/Rate sample-hold, endpoint-exact Basic Shapes morph (square Shape curve, quadratic-ease Tone pulse 5%..95%), true phase-reset Square Sync, normalized Sub, shaped-modulator wavefolding Fold Fm (effective-morph pulse, square Amount curve), true-feedback Squelch (square Amount + Feedback curves), quantized-ratio Harmonic/Simple Fm (square Harmonic/Simple Amount curves), stateful Tarp lag (square Tone grit curve), square-curve Extratone Env Amount, log Density + density-derived decay for Crackle, spacing-adaptive Rain overlap (log Rate + Tone sweeps), square-Spread Bubble envelopes (log Density sweep), overlapping Crackle/Rain/Bubble droplets, minimum-width Filtered Noise (square Width curve, reachable 100 Hz endpoint), log-swept crossfading pitched Noise-Loop grains (square Amount fade), bit-crushing Bitgrunge (log Freq sweep + fractional Mult blend + depth-derived sub pulses), quadratic-ease timer-quantized Chip Tone, square morph curve + morph-derived Sub pulse, normalized Noisy Shapes (effective-morph pulse, square Rough curve), square-Octaves/Rate/LFO-coupling span-matched Shepard's Pi, direction-fixed Bitgrunge subs, log pitch-morphing Square 5th (quadratic-ease endpoint-safe P Width), quantized-ratio Square Sync (multiplier-derived osc1 + ratio-derived osc2 duty), bipolar Dual detune, smoothed Noisy Shapes noise, LFO-tracked Swarm wobble (square Amount + spacing curves, quadratic spacing-coupled depth, square spacing-shaped voice weights, effective-morph Dual main/copy pulses) and Shepard bell (width from Octaves and LFO depth), square-curve crossfading Chord shapes + fractional Inversion) + 2 LFOs each (6 waveforms incl. random S&H) + matrix (Level/Detune/Cutoff/Morph destinations; LFO + mod-env + per-note Velocity/Pitch/Random sources), scale awareness (engine snap + resonator filter snap), stacked voices with spread and per-voice filters/envelopes/phase, Mono/Poly voice management (2–12 voices, oldest-voice steal, Mono Legato), key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | stub | §1e (manual §31.9) | documented |
-| 11 | Sampler | stub | not started | documented |
-| 12 | Simpler | stub | not started | documented |
+| 11 | Sampler | stub | §1h (manual §31.10) | documented |
+| 12 | Simpler | stub | §1g (manual §31.11, inferred) | documented |
 | 13 | Tension | stub | not started | documented |
 | 14 | Wavetable | stub | §1f (manual §31.13) | documented |
 
@@ -151,6 +151,39 @@ labels only are as shown on screen.
 | LFO 1/2 | Waveform, Shape, Sync, Rate, Amount, Offset, Attack, Retrigger | Sine, Saw, Triangle, Square, Random | LFOs | documented |
 | MIDI | Velocity, Note, Random, Pitch Bend, Aftertouch, Mod Wheel | — | Per-note sources in the matrix | documented |
 | Global | Transpose, Volume, Poly/Mono, Poly Voices, Glide, Unison mode, Voices, Amount | Unison: None, Classic, Shimmer, Noise, Phase Sync, Position Spread, Random Note | Voicing and unison stacking | documented |
+
+## 1g. Simpler parameter catalog (manual §31.11, observer synthesis in own words)
+
+Read from a fetch-agent summary of the page, not a verbatim read: rows are tagged `inferred`
+until re-read.
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Mode | Classic, One-Shot, Slicing | Classic default | How the one sample is played | inferred |
+| Classic | Start, Length, Loop (amount + switch), Snap, Fade, Gain, Voices, Retrig | — | Region, held-note looping with crossfade, pre-filter gain, polyphony, same-note cut | inferred |
+| One-Shot | Trigger, Gate, Fade In, Fade Out | — | Monophonic; plays to the end or fades out on release | inferred |
+| Slicing | Slice By, Sensitivity, Division, Regions, Playback | Transient, Beat, Region, Manual; up to 64 slices; Mono, Poly, Thru | Splits the sample over notes | inferred |
+| Warp | Warp, Warp as, ÷2, ×2 | — | Follows the Set tempo | inferred |
+| Filter | Type, Slope, Circuit, Frequency, Resonance, Drive, Morph, Vel/Key/Env amounts | LP, HP, BP, Notch, Morph; 12/24 dB | Filter with modulation | inferred |
+| Envelopes | Attack, Decay, Sustain, Release, Loop Mode | Loop, Trigger, Beat, Sync | Amp, filter and pitch envelopes | inferred |
+| LFO | Waveform, Rate, Attack, R, Offset, Key, Volume/Pitch/Pan/Filter depth | Sine, Square, Triangle, Saw down, Saw up, Random; 0.01–30 Hz | LFO | inferred |
+| Global | Pan, Random > Pan, Spread, Volume, Velocity > Volume, Transpose, Detune, Glide/Time | Transpose ±48 st; Detune ±50 ct | Output, tuning, glide | inferred |
+
+## 1h. Sampler parameter catalog (manual §31.10, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | — | — | Multisampler: each sample is a layer with key, velocity and sample-select zones; global amp/filter envelopes, filter with shaper, aux envelope, three LFOs, MIDI routing | documented |
+| Zone | Auto, Lin/Pow, RR, Round Robin Mode, Reset Interval, Key/Vel/Sel zones | RR: Forward, Backward, Other, Random; Vel 1–127; Sel 0–127 | Which layer plays a note, with fades and round robin | documented |
+| Sample | Reverse, Snap, Root Key, Detune, Volume, Pan, Sample Start/End | Detune ±50 ct; Volume to +24 dB | Per-layer playback region and tuning | documented |
+| Sample | Sustain Mode, Link, Loop Start/End, Release Mode, Release Loop, Crossfade, Interpol, RAM | Sustain: Off, Loop, Back-and-forth; Release: Off, Release, Release Loop, Back-and-forth Release Loop | Looping during sustain and release | documented |
+| Pitch/Osc | Mod oscillator Type, Volume, Vol < Vel, FM/AM, Fixed, Freq, Multi, Coarse, Fine | Coarse 0.125–48; Fine 0–1000 | Modulation oscillator for FM or AM | documented |
+| Pitch/Osc | Pitch Env Amount, Spread, Transp, Detune, Zn Shft, Glide, Time | — | Tuning, two-voice spread, zone shift, glide | documented |
+| Filter/Global | Type, Slope, Circuit, Frequency, Resonance, Drive, Morph, F. Env + Amount | LP, HP, BP, Notch, Morph; 12/24 dB | Filter with envelope | documented |
+| Filter/Global | Shaper Type + Amount | Soft, Hard, Sine, 4bit | Waveshaper | documented |
+| Filter/Global | Volume envelope (A, D, S, R, Loop, Time, Repeat), Pan, Pan < Rnd, Time, Time < Key, Voices, R | Voices up to 32 | Amp envelope, pan, envelope time scale, polyphony | documented |
+| Modulation | Aux envelope A/B destinations, LFO 1–3 Type, Rate, Freq, Beats, Attack, Retrigger, Offset | LFO: Sine, Square, Triangle, Saw down, Saw up, S&H; 0.01–30 Hz | Modulation sources | documented |
+| MIDI | Key, Velocity, Release Velocity, Aftertouch, Mod Wheel, Foot Controller, Pitch Bend → two destinations each; PB range | 0–24 st | Controller routing | inferred |
 
 ## 2. Audio effects (named in chapter 29)
 
@@ -313,8 +346,23 @@ and Live 12 MIDI tools, counted separately on the edition page.
 | Shaper | documented |
 | Align Delay | documented |
 
+
+### 4b. Drum Rack (manual chapter "Instrument, Drum and Effect Racks", own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | — | — | An instrument rack whose chains each answer one MIDI note; up to six return chains | documented |
+| Pad View | Pad grid | 128 notes, 16 shown at a time | One pad per note; empty pads show their note; a pad with several chains shows "Multi" | documented |
+| Pad View | First pad note | not stated | Our default puts the first pad on C1 (MIDI 36), see unknown 10 | inferred |
+| Chain list | Activator, Solo, Hot-Swap, Volume, Pan | — | Per-chain mixer and state | documented |
+| Chain list | Receive, Play, Choke | Receive: a note or All Notes; Choke: 16 groups | Note in, note sent on to the chain's devices, mutually-silencing groups | documented |
+| Chain list | Preview, Send sliders | — | Audition a chain; post-fader sends to return chains | documented |
+| Returns | Return chains, Audio To | up to 6 | Effect chains fed by sends, routed to the rack output or Set returns | documented |
+
 ## 5. Unknowns
 
 5. The exact Suite instrument list (20) is not enumerated on one manual page. Resolve from the
    edition comparison page in M1 follow-up, one row per instrument.
 6. Exact panel pixel sizes per device are not published; each device's panel is `inferred` in M5.
+10. The manual does not state which MIDI note the first Drum Rack pad plays. We use C1 (MIDI 36)
+    as the first pad, recorded `inferred`.
