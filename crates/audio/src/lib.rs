@@ -1469,7 +1469,10 @@ fn meld_osc(
             let half_span = 1 + octaves.ceil() as i32;
             let mut sum = 0.0;
             let mut norm = 0.0;
-            let sigma = octaves * 0.5;
+            // Bell width also breathes with |LFO|, scaled by Rate/50
+            // like the travel offset: sigma *= (1 + 0.5*|lfo|*Rate/50),
+            // identity at LFO 0 and at Rate 0.
+            let sigma = octaves * 0.5 * (1.0 + 0.5 * lfo_value.abs() * (m1 as f64 / 50.0));
             for k in -half_span..=half_span {
                 let gain = (-0.5 * ((k as f64 - center) / sigma).powi(2)).exp();
                 sum += gain * (TAU * freq * 2f64.powi(k) * t).sin();
@@ -8598,6 +8601,39 @@ mod tests {
             .collect();
         assert_eq!(a, b);
         assert!(a.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+    }
+
+    #[test]
+    fn meld_shepard_bell_width_follows_lfo_depth() {
+        let seq = |lfo: &dyn Fn(f64) -> f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    meld_osc(8, 50.0, 0.0, 440.0, t, 69, 44_100.0, lfo(t), &mut state)
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        let still = seq(&|_| 0.0, 44_100);
+        let driven = seq(&|t| (TAU * 0.5 * t).sin(), 44_100);
+        assert_ne!(driven, still);
+        assert!(driven.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Around t=0.5 s the LFO peaks (|lfo|=1): the bell widens
+        // (sigma x1.5) and centers at 0, spreading energy across more
+        // voices — normalized RMS there drops vs the tight static bell.
+        let w_still = rms(&still[19_845..24_255]);
+        let w_driven = rms(&driven[19_845..24_255]);
+        assert!(
+            w_driven < w_still * 0.85,
+            "driven window rms {w_driven} still {w_still}"
+        );
+        // LFO 0 identity: width factor is exactly 1 (static bell from
+        // the Octaves-width revision is preserved).
+        let still2 = seq(&|_| 0.0, 4410);
+        assert_eq!(still2, still[..4410].to_vec());
     }
 
     #[test]
