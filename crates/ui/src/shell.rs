@@ -4572,9 +4572,10 @@ mod tests {
         let drags = s.drag_hits(&r);
         assert!(drags.iter().any(|d| matches!(
             d.kind,
+            // Utility's panel opens on its first catalog section, Channel (DC first).
             DragKind::DeviceParam {
                 device: 0,
-                param: 0,
+                param: 3,
                 ..
             }
         )));

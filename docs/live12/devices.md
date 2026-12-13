@@ -299,16 +299,16 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | # | Device | DSP | Panel |
 |---|---|---|---|
 | 1 | Audio Effect Rack | runs its chain, then Volume | chain cells |
-| 2 | Utility | gain, pan, mid/side width, DC offset, right-channel phase invert | Gain, Pan, Width, DC, Phase bars |
-| 3 | EQ Eight | one peaking biquad per band (Q=1), cascaded | 8 gain bars |
-| 4 | Compressor | peak detector, attack, release, makeup | 5 bars |
-| 5 | Glue Compressor | same detector with its own defaults | 3 bars |
-| 6 | Limiter | ceiling clamp | Ceiling bar |
-| 7 | Saturator | tanh drive | 2 bars |
-| 8 | Auto Filter | resonant biquad low-pass, Resonance sets Q | Frequency, Resonance |
-| 9 | Delay | stereo delay with feedback | 3 bars |
-| 10 | Chorus-Ensemble | two modulated taps, 90 degrees apart | 3 bars |
-| 11 | Reverb | two-tap stereo tail | 2 bars |
+| 2 | Utility | channel mode, phase L/R, DC blocker, mid/side width, Mono, Bass Mono below Bass Freq, gain, balance, mute (§2l) | Channel, Stereo, Level sections |
+| 3 | EQ Eight | eight bands with On, Type (low cut 48/12, low shelf, peak, notch, high shelf, high cut 12/48), Freq, Gain, Q; Adaptive Q, Scale, Output (§2g) | Bands 1-4, Bands 5-8, Global |
+| 4 | Compressor | Peak/RMS/Expand detector, soft knee, Lin/Log envelope, auto release, 0/1/10 ms look-ahead, auto makeup, Dry/Wet (§2e) | Dynamics, Timing, Detection, Output |
+| 5 | Glue Compressor | fixed knee that hardens with ratio, Range floor, auto release, soft clip near -0.5 dB, Dry/Wet (§2h) | Dynamics, Timing, Output |
+| 6 | Limiter | look-ahead (1.5/3/6 ms) gain limiter, Maximize, auto or set release, Standard/Soft Clip/True Peak ceilings, L/R or M/S, Link (§2i) | Level, Timing, Mode |
+| 7 | Saturator | eight curves (Analog Clip … Waveshaper with six controls), Color pre-filters, Bass Shaper Base, output soft/hard clip, Dry/Wet (§2k) | Shaper, Color, Waveshaper, Output |
+| 8 | Auto Filter | ten filter types, 6–48 dB slopes, four circuit flavours, drive, envelope follower, eight-shape stereo LFO, clip, Dry/Wet (§2c) | Filter, Drive, Envelope, LFO, Global |
+| 9 | Delay | per-channel time or sixteenth sync with offsets, Link, Freeze, Ping Pong, band-pass in the loop, LFO on time and filter, Repitch/Fade/Jump smoothing (§2f) | Time, Feedback, Filter, LFO, Global |
+| 10 | Chorus-Ensemble | Chorus (1–2 taps), Ensemble (3 taps) and Vibrato (sine–triangle shape, stereo offset) modes, feedback with invert, high-pass, width, warmth, output (§2d) | Mode, Modulation, Chorus, Feedback, Global |
+| 11 | Reverb | input filters, spun early reflections, diffusion all-passes, eight-line feedback network with shelf damping and chorus, predelay, size, decay, freeze/flat/cut, stereo, density, reflect/diffuse levels (§2j) | Input, Early, Diffusion, Global, Output |
 | 12 | Drum Rack | decaying hit per note | Chain Volume |
 | 13 | Simpler | sine voice with Start, End, Volume | 3 bars |
 | 14 | Gate | envelope follower gate, Threshold/Attack/Release | 3 bars |

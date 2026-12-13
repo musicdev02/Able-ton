@@ -3,7 +3,7 @@
 Ordered. Take the top item. Never leave this list empty.
 
 1. M8 follow-up: none open (routing drop-down lists, preset cycling and live-input recording shipped).
-2. M5 follow-up: External Instrument; audio-effect parameter catalogs (observer turn first), then their panels.
+2. M5 follow-up: External Instrument catalog; catalogs for the remaining audio effects (observer turn), then their panels; sidechain bus (unknown 16).
 2c. M9: Drum Rack return chains and per-pad sends (unknown 13).
 3. M12 remainder: generated core-library content (row 19), Phaser-Flanger panel (row 29), step playback-rate multipliers (row 1), groove tools.
 4. M7 follow-up: per-mode warp DSP refinement beyond Beats/Re-Pitch slicing.

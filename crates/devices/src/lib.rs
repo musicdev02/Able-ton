@@ -6,6 +6,8 @@
 
 use ableton_model::DeviceState;
 
+mod fx;
+
 /// One parameter of a device.
 #[derive(Clone, Copy, Debug)]
 pub struct ParamSpec {
@@ -44,14 +46,56 @@ pub const EQ8_GAINS: &[ParamSpec] = &[
     p("Gain 6", "dB", -15.0, 15.0, 0.0),
     p("Gain 7", "dB", -15.0, 15.0, 0.0),
     p("Gain 8", "dB", -15.0, 15.0, 0.0),
+    p("Freq 1", "Hz", 10.0, 22000.0, 40.0),
+    p("Freq 2", "Hz", 10.0, 22000.0, 100.0),
+    p("Freq 3", "Hz", 10.0, 22000.0, 250.0),
+    p("Freq 4", "Hz", 10.0, 22000.0, 630.0),
+    p("Freq 5", "Hz", 10.0, 22000.0, 1600.0),
+    p("Freq 6", "Hz", 10.0, 22000.0, 4000.0),
+    p("Freq 7", "Hz", 10.0, 22000.0, 10000.0),
+    p("Freq 8", "Hz", 10.0, 22000.0, 16000.0),
+    p("Q 1", "", 0.1, 18.0, 1.0),
+    p("Q 2", "", 0.1, 18.0, 1.0),
+    p("Q 3", "", 0.1, 18.0, 1.0),
+    p("Q 4", "", 0.1, 18.0, 1.0),
+    p("Q 5", "", 0.1, 18.0, 1.0),
+    p("Q 6", "", 0.1, 18.0, 1.0),
+    p("Q 7", "", 0.1, 18.0, 1.0),
+    p("Q 8", "", 0.1, 18.0, 1.0),
+    p("Type 1", "", 0.0, 7.0, 3.0),
+    p("Type 2", "", 0.0, 7.0, 3.0),
+    p("Type 3", "", 0.0, 7.0, 3.0),
+    p("Type 4", "", 0.0, 7.0, 3.0),
+    p("Type 5", "", 0.0, 7.0, 3.0),
+    p("Type 6", "", 0.0, 7.0, 3.0),
+    p("Type 7", "", 0.0, 7.0, 3.0),
+    p("Type 8", "", 0.0, 7.0, 3.0),
+    p("On 1", "", 0.0, 1.0, 1.0),
+    p("On 2", "", 0.0, 1.0, 1.0),
+    p("On 3", "", 0.0, 1.0, 1.0),
+    p("On 4", "", 0.0, 1.0, 1.0),
+    p("On 5", "", 0.0, 1.0, 1.0),
+    p("On 6", "", 0.0, 1.0, 1.0),
+    p("On 7", "", 0.0, 1.0, 1.0),
+    p("On 8", "", 0.0, 1.0, 1.0),
+    p("Adaptive Q", "", 0.0, 1.0, 0.0),
+    p("Scale", "%", -200.0, 200.0, 100.0),
+    p("Output", "dB", -12.0, 12.0, 0.0),
 ];
 
 pub const COMPRESSOR_PARAMS: &[ParamSpec] = &[
     p("Threshold", "dB", -60.0, 0.0, -12.0),
-    p("Ratio", ":1", 1.0, 20.0, 4.0),
-    p("Attack", "ms", 0.1, 300.0, 10.0),
-    p("Release", "ms", 1.0, 1000.0, 120.0),
-    p("Makeup", "dB", 0.0, 24.0, 0.0),
+    p("Ratio", ":1", 1.0, 100.0, 4.0),
+    p("Attack", "ms", 0.01, 300.0, 10.0),
+    p("Release", "ms", 1.0, 3000.0, 120.0),
+    p("Output", "dB", -36.0, 36.0, 0.0),
+    p("Knee", "dB", 0.0, 18.0, 0.0),
+    p("Auto Release", "", 0.0, 1.0, 0.0),
+    p("Lookahead", "", 0.0, 2.0, 0.0),
+    p("Mode", "", 0.0, 2.0, 0.0),
+    p("Envelope", "", 0.0, 1.0, 0.0),
+    p("Makeup", "", 0.0, 1.0, 0.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
 ];
 
 pub const RACK_PARAMS: &[ParamSpec] = &[
@@ -63,45 +107,156 @@ pub const RACK_PARAMS: &[ParamSpec] = &[
 
 pub const UTILITY_PARAMS: &[ParamSpec] = &[
     p("Gain", "dB", -35.0, 35.0, 0.0),
-    p("Pan", "", -1.0, 1.0, 0.0),
-    p("Width", "%", 0.0, 200.0, 100.0),
-    p("DC", "%", -100.0, 100.0, 0.0),
-    p("Phase", "", 0.0, 1.0, 0.0),
+    p("Balance", "", -1.0, 1.0, 0.0),
+    p("Width", "%", 0.0, 400.0, 100.0),
+    p("DC", "", 0.0, 1.0, 0.0),
+    p("Phase R", "", 0.0, 1.0, 0.0),
+    p("Phase L", "", 0.0, 1.0, 0.0),
+    p("Channel Mode", "", 0.0, 3.0, 0.0),
+    p("Mute", "", 0.0, 1.0, 0.0),
+    p("Mono", "", 0.0, 1.0, 0.0),
+    p("Bass Mono", "", 0.0, 1.0, 0.0),
+    p("Bass Freq", "Hz", 50.0, 500.0, 120.0),
 ];
 
 pub const SATURATOR_PARAMS: &[ParamSpec] = &[
     p("Drive", "dB", 0.0, 36.0, 12.0),
-    p("Output", "dB", -24.0, 12.0, 0.0),
+    p("Output", "dB", -36.0, 12.0, 0.0),
+    p("Type", "", 0.0, 7.0, 0.0),
+    p("Base", "dB", -50.0, 0.0, -20.0),
+    p("Color", "", 0.0, 1.0, 0.0),
+    p("Amt Lo", "%", -100.0, 100.0, 0.0),
+    p("Amt Hi", "%", -100.0, 100.0, 0.0),
+    p("Frequency", "Hz", 30.0, 18000.0, 1000.0),
+    p("Width", "%", 0.0, 100.0, 30.0),
+    p("WS Drive", "%", 0.0, 100.0, 0.0),
+    p("Curve", "%", 0.0, 100.0, 0.0),
+    p("Depth", "%", 0.0, 100.0, 0.0),
+    p("Linear", "%", 0.0, 100.0, 0.0),
+    p("Damp", "%", 0.0, 100.0, 0.0),
+    p("Period", "%", 0.0, 100.0, 0.0),
+    p("Soft Clip", "", 0.0, 2.0, 0.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
 ];
 
 pub const FILTER_PARAMS: &[ParamSpec] = &[
     p("Frequency", "Hz", 20.0, 20000.0, 2000.0),
     p("Resonance", "%", 0.0, 100.0, 20.0),
+    p("Filter Type", "", 0.0, 9.0, 0.0),
+    p("Slope", "", 0.0, 3.0, 1.0),
+    p("Morph", "%", 0.0, 100.0, 0.0),
+    p("Drive", "%", 0.0, 100.0, 0.0),
+    p("Circuit", "", 0.0, 3.0, 0.0),
+    p("Attack", "ms", 0.1, 100.0, 6.0),
+    p("Release", "ms", 1.0, 3000.0, 200.0),
+    p("Envelope", "%", -100.0, 100.0, 0.0),
+    p("LFO Amt", "%", -100.0, 100.0, 0.0),
+    p("LFO Rate", "Hz", 0.01, 40.0, 1.0),
+    p("LFO Wave", "", 0.0, 7.0, 0.0),
+    p("LFO Phase", "deg", 0.0, 180.0, 0.0),
+    p("LFO Morph", "%", 0.0, 100.0, 50.0),
+    p("Clip", "", 0.0, 1.0, 0.0),
+    p("Output", "dB", -36.0, 12.0, 0.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
 ];
 
 pub const DELAY_PARAMS: &[ParamSpec] = &[
-    p("Time", "ms", 1.0, 2000.0, 375.0),
+    p("Time", "ms", 1.0, 5000.0, 375.0),
     p("Feedback", "%", 0.0, 95.0, 35.0),
     p("Dry/Wet", "%", 0.0, 100.0, 35.0),
+    p("Sync", "", 0.0, 1.0, 0.0),
+    p("Beat L", "16th", 1.0, 16.0, 4.0),
+    p("Beat R", "16th", 1.0, 16.0, 6.0),
+    p("Offset L", "%", -33.0, 33.0, 0.0),
+    p("Offset R", "%", -33.0, 33.0, 0.0),
+    p("Time R", "ms", 1.0, 5000.0, 375.0),
+    p("Link", "", 0.0, 1.0, 1.0),
+    p("Freeze", "", 0.0, 1.0, 0.0),
+    p("Ping Pong", "", 0.0, 1.0, 0.0),
+    p("Filter", "", 0.0, 1.0, 0.0),
+    p("Filter Freq", "Hz", 50.0, 18000.0, 1000.0),
+    p("Filter Width", "", 0.5, 9.0, 8.0),
+    p("LFO Delay", "%", 0.0, 100.0, 0.0),
+    p("LFO Filter", "%", 0.0, 100.0, 0.0),
+    p("LFO Rate", "Hz", 0.01, 40.0, 0.5),
+    p("LFO Wave", "", 0.0, 6.0, 0.0),
+    p("LFO Morph", "%", 0.0, 100.0, 50.0),
+    p("Smoothing", "", 0.0, 2.0, 0.0),
 ];
 
-pub const LIMITER_PARAMS: &[ParamSpec] = &[p("Ceiling", "dB", -24.0, 0.0, -0.3)];
+pub const LIMITER_PARAMS: &[ParamSpec] = &[
+    p("Ceiling", "dB", -24.0, 0.0, -0.3),
+    p("Gain", "dB", -24.0, 24.0, 0.0),
+    p("Maximize", "", 0.0, 1.0, 0.0),
+    p("Release", "ms", 1.0, 1000.0, 300.0),
+    p("Auto", "", 0.0, 1.0, 1.0),
+    p("Lookahead", "", 0.0, 2.0, 0.0),
+    p("Ceiling Mode", "", 0.0, 2.0, 0.0),
+    p("Routing", "", 0.0, 1.0, 0.0),
+    p("Link", "%", 0.0, 100.0, 100.0),
+];
 
 pub const CHORUS_PARAMS: &[ParamSpec] = &[
-    p("Rate", "Hz", 0.05, 8.0, 0.8),
-    p("Depth", "ms", 0.0, 20.0, 6.0),
+    p("Rate", "Hz", 0.01, 15.0, 0.8),
+    p("Amount", "ms", 0.0, 20.0, 6.0),
     p("Dry/Wet", "%", 0.0, 100.0, 30.0),
+    p("Mode", "", 0.0, 2.0, 0.0),
+    p("Shape", "%", 0.0, 100.0, 0.0),
+    p("Offset", "deg", 0.0, 180.0, 0.0),
+    p("Delay", "ms", 0.0, 30.0, 0.0),
+    p("Taps", "", 1.0, 2.0, 1.0),
+    p("Feedback", "%", 0.0, 95.0, 0.0),
+    p("Invert", "", 0.0, 1.0, 0.0),
+    p("High-Pass", "", 0.0, 1.0, 0.0),
+    p("HP Freq", "Hz", 20.0, 2000.0, 20.0),
+    p("Width", "%", 0.0, 200.0, 100.0),
+    p("Warmth", "%", 0.0, 100.0, 0.0),
+    p("Output", "dB", -24.0, 12.0, 0.0),
 ];
 
 pub const REVERB_PARAMS: &[ParamSpec] = &[
-    p("Decay", "s", 0.1, 20.0, 2.5),
+    p("Decay", "s", 0.2, 60.0, 2.5),
     p("Dry/Wet", "%", 0.0, 100.0, 30.0),
+    p("Predelay", "ms", 0.5, 250.0, 2.5),
+    p("Size", "", 0.22, 500.0, 100.0),
+    p("Lo Cut", "", 0.0, 1.0, 1.0),
+    p("Lo Cut Freq", "Hz", 20.0, 1000.0, 90.0),
+    p("Hi Cut", "", 0.0, 1.0, 1.0),
+    p("Hi Cut Freq", "Hz", 500.0, 18000.0, 8000.0),
+    p("Spin", "", 0.0, 1.0, 1.0),
+    p("Spin Amount", "%", 0.0, 100.0, 20.0),
+    p("Spin Rate", "Hz", 0.05, 10.0, 0.5),
+    p("Shape", "%", 0.0, 100.0, 50.0),
+    p("Hi Shelf", "", 0.0, 1.0, 1.0),
+    p("Hi Shelf Freq", "Hz", 500.0, 18000.0, 4500.0),
+    p("Hi Shelf Gain", "", 0.05, 1.0, 0.7),
+    p("Lo Shelf", "", 0.0, 1.0, 0.0),
+    p("Lo Shelf Freq", "Hz", 20.0, 1000.0, 200.0),
+    p("Lo Shelf Gain", "", 0.05, 1.0, 0.75),
+    p("Diffusion", "%", 0.0, 100.0, 60.0),
+    p("Scale", "%", 0.0, 100.0, 40.0),
+    p("Chorus", "", 0.0, 1.0, 1.0),
+    p("Chorus Amount", "%", 0.0, 100.0, 20.0),
+    p("Chorus Rate", "Hz", 0.01, 8.0, 0.4),
+    p("Smooth", "", 0.0, 2.0, 2.0),
+    p("Freeze", "", 0.0, 1.0, 0.0),
+    p("Flat", "", 0.0, 1.0, 1.0),
+    p("Cut", "", 0.0, 1.0, 1.0),
+    p("Stereo", "deg", 0.0, 120.0, 100.0),
+    p("Density", "", 0.0, 3.0, 2.0),
+    p("Reflect", "dB", -30.0, 6.0, 0.0),
+    p("Diffuse", "dB", -30.0, 6.0, 0.0),
 ];
 
 pub const GLUE_PARAMS: &[ParamSpec] = &[
     p("Threshold", "dB", -40.0, 0.0, -10.0),
     p("Ratio", ":1", 1.0, 10.0, 2.0),
-    p("Makeup", "dB", 0.0, 12.0, 0.0),
+    p("Makeup", "dB", 0.0, 20.0, 0.0),
+    p("Attack", "ms", 0.01, 30.0, 0.3),
+    p("Release", "s", 0.0, 1.2, 0.2),
+    p("Range", "dB", -70.0, 0.0, -70.0),
+    p("Soft clip", "", 0.0, 1.0, 0.0),
+    p("Dry/Wet", "%", 0.0, 100.0, 100.0),
 ];
 
 pub const GATE_PARAMS: &[ParamSpec] = &[
@@ -1525,7 +1680,8 @@ pub struct PanelSection {
     pub params: &'static [usize],
 }
 
-/// Device panels laid out by catalog section (M5 gate: 12 panels). Other devices
+/// Device panels laid out by catalog section (M5 gate: the spec's 12 devices, plus the
+/// other catalogued instruments). Other devices
 /// show their parameters as one generic list.
 pub fn panel_sections(id: &str) -> &'static [PanelSection] {
     match id {
@@ -1891,6 +2047,190 @@ pub fn panel_sections(id: &str) -> &'static [PanelSection] {
                 params: &[42, 43, 44, 45, 46],
             },
         ],
+        "utility" => &[
+            PanelSection {
+                name: "Channel",
+                params: &[3, 4, 5, 6, 7],
+            },
+            PanelSection {
+                name: "Stereo",
+                params: &[2, 8, 9, 10],
+            },
+            PanelSection {
+                name: "Level",
+                params: &[0, 1],
+            },
+        ],
+        "eq8" => &[
+            PanelSection {
+                name: "Bands: 1-4",
+                params: &[
+                    32, 24, 8, 0, 16, 33, 25, 9, 1, 17, 34, 26, 10, 2, 18, 35, 27, 11, 3, 19,
+                ],
+            },
+            PanelSection {
+                name: "Bands: 5-8",
+                params: &[
+                    36, 28, 12, 4, 20, 37, 29, 13, 5, 21, 38, 30, 14, 6, 22, 39, 31, 15, 7, 23,
+                ],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[40, 41, 42],
+            },
+        ],
+        "compressor" => &[
+            PanelSection {
+                name: "Dynamics",
+                params: &[0, 1, 5],
+            },
+            PanelSection {
+                name: "Timing",
+                params: &[2, 3, 6, 7],
+            },
+            PanelSection {
+                name: "Detection",
+                params: &[8, 9],
+            },
+            PanelSection {
+                name: "Output",
+                params: &[4, 10, 11],
+            },
+        ],
+        "glue" => &[
+            PanelSection {
+                name: "Dynamics",
+                params: &[0, 1, 5],
+            },
+            PanelSection {
+                name: "Timing",
+                params: &[3, 4],
+            },
+            PanelSection {
+                name: "Output",
+                params: &[2, 6, 7],
+            },
+        ],
+        "limiter" => &[
+            PanelSection {
+                name: "Level",
+                params: &[1, 0, 2],
+            },
+            PanelSection {
+                name: "Timing",
+                params: &[3, 4, 5],
+            },
+            PanelSection {
+                name: "Mode",
+                params: &[6, 7, 8],
+            },
+        ],
+        "saturator" => &[
+            PanelSection {
+                name: "Shaper",
+                params: &[0, 2, 3],
+            },
+            PanelSection {
+                name: "Color",
+                params: &[4, 5, 6, 7, 8],
+            },
+            PanelSection {
+                name: "Waveshaper",
+                params: &[9, 10, 11, 12, 13, 14],
+            },
+            PanelSection {
+                name: "Output",
+                params: &[1, 15, 16],
+            },
+        ],
+        "autofilter" => &[
+            PanelSection {
+                name: "Filter",
+                params: &[2, 0, 1, 3, 4],
+            },
+            PanelSection {
+                name: "Drive",
+                params: &[5, 6],
+            },
+            PanelSection {
+                name: "Envelope",
+                params: &[7, 8, 9],
+            },
+            PanelSection {
+                name: "LFO",
+                params: &[10, 11, 12, 13, 14],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[15, 16, 17],
+            },
+        ],
+        "delay" => &[
+            PanelSection {
+                name: "Time",
+                params: &[3, 0, 8, 4, 5, 6, 7, 9],
+            },
+            PanelSection {
+                name: "Feedback",
+                params: &[1, 10, 11],
+            },
+            PanelSection {
+                name: "Filter",
+                params: &[12, 13, 14],
+            },
+            PanelSection {
+                name: "LFO",
+                params: &[15, 16, 17, 18, 19],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[20, 2],
+            },
+        ],
+        "chorus" => &[
+            PanelSection {
+                name: "Mode",
+                params: &[3],
+            },
+            PanelSection {
+                name: "Modulation",
+                params: &[0, 1, 4, 5],
+            },
+            PanelSection {
+                name: "Chorus",
+                params: &[6, 7],
+            },
+            PanelSection {
+                name: "Feedback",
+                params: &[8, 9],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[10, 11, 12, 13, 14, 2],
+            },
+        ],
+        "reverb" => &[
+            PanelSection {
+                name: "Input",
+                params: &[4, 5, 6, 7],
+            },
+            PanelSection {
+                name: "Early",
+                params: &[8, 9, 10, 11],
+            },
+            PanelSection {
+                name: "Diffusion",
+                params: &[12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[0, 2, 3, 23, 24, 25, 26, 27, 28],
+            },
+            PanelSection {
+                name: "Output",
+                params: &[29, 30, 1],
+            },
+        ],
         "drumrack" => &[
             PanelSection {
                 name: "Pad View",
@@ -2135,7 +2475,6 @@ pub struct Processor {
     noise: u32,
     hold: [f32; 2],
     hold_count: usize,
-    eq_state: [[f32; 4]; 16],
     filt_state: [[f32; 4]; 2],
     ap_state: [[f32; 3]; 2],
     ring: Vec<f32>,
@@ -2159,13 +2498,17 @@ pub struct Processor {
     st_prev_level: f32,
     st_since: f64,
     st_blend: f32,
+    fx: fx::Fx,
 }
 
 impl Processor {
     pub fn new(state: &DeviceState) -> Option<Self> {
         let spec = spec(&state.id)?;
         let mut values = state.values.clone();
-        values.resize(spec.params.len(), 0.0);
+        // Parameters added after a Set was saved start at their defaults.
+        let saved = values.len().min(spec.params.len());
+        values.truncate(saved);
+        values.extend(spec.params[saved..].iter().map(|p| p.default));
         clamp_values(spec, &mut values);
         let buffer_len = 48_000 * 2 + 1;
         Some(Self {
@@ -2181,7 +2524,6 @@ impl Processor {
             noise: 0x1234_5678,
             hold: [0.0; 2],
             hold_count: 0,
-            eq_state: [[0.0; 4]; 16],
             filt_state: [[0.0; 4]; 2],
             ap_state: [[0.0; 3]; 2],
             ring: vec![0.0; 4096],
@@ -2205,6 +2547,7 @@ impl Processor {
             st_prev_level: 0.0,
             st_since: 0.0,
             st_blend: 0.0,
+            fx: fx::Fx::default(),
         })
     }
 
@@ -2289,15 +2632,15 @@ impl Processor {
             "spectralresonator" => self.spectralresonator(left, right, frames, sample_rate),
             "spectrum" => {}
             "externalaudio" => self.externalaudio(left, right, frames),
-            "utility" => self.utility(left, right, frames),
-            "eq8" => self.eq8(left, right, frames, sample_rate),
-            "compressor" | "glue" => self.compressor(left, right, frames, sample_rate),
-            "limiter" => self.limiter(left, right, frames),
-            "saturator" => self.saturator(left, right, frames),
-            "autofilter" => self.filter(left, right, frames, sample_rate),
-            "delay" => self.delay(left, right, frames, sample_rate),
-            "chorus" => self.chorus(left, right, frames, sample_rate),
-            "reverb" => self.reverb(left, right, frames),
+            "utility" | "eq8" | "compressor" | "glue" | "limiter" | "saturator" | "autofilter"
+            | "delay" | "chorus" | "reverb" => self.fx.process(
+                self.id,
+                &self.values,
+                self.tempo_bpm,
+                left,
+                right,
+                sample_rate,
+            ),
             "gate" => self.gate(left, right, frames, sample_rate),
             "autopan" => self.autopan(left, right, frames, sample_rate),
             "eq3" => self.eq3(left, right, frames, sample_rate),
@@ -3894,203 +4237,6 @@ impl Processor {
         }
     }
 
-    fn utility(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
-        let gain = db_to_gain(self.values[0]);
-        let pan = self.values[1].clamp(-1.0, 1.0);
-        let width = (self.values[2] / 100.0).max(0.0);
-        let (gl, gr) = if pan < 0.0 {
-            (1.0, 1.0 + pan)
-        } else {
-            (1.0 - pan, 1.0)
-        };
-        // DC offset stage and right-channel phase invert (catalog row:
-        // Utility is gain, pan, mono/width, DC and phase).
-        let dc = self.values.get(3).copied().unwrap_or(0.0) / 100.0 * 0.25;
-        let invert = self.values.get(4).copied().unwrap_or(0.0) > 0.5;
-        for i in 0..frames {
-            // Mid/side width before gain and pan: 100% is unchanged, 0% is mono.
-            let mid = (left[i] + right[i]) * 0.5;
-            let side = (left[i] - right[i]) * 0.5 * width;
-            left[i] = (mid + side + dc) * gain * gl;
-            right[i] = (mid - side + dc) * gain * gr;
-            if invert {
-                right[i] = -right[i];
-            }
-        }
-    }
-
-    fn saturator(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
-        let drive = db_to_gain(self.values[0]);
-        let out = db_to_gain(self.values[1]);
-        let norm = 1.0 / drive.sqrt().max(1.0);
-        for i in 0..frames {
-            left[i] = (left[i] * drive).tanh() * norm * out;
-            right[i] = (right[i] * drive).tanh() * norm * out;
-        }
-    }
-
-    fn filter(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        // Resonant low-pass biquad. Resonance 0% is a gentle Q of 0.75; 100% peaks near Q=12.
-        let cutoff = self.values[0].clamp(20.0, sample_rate as f32 * 0.45);
-        let resonance = self.values[1].clamp(0.0, 100.0) / 100.0;
-        let q = 0.75 * (16.0f32).powf(resonance);
-        let w = std::f32::consts::TAU * cutoff / sample_rate as f32;
-        let alpha = w.sin() / (2.0 * q);
-        let cos_w = w.cos();
-        let b0 = (1.0 - cos_w) * 0.5;
-        let b1 = 1.0 - cos_w;
-        let b2 = b0;
-        let a0 = 1.0 + alpha;
-        let a1 = -2.0 * cos_w;
-        let a2 = 1.0 - alpha;
-        let (nb0, nb1, nb2, na1, na2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
-        for i in 0..frames {
-            for (ch, s) in self.filt_state.iter_mut().enumerate() {
-                let input = if ch == 0 { left[i] } else { right[i] };
-                let out = nb0 * input + nb1 * s[0] + nb2 * s[1] - na1 * s[2] - na2 * s[3];
-                s[1] = s[0];
-                s[0] = input;
-                s[3] = s[2];
-                s[2] = out;
-                if ch == 0 {
-                    left[i] = out;
-                } else {
-                    right[i] = out;
-                }
-            }
-        }
-        self.lp = [
-            left.get(frames.saturating_sub(1)).copied().unwrap_or(0.0),
-            right.get(frames.saturating_sub(1)).copied().unwrap_or(0.0),
-        ];
-    }
-
-    fn compressor(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        let threshold = db_to_gain(self.values[0]);
-        let ratio = self.values[1].max(1.0);
-        let attack = (-1.0 / (sample_rate as f32 * self.values[2] / 1000.0)).exp();
-        let release = (-1.0 / (sample_rate as f32 * self.values[3] / 1000.0)).exp();
-        let makeup = db_to_gain(self.values[4]);
-        for i in 0..frames {
-            let level = left[i].abs().max(right[i].abs());
-            let coeff = if level > self.env { attack } else { release };
-            self.env = coeff * self.env + (1.0 - coeff) * level;
-            let gain = if self.env > threshold && self.env > 0.0 {
-                (threshold + (self.env - threshold) / ratio) / self.env
-            } else {
-                1.0
-            };
-            left[i] *= gain * makeup;
-            right[i] *= gain * makeup;
-        }
-    }
-
-    fn limiter(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
-        let ceiling = db_to_gain(self.values[0]).min(1.0);
-        for i in 0..frames {
-            left[i] = left[i].clamp(-ceiling, ceiling);
-            right[i] = right[i].clamp(-ceiling, ceiling);
-        }
-    }
-
-    fn eq8(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        // One peaking biquad per band at fixed frequencies, Q = 1.0, cascaded per channel.
-        const FREQS: [f32; 8] = [
-            40.0, 100.0, 250.0, 630.0, 1600.0, 4000.0, 10_000.0, 16_000.0,
-        ];
-        let sr = sample_rate as f32;
-        let q = 1.0f32;
-        for (band, freq) in FREQS.iter().enumerate() {
-            let db = self.values.get(band).copied().unwrap_or(0.0);
-            if db.abs() < 1e-4 {
-                continue;
-            }
-            let big_a = 10f32.powf(db / 40.0);
-            let w = std::f32::consts::TAU * freq / sr;
-            let alpha = w.sin() / (2.0 * q);
-            let cos_w = w.cos();
-            let b0 = 1.0 + alpha * big_a;
-            let b1 = -2.0 * cos_w;
-            let b2 = 1.0 - alpha * big_a;
-            let a0 = 1.0 + alpha / big_a;
-            let a1 = -2.0 * cos_w;
-            let a2 = 1.0 - alpha / big_a;
-            let (nb0, nb1, nb2, na1, na2) = (b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
-            for i in 0..frames {
-                for ch in 0..2 {
-                    let input = if ch == 0 { left[i] } else { right[i] };
-                    let s = &mut self.eq_state[band * 2 + ch];
-                    let out = nb0 * input + nb1 * s[0] + nb2 * s[1] - na1 * s[2] - na2 * s[3];
-                    s[1] = s[0];
-                    s[0] = input;
-                    s[3] = s[2];
-                    s[2] = out;
-                    if ch == 0 {
-                        left[i] = out;
-                    } else {
-                        right[i] = out;
-                    }
-                }
-            }
-        }
-    }
-
-    fn delay(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        let time = self.values[0].clamp(1.0, 2000.0);
-        let feedback = (self.values[1] / 100.0).clamp(0.0, 0.95);
-        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
-        let len = self.buffer.len();
-        let delay_samples = ((time / 1000.0) * sample_rate as f32) as usize;
-        let delay_samples = delay_samples.clamp(1, len / 2 - 1);
-        for i in 0..frames {
-            let read = (self.write + len - delay_samples) % len;
-            let dl = self.buffer[read];
-            let dr = self.buffer[(read + 1) % len];
-            self.buffer[self.write] = left[i] + dl * feedback;
-            self.buffer[(self.write + 1) % len] = right[i] + dr * feedback;
-            left[i] = left[i] * (1.0 - mix) + dl * mix;
-            right[i] = right[i] * (1.0 - mix) + dr * mix;
-            self.write = (self.write + 2) % len;
-        }
-    }
-
-    /// Two modulated delay taps, 90 degrees apart, around a 12 ms base delay.
-    fn chorus(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        let rate = self.values[0].clamp(0.05, 8.0);
-        let depth = self.values[1].clamp(0.0, 20.0) / 1000.0;
-        let mix = (self.values[2] / 100.0).clamp(0.0, 1.0);
-        if mix <= 0.0 {
-            return;
-        }
-        let sr = sample_rate as f32;
-        let base = 0.012 * sr;
-        let depth_samples = depth * sr;
-        let step = std::f32::consts::TAU * rate / sr;
-        let len = self.buffer.len();
-        for i in 0..frames {
-            self.buffer[self.write] = left[i];
-            self.buffer[(self.write + 1) % len] = right[i];
-            let dl = base + depth_samples * self.phase.sin();
-            let dr = base + depth_samples * (self.phase + std::f32::consts::FRAC_PI_2).sin();
-            let wl = self.read_delay(dl, len);
-            let wr = self.read_delay(dr, len);
-            left[i] = left[i] * (1.0 - mix) + wl * mix;
-            right[i] = right[i] * (1.0 - mix) + wr * mix;
-            self.write = (self.write + 2) % len;
-            self.phase = (self.phase + step) % std::f32::consts::TAU;
-        }
-    }
-
-    /// Linear-interpolated read `delay` samples behind the write head.
-    fn read_delay(&self, delay: f32, len: usize) -> f32 {
-        let delay = delay.clamp(1.0, (len / 2 - 2) as f32);
-        let whole = delay.floor();
-        let frac = delay - whole;
-        let a = (self.write + len - whole as usize * 2) % len;
-        let b = (a + len - 2) % len;
-        self.buffer[a] * (1.0 - frac) + self.buffer[b] * frac
-    }
-
     fn gate(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
         let threshold = db_to_gain(self.values[0]);
         let attack = (-1.0 / (sample_rate as f32 * self.values[1] / 1000.0).max(1.0)).exp();
@@ -4300,12 +4446,6 @@ impl Processor {
         }
     }
 
-    fn reverb(&mut self, left: &mut [f32], right: &mut [f32], frames: usize) {
-        let mix = (self.values[1] / 100.0).clamp(0.0, 1.0);
-        let decay = (0.35 + self.values[0] / 25.0).clamp(0.35, 0.98);
-        self.reverb_algo(left, right, frames, decay, mix);
-    }
-
     fn reverb_algo(
         &mut self,
         left: &mut [f32],
@@ -4419,8 +4559,233 @@ mod tests {
     /// M5 gate: twelve device panels match their catalogs. Each panel's section
     /// names come from the Section column of that device's table in
     /// `docs/live12/devices.md`, and every parameter sits in exactly one section.
+    /// M5 gate, second clause: every control of the spec's ten effects changes the render.
+    /// Each entry lists the settings a control needs before it can act (catalog §2c–§2l).
     #[test]
-    fn twelve_device_panels_match_their_catalogs() {
+    fn every_m5_effect_control_changes_the_render() {
+        let sr = 44_100u32;
+        let n = sr as usize;
+        let input = |level: f32| -> (Vec<f32>, Vec<f32>) {
+            let mut seed = 1u32;
+            (0..n)
+                .map(|i| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let noise = (seed >> 9) as f32 / (1u32 << 23) as f32 - 0.5;
+                    let t = i as f32 / sr as f32;
+                    // A gated tone burst with noise, a DC offset and a different right side.
+                    let gate = if (i / 4410) % 2 == 0 { 1.0 } else { 0.2 };
+                    let l = (TAU * 220.0 * t).sin() * gate + noise * 0.3 + 0.1;
+                    let r = (TAU * 330.0 * t).sin() * gate - noise * 0.2;
+                    (l * level, r * level)
+                })
+                .unzip()
+        };
+        let render = |id: &str, set: &[(usize, f32)], level: f32| -> Vec<f32> {
+            let mut state = default_state(id).unwrap();
+            for &(i, v) in set {
+                state.values[i] = v;
+            }
+            let mut p = Processor::new(&state).unwrap();
+            let (mut l, mut r) = input(level);
+            for (bl, br) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+                p.process(bl, br, sr);
+            }
+            l.into_iter().chain(r).collect()
+        };
+        use std::f32::consts::TAU;
+        // (device, input level, [(param, prerequisites)]); unlisted params need none.
+        type Needs<'a> = &'a [(usize, &'a [(usize, f32)])];
+        let needs: &[(&str, f32, Needs)] = &[
+            ("utility", 0.5, &[(10, &[(9, 1.0)])]),
+            (
+                "eq8",
+                0.5,
+                &[
+                    (8, &[(0, 6.0)]),
+                    (9, &[(1, 6.0)]),
+                    (10, &[(2, 6.0)]),
+                    (11, &[(3, 6.0)]),
+                    (12, &[(4, 6.0)]),
+                    (13, &[(5, 6.0)]),
+                    (14, &[(6, 6.0)]),
+                    (15, &[(7, 6.0)]),
+                    (16, &[(0, 6.0)]),
+                    (17, &[(1, 6.0)]),
+                    (18, &[(2, 6.0)]),
+                    (19, &[(3, 6.0)]),
+                    (20, &[(4, 6.0)]),
+                    (21, &[(5, 6.0)]),
+                    (22, &[(6, 6.0)]),
+                    (23, &[(7, 6.0)]),
+                    (32, &[(0, 6.0)]),
+                    (33, &[(1, 6.0)]),
+                    (34, &[(2, 6.0)]),
+                    (35, &[(3, 6.0)]),
+                    (36, &[(4, 6.0)]),
+                    (37, &[(5, 6.0)]),
+                    (38, &[(6, 6.0)]),
+                    (39, &[(7, 6.0)]),
+                    (40, &[(3, 6.0)]),
+                    (41, &[(3, 6.0)]),
+                ],
+            ),
+            ("compressor", 0.5, &[]),
+            ("glue", 0.5, &[(6, &[(2, 20.0)])]),
+            ("limiter", 1.5, &[(3, &[(4, 0.0)])]),
+            (
+                "saturator",
+                0.5,
+                &[
+                    (3, &[(2, 2.0)]),
+                    (4, &[(6, 50.0)]),
+                    (5, &[(4, 1.0)]),
+                    (6, &[(4, 1.0)]),
+                    (7, &[(4, 1.0), (6, 50.0)]),
+                    (8, &[(4, 1.0), (6, 50.0)]),
+                    (9, &[(2, 7.0)]),
+                    (10, &[(2, 7.0)]),
+                    (11, &[(2, 7.0)]),
+                    (12, &[(2, 7.0)]),
+                    (13, &[(2, 7.0)]),
+                    (14, &[(2, 7.0), (11, 50.0)]),
+                    (15, &[(1, 12.0)]),
+                ],
+            ),
+            (
+                "autofilter",
+                0.5,
+                &[
+                    (4, &[(2, 4.0)]),
+                    (6, &[(5, 100.0)]),
+                    (7, &[(9, 50.0)]),
+                    (8, &[(9, 50.0)]),
+                    (11, &[(10, 50.0)]),
+                    (12, &[(10, 50.0)]),
+                    (13, &[(10, 50.0)]),
+                    (14, &[(10, 50.0)]),
+                ],
+            ),
+            (
+                "delay",
+                0.5,
+                &[
+                    (4, &[(3, 1.0)]),
+                    (5, &[(3, 1.0), (9, 0.0)]),
+                    (8, &[(9, 0.0)]),
+                    (9, &[(8, 500.0)]),
+                    (13, &[(12, 1.0)]),
+                    (14, &[(12, 1.0)]),
+                    (16, &[(12, 1.0)]),
+                    (17, &[(15, 50.0)]),
+                    (18, &[(15, 50.0)]),
+                    (19, &[(15, 50.0)]),
+                ],
+            ),
+            (
+                "chorus",
+                0.5,
+                &[
+                    (4, &[(3, 2.0)]),
+                    (5, &[(3, 2.0)]),
+                    (9, &[(8, 50.0)]),
+                    (11, &[(10, 1.0)]),
+                ],
+            ),
+            (
+                "reverb",
+                0.5,
+                &[
+                    (16, &[(15, 1.0)]),
+                    (17, &[(15, 1.0)]),
+                    (25, &[(24, 1.0), (26, 0.0)]),
+                    (26, &[(24, 1.0)]),
+                ],
+            ),
+        ];
+        // Smoothing only acts while a time changes; it has its own check below.
+        let skip = [("delay", 20), ("reverb", 23)];
+        for &(id, level, list) in needs {
+            let params = spec(id).unwrap().params;
+            for (i, param) in params.iter().enumerate() {
+                if skip.contains(&(id, i)) {
+                    continue;
+                }
+                let pre: &[(usize, f32)] = list
+                    .iter()
+                    .find(|(k, _)| *k == i)
+                    .map(|(_, pre)| *pre)
+                    .unwrap_or(&[]);
+                let far = if param.default == param.max {
+                    param.min
+                } else {
+                    param.max
+                };
+                let base = render(id, pre, level);
+                let mut moved = pre.to_vec();
+                moved.push((i, far));
+                let changed = render(id, &moved, level);
+                assert!(
+                    base.iter().all(|x| x.is_finite()) && changed.iter().all(|x| x.is_finite())
+                );
+                let diff = base
+                    .iter()
+                    .zip(&changed)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(diff > 1e-4, "{id} {} made no difference", param.name);
+            }
+        }
+        // Delay Smoothing: a time change half-way sounds different in Repitch and Jump.
+        let glide = |mode: f32| -> Vec<f32> {
+            let mut state = default_state("delay").unwrap();
+            state.values[20] = mode;
+            let mut p = Processor::new(&state).unwrap();
+            let (mut l, mut r) = input(0.5);
+            let half = n / 2;
+            p.process(&mut l[..half], &mut r[..half], sr);
+            p.set_value(0, 120.0);
+            p.process(&mut l[half..], &mut r[half..], sr);
+            l
+        };
+        let (repitch, fade, jump) = (glide(0.0), glide(1.0), glide(2.0));
+        assert!(repitch != jump && fade != jump && repitch != fade);
+    }
+
+    #[test]
+    fn reverb_tail_follows_decay_and_freeze_holds_it() {
+        let sr = 44_100u32;
+        let tail = |set: &[(usize, f32)]| -> Vec<f32> {
+            let mut state = default_state("reverb").unwrap();
+            state.values[1] = 100.0;
+            for &(i, v) in set {
+                state.values[i] = v;
+            }
+            let mut p = Processor::new(&state).unwrap();
+            let mut l = vec![0.0f32; sr as usize * 4];
+            let mut r = l.clone();
+            l[0] = 1.0;
+            r[0] = 1.0;
+            for (bl, br) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+                p.process(bl, br, sr);
+            }
+            l
+        };
+        let window = |x: &[f32], from: f32, to: f32| {
+            rms(&x[(from * 44_100.0) as usize..(to * 44_100.0) as usize])
+        };
+        let short = tail(&[(0, 1.0)]);
+        let long = tail(&[(0, 8.0)]);
+        assert!(short.iter().all(|x| x.abs() < 1.0));
+        // A 1 s decay loses about 60 dB by 1.5 s; an 8 s decay keeps ringing.
+        assert!(window(&short, 1.5, 2.0) < window(&short, 0.1, 0.3) * 0.01);
+        assert!(window(&long, 1.5, 2.0) > window(&long, 0.1, 0.3) * 0.05);
+        // Freeze (with input cut off after the impulse would be silent, so let it in).
+        let frozen = tail(&[(0, 1.0), (24, 1.0), (26, 0.0)]);
+        assert!(window(&frozen, 3.0, 4.0) > window(&frozen, 0.1, 0.3) * 0.3);
+    }
+
+    #[test]
+    fn device_panels_match_their_catalogs() {
         let catalog = include_str!("../../../docs/live12/devices.md");
         let table = |heading: &str| -> Vec<String> {
             let start = catalog.find(heading).unwrap_or_else(|| panic!("{heading}"));
@@ -4445,6 +4810,16 @@ mod tests {
             ("tension", "## 1l."),
             ("meld", "## 1b."),
             ("drumrack", "### 4b."),
+            ("autofilter", "## 2c."),
+            ("chorus", "## 2d."),
+            ("compressor", "## 2e."),
+            ("delay", "## 2f."),
+            ("eq8", "## 2g."),
+            ("glue", "## 2h."),
+            ("limiter", "## 2i."),
+            ("reverb", "## 2j."),
+            ("saturator", "## 2k."),
+            ("utility", "## 2l."),
         ];
         for (id, heading) in panels {
             let sections = panel_sections(id);
@@ -4468,7 +4843,7 @@ mod tests {
                 .iter()
                 .filter(|d| !panel_sections(d.id).is_empty())
                 .count(),
-            12
+            22
         );
     }
 
@@ -4960,16 +5335,17 @@ mod tests {
         let staged = run("externalaudio", &[(0, -6.0), (1, -6.0)], &tone);
         let ratio = rms(&staged) / rms(&tone);
         assert!((ratio - 0.25).abs() < 0.02, "staging ratio {ratio}");
-        // Utility DC offset and phase invert (catalog row completion).
+        // Utility DC filter and right-channel phase invert (catalog §2l Channel).
         let mut state = default_state("utility").unwrap();
-        state.values = vec![0.0, 0.0, 100.0, 100.0, 1.0];
+        state.values[3] = 1.0;
+        state.values[4] = 1.0;
         let mut p = Processor::new(&state).unwrap();
-        let mut l = vec![0.0f32; 100];
-        let mut r = vec![0.0f32; 100];
+        let mut l = vec![0.25f32; 44_100];
+        let mut r = vec![0.25f32; 44_100];
         p.process(&mut l, &mut r, 44_100);
-        // DC +0.25 on the left; right is inverted after the offset: -0.25.
-        assert!((l[50] - 0.25).abs() < 1e-6, "{}", l[50]);
-        assert!((r[50] + 0.25).abs() < 1e-6, "{}", r[50]);
+        // The blocker drains the constant offset; the right channel starts inverted.
+        assert!(l[44_099].abs() < 1e-3, "{}", l[44_099]);
+        assert!(r[0] < -0.2, "{}", r[0]);
     }
 
     #[test]
