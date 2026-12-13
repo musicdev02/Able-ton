@@ -1343,8 +1343,14 @@ fn meld_osc(
             let wobble = lfo_value * (m1 as f64 / 100.0) * 25.0;
             let mut sum = 0.0;
             let mut norm = 0.0;
+            // Voice weights taper Gaussianly with detune distance in
+            // cents (sigma widens with spacing), replacing the fixed
+            // linear taper: at wide spacing the edge voices sit
+            // further down the bell, at narrow spacing they're near
+            // unity. At spacing 0 all weights are 1 (unison identity).
+            let sigma = 60.0 + spacing * 2.0;
             for k in -3i32..=3 {
-                let wgt = 1.0 - (k.abs() as f64) * 0.12;
+                let wgt = (-0.5 * ((k as f64 * spacing) / sigma).powi(2)).exp();
                 let f = freq * 2f64.powf((k as f64 * spacing + wobble) / 1200.0);
                 sum += wgt * (TAU * f * t).sin();
                 norm += wgt;
@@ -8234,6 +8240,60 @@ mod tests {
         let rising = seq(100.0, 50.0, &|t| (TAU * 0.5 * t).sin(), 4410);
         let rising_still = seq(100.0, 50.0, &|_| 0.0, 4410);
         assert_ne!(rising, rising_still);
+    }
+
+    #[test]
+    fn meld_swarm_weight_shaping_behaves() {
+        // Measure per-voice amplitudes by correlating the rendered
+        // 1 s swarm against sines at each voice frequency. With
+        // Amount 0 (no wobble) and spacing 25c (m2=50), the edge
+        // voice (k=+3) should sit at ~0.79 of the center voice under
+        // the Gaussian taper (sigma = 60 + 2*spacing cents), not the
+        // old fixed linear taper value 0.64.
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        3,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let voice_amp = |v: &[f64], cents: f64| -> f64 {
+            let f = 440.0 * 2f64.powf(cents / 1200.0);
+            let s: f64 = v
+                .iter()
+                .enumerate()
+                .map(|(i, y)| y * (TAU * f * i as f64 / 44_100.0).sin())
+                .sum();
+            (2.0 * s / v.len() as f64).abs()
+        };
+        let at25 = seq(50.0, 44_100);
+        let ratio25 = voice_amp(&at25, 75.0) / voice_amp(&at25, 0.0).max(1e-9);
+        assert!(
+            (0.68..0.9).contains(&ratio25),
+            "swarm edge ratio at 25c spacing {ratio25}"
+        );
+        // At spacing 50c (m2=100) the edge voice (k=+3, 150c out)
+        // tapers further to ~0.64.
+        let at50 = seq(100.0, 44_100);
+        let ratio50 = voice_amp(&at50, 150.0) / voice_amp(&at50, 0.0).max(1e-9);
+        assert!(
+            (0.53..0.76).contains(&ratio50),
+            "swarm edge ratio at 50c spacing {ratio50}"
+        );
+        // Center voice dominates in both cases.
+        assert!(voice_amp(&at25, 0.0) > voice_amp(&at25, 75.0));
+        assert!(voice_amp(&at50, 0.0) > voice_amp(&at50, 150.0));
     }
 
     #[test]
