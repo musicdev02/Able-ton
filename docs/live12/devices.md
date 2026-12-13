@@ -372,6 +372,99 @@ Also fixed in this pass: Utility Width now applies a mid/side stage (0% is mono)
 EQ Eight runs one peaking biquad per band instead of a broadband tilt, and
 Auto Filter is a resonant biquad low-pass whose Resonance sets Q.
 
+## 2c. Auto Filter parameter catalog (manual §29.2, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Filter | Filter Type, Freq, Res, Morph, Slope | Low-pass, High-pass, Band-pass, Notch, Morph, DJ, Comb, Resampling, Notch + LP, Vowel; slopes 12/24 dB (Morph 6/12/24/48) | Response type, cutoff, resonance peak, type reshaping; DJ swaps Freq for a bipolar Control, Vowel swaps Freq/Res for Pitch/Formant | documented |
+| Drive | Drive, Circuit | SVF, DFM, MS2, PRD; Drive 0% = clean | Input gain before the filter and the analogue-style circuit model (circuits only for LP/HP/BP/Notch/Morph) | documented |
+| Envelope | Attack, Release, Hold, S&H, Envelope (amount) | amount is bipolar | Follower of the input level that moves the cutoff | documented |
+| LFO | Amt, Rate, Wave, Morph/Smooth, Phase/Spin, Offset, Steps/S&H | Sine, Triangle, Saw, Square, Ramp Up, Ramp Down, Wander, S&H | Periodic cutoff modulation with stereo phase or rate spread | documented |
+| Global | Clip, Output, Dry/Wet | not stated | Output soft clip, level and blend | documented |
+| Sidechain | External, Source, Tap point, Mix, SC Gain, Listen, SC Filter (Type, Freq, Q, Gain) | Pre FX, Post FX, Post Mixer | Lets another track drive the envelope follower | documented |
+
+## 2d. Chorus-Ensemble parameter catalog (manual §29.8, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Mode | Chorus, Ensemble, Vibrato | three buttons | Two modulated taps, three-tap ensemble, or pitch vibrato without dry signal | documented |
+| Modulation | Rate, Amount, Shape, Offset | Shape 0% sine..100% triangle; Offset 180° = opposite | Speed and depth of the delay-time sweep; Shape and Offset only in Vibrato | documented |
+| Chorus | Delay Time, Taps | Auto or fixed; one or two taps | Base delay of the taps in Chorus mode | documented |
+| Feedback | Feedback, Invert | not stated | Signal fed back into the delay lines, optionally phase-inverted (off in Vibrato) | documented |
+| Global | High-Pass, Width, Warmth, Output, Dry/Wet | High-Pass 20 Hz..2 kHz; Width 0..200% | Keeps lows unmodulated, stereo spread, mild colour, level and blend | documented |
+
+## 2e. Compressor parameter catalog (manual §29.9, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Dynamics | Threshold, Ratio, Knee | Ratio 1 = no compression; Knee 0 dB = hard | Level where gain reduction starts, its strength and the width of the transition | documented |
+| Timing | Attack, Release, Auto Release, Lookahead | Lookahead 0, 1 or 10 ms | How fast reduction engages and recovers | documented |
+| Detection | Peak, RMS, Expand; Lin/Log | three modes | Level detector type (Expand turns it into an upward expander) and envelope curve | documented |
+| Output | Out, Makeup, Dry/Wet | Dry/Wet 0% = bypass | Output level, automatic level compensation, parallel blend | documented |
+| Sidechain | Sidechain, Source, Gain, Dry/Wet, EQ (type, Freq, Q), Listen | not stated | External or filtered trigger | documented |
+
+## 2f. Delay parameter catalog (manual §29.11, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Time | Sync/Time, beat buttons, Time, Offset, Link | Time 1 ms..5 s; beat buttons in sixteenths | Per-channel delay time, free or tempo-synced, with swing offset; Link ties L and R | documented |
+| Feedback | Feedback, Freeze, Ping Pong | not stated | Repeats, endless buffer loop, alternating sides | documented |
+| Filter | Filter, Freq, Width | band-pass | Band-pass inside the feedback path | documented |
+| LFO | Delay, Filter, Rate, Wave, Morph | Sine, Triangle, Ramp Up, Ramp Down, Square, S&H, Wander | Modulates the delay time and filter frequency | documented |
+| Global | Smoothing, Dry/Wet | Repitch (default), Fade, Jump | How time changes are heard; blend | documented |
+
+## 2g. EQ Eight parameter catalog (manual §29.15, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Bands | On, Type, Freq, Gain, Q (per band, eight bands) | Low cut 48/12, Low shelf, Peak, Notch, High shelf, High cut 12/48 | Each band shapes one region; cuts and notch have no Gain | documented |
+| Mode | Stereo, L/R, M/S, Edit | three modes | Process both channels alike, or each side/mid separately | documented |
+| Global | Adaptive Q, Scale, Gain, Analyze, Audition, Oversampling | not stated | Q follows gain, scales every band gain, output level, spectrum display | documented |
+
+## 2h. Glue Compressor parameter catalog (manual §29.21, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Dynamics | Threshold, Ratio, Range | Range 0 dB = no compression | Start level, strength (knee hardens with ratio), deepest reduction allowed | documented |
+| Timing | Attack, Release | Attack in ms; Release in s or A (Auto) | Bus-compressor style timing | documented |
+| Output | Makeup, Soft clip, Dry/Wet | Soft clip caps near -0.5 dB | Level, fixed output clipper, blend | documented |
+| Sidechain | Sidechain, Source, Gain, Dry/Wet, EQ, Listen | not stated | External or filtered trigger | documented |
+
+## 2i. Limiter parameter catalog (manual §29.24, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Level | Input Gain, Ceiling, Maximize | Maximize turns Ceiling into Threshold and Gain into Output | Gain before limiting and the output peak bound | documented |
+| Timing | Release, Auto, Lookahead | Lookahead 1.5, 3 or 6 ms | Recovery speed; look-ahead adds latency | documented |
+| Mode | Ceiling Mode, Routing, Link | Standard, Soft Clip, True Peak; L/R, M/S; Link 0..100% | Ceiling behaviour, channel pair, shared gain reduction | documented |
+
+## 2j. Reverb parameter catalog (manual §29.32, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Input | Lo Cut, Hi Cut (on, frequency, width) | each switchable | Filters the signal before the room | documented |
+| Early | Spin (on, Amount, Rate), Shape | not stated | Modulated first reflections and how they blend into the tail | documented |
+| Diffusion | High shelf, Low shelf, Diffusion, Scale, Chorus (Amount, Rate) | shelves switchable | Frequency-dependent decay, density and coarseness of the tail | documented |
+| Global | Predelay, Size, Decay, Smooth, Freeze, Flat, Cut, Stereo, Density | Smooth None/Slow/Fast; Stereo up to 120° | Room size and 60 dB decay time, infinite hold, width and CPU quality | documented |
+| Output | Reflect, Diffuse, Dry/Wet | not stated | Levels of early and late parts, blend | documented |
+
+## 2k. Saturator parameter catalog (manual §29.34, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Shaper | Drive, Type, Base | Analog Clip, Soft Sine, Bass Shaper, Medium Curve, Hard Curve, Sinoid Fold, Digital Clip, Waveshaper; Base 0..-50 dB (Bass Shaper) | Input gain into the chosen transfer curve | documented |
+| Color | Color, Amt Lo, Amt Hi, Frequency, Width | Amt bipolar | Pre-shaper tilt filters that change what saturates | documented |
+| Waveshaper | Drive, Curve, Depth, Linear, Damp, Period | percent | Parametric curve, only with the Waveshaper type | documented |
+| Output | Output, Soft Clip, Dry/Wet | clip off/soft/hard | Level after the curve, optional output clip, blend | documented |
+
+## 2l. Utility parameter catalog (manual §29.40, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Channel | Phase L, Phase R, Channel Mode, Mute, DC | Left, Right (Stereo, Swap `inferred`) | Polarity flips, which input channel is used, silence, DC filter | documented |
+| Stereo | Width (or Mid/Side), Mono, Bass Mono, Bass Freq | Width 0% mono, above 100% wider; Bass Freq 50..500 Hz | Image width, full mono, mono below a frequency | documented |
+| Level | Gain, Balance | Gain -inf..+35 dB | Level and left/right balance | documented |
+
 ## 3. MIDI effects (chapter 30)
 
 | Device | Tag |
