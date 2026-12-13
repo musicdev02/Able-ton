@@ -841,6 +841,8 @@ enum Voice {
         a_fx2_amt: f32,
         b_fx2_type: u8,
         b_fx2_amt: f32,
+        a_fmacro2: f32,
+        b_fmacro2: f32,
     },
 }
 
@@ -1009,6 +1011,8 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             a_fx2_amt: value(98).clamp(0.0, 100.0) / 100.0,
             b_fx2_type: value(99).round().clamp(0.0, 3.0) as u8,
             b_fx2_amt: value(100).clamp(0.0, 100.0) / 100.0,
+            a_fmacro2: value(101).clamp(0.0, 100.0) / 100.0,
+            b_fmacro2: value(102).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1427,7 +1431,12 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
 /// (feedforward), 6 Comb− (feedback), 7 EQ Peak, 8 EQ Notch, 9 OSR BP,
 /// 10 LP Crunch, 11 LP Switched Res, 12 Filther, 13 Redux resampling,
 /// 14 Vowel formant morph, 15 Plate Resonator, 16 Membrane Resonator.
-/// `morph` is the morph/Q macro (0..1); `drive_db` pre-saturates SVF/MS2.
+/// `morph` is the morph/Q macro (0..1); `drive_db` pre-saturates SVF/MS2;
+/// `macro2` is the per-type second macro (0..1, 0.5 = neutral/v1 sound):
+/// SVF/OSR resonance, MS2 feedback, Phaser sweep rate, Comb+ feedback,
+/// Comb- damping, EQ/Vowel Q factor, LP Crunch input gain, Switched-Res
+/// feedback, Filther diode threshold, Redux rate factor, Plate/Membrane
+/// mode-decay tilt.
 /// Plate/Membrane modal ratios for the 32-mode resonator banks
 /// (manual §31.8.9 counts 32 modes). The first 8 ratios are the v1
 /// bank values (preserved so low modes render as before); modes 9–32
@@ -1459,6 +1468,7 @@ fn meld_filter(
     cutoff: f32,
     morph: f32,
     drive_db: f32,
+    macro2: f32,
     sr: f64,
     t: f64,
     svf: &mut [f32; 2],
@@ -1483,7 +1493,7 @@ fn meld_filter(
             let input = saturate(x);
             let f =
                 (2.0 * (std::f64::consts::PI * cutoff as f64 / sr).sin()).clamp(0.01, 1.8) as f32;
-            let r = 0.6f32;
+            let r = (1.2 - macro2 * 1.2).clamp(0.02, 0.99);
             svf[0] += f * svf[1];
             let hp = input - svf[0] - svf[1] * r;
             svf[1] += f * hp;
@@ -1498,19 +1508,26 @@ fn meld_filter(
         }
         2 => {
             let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
-            let sat = saturate(x * drive_g.max(1.0));
+            let fb = ((macro2 - 0.5) * 1.6).clamp(-0.8, 0.8);
+            let sat = saturate((x + eq[0] * fb) * drive_g.max(1.0));
             svf[0] += (a as f32) * (sat - svf[0]);
-            (svf[0] * 1.5).tanh()
+            let out = (svf[0] * 1.5).tanh();
+            eq[0] = out;
+            out
         }
         3 => {
             let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
-            let sat = saturate(x * drive_g.max(1.0));
+            let fb = ((macro2 - 0.5) * 1.6).clamp(-0.8, 0.8);
+            let sat = saturate((x + eq[0] * fb) * drive_g.max(1.0));
             svf[0] += (a as f32) * (sat - svf[0]);
-            sat - svf[0]
+            let out = sat - svf[0];
+            eq[0] = out;
+            out
         }
         4 => {
             // Six-stage phaser, coefficient swept slowly, morph = feedback.
-            let sweep = 1.0 + 0.3 * (TAU * 0.5 * t).sin();
+            let sweep_rate = 0.5 * (2.0 * macro2).powi(2);
+            let sweep = 1.0 + 0.3 * (TAU * sweep_rate as f64 * t).sin();
             let c = (-TAU * (cutoff as f64 * sweep) / sr).exp() as f32;
             let feedback = morph.clamp(0.0, 1.0) * 0.7;
             let mut signal = x + eq[0] * feedback;
@@ -1529,17 +1546,25 @@ fn meld_filter(
             let at = comb_pos % comb.len();
             if kind == 5 {
                 let y = x + comb[at] * morph;
-                comb[at] = x;
+                let fb = ((macro2 - 0.5) * 1.4).clamp(-0.7, 0.7);
+                comb[at] = x + y * fb;
                 y
             } else {
                 let y = x + comb[at] * morph;
-                comb[at] = y;
+                let damp = ((macro2 - 0.5) * 2.0).clamp(0.0, 1.0);
+                if damp <= 0.0 {
+                    comb[at] = y;
+                } else {
+                    let ca = 1.0 - damp * 0.9;
+                    svf[0] += ca * (y - svf[0]);
+                    comb[at] = svf[0];
+                }
                 y
             }
         }
         7 | 8 => {
             let w = TAU * cutoff as f64 / sr;
-            let q = (0.5 + morph as f64 * 3.5).max(0.1);
+            let q = (0.5 + morph as f64 * 3.5).max(0.1) * (0.25 + macro2 as f64 * 1.5);
             let (b0, b1, b2, a1, a2) = if kind == 7 {
                 let gain_db = (morph as f64 - 0.5) * 24.0;
                 let big_a = 10f64.powf(gain_db / 40.0);
@@ -1586,7 +1611,7 @@ fn meld_filter(
             let input = saturate(x);
             let f =
                 (2.0 * (std::f64::consts::PI * cutoff as f64 / sr).sin()).clamp(0.01, 1.8) as f32;
-            let r = 0.6f32;
+            let r = (1.2 - macro2 * 1.2).clamp(0.02, 0.99);
             svf[0] += f * svf[1];
             let hp = input - svf[0] - svf[1] * r;
             svf[1] += f * hp;
@@ -1597,7 +1622,7 @@ fn meld_filter(
             // LP Crunch: low-pass whose own distortion feeds back into itself.
             let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
             let fb = morph.clamp(0.0, 1.0) * 0.9;
-            let driven = (x * drive_g.max(1.0) + svf[0] * fb).tanh();
+            let driven = (x * (0.5 + macro2) * drive_g.max(1.0) + svf[0] * fb).tanh();
             svf[0] += a as f32 * (driven - svf[0]);
             svf[0]
         }
@@ -1611,13 +1636,16 @@ fn meld_filter(
                 comb[0] = x;
             }
             let held = if comb.is_empty() { x } else { comb[0] };
+            let fb = ((macro2 - 0.5) * 1.4).clamp(-0.7, 0.7);
+            let held = held + svf[0] * fb;
             let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
             svf[0] += a as f32 * (held - svf[0]);
             svf[0]
         }
         12 => {
             // Filther: hard diode clip at the input, soft saturation out.
-            let hard = (x * drive_g.max(1.0)).clamp(-0.7, 0.7) / 0.7;
+            let thresh = (0.7 * (1.5 - macro2)).clamp(0.1, 1.2);
+            let hard = (x * drive_g.max(1.0)).clamp(-thresh, thresh) / thresh;
             let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
             svf[0] += a as f32 * (hard - svf[0]);
             (svf[0] * 1.5).tanh()
@@ -1625,7 +1653,9 @@ fn meld_filter(
         13 => {
             // Redux filter: sample-rate reduction (rate from Cutoff) plus
             // bit crushing (depth from Morph), blended by fixed half.
-            let period = ((sr / cutoff.max(100.0) as f64).round() as usize).max(1);
+            let period = ((sr / (cutoff.max(100.0) as f64 * (0.25 + macro2 as f64 * 1.5))).round()
+                as usize)
+                .max(1);
             if comb_pos.is_multiple_of(period) {
                 comb[0] = x;
             }
@@ -1655,7 +1685,7 @@ fn meld_filter(
             let peak = |input: f32, freq: f32, state: &mut [f32; 4]| -> f32 {
                 let w = TAU * freq as f64 / sr;
                 let big_a = 10f64.powf(9.0 / 40.0);
-                let alpha = w.sin() / 2.0;
+                let alpha = w.sin() / (2.0 * (0.25 + macro2 as f64 * 1.5));
                 let cos_w = w.cos();
                 let a0 = 1.0 + alpha / big_a;
                 let nb0 = ((1.0 + alpha * big_a) / a0) as f32;
@@ -1700,7 +1730,11 @@ fn meld_filter(
                 state[0] = x;
                 state[3] = state[2];
                 state[2] = y;
-                sum += y / (mode as f32 + 1.0);
+                sum += if macro2 == 0.5 {
+                    y / (mode as f32 + 1.0)
+                } else {
+                    y / (mode as f32 + 1.0).powf(0.5 + macro2)
+                };
             }
             sum * 0.5
         }
@@ -2132,6 +2166,8 @@ fn render_notes(
                     a_fx2_amt,
                     b_fx2_type,
                     b_fx2_amt,
+                    a_fmacro2,
+                    b_fmacro2,
                     ..
                 } => {
                     // Legato (Mono): envelopes/LFOs/oscillator phase run
@@ -2621,6 +2657,7 @@ fn render_notes(
                             a_cut_eff,
                             a_morph_x,
                             a_fdrive,
+                            a_fmacro2,
                             sr,
                             ta,
                             &mut meld_svf_a[vi],
@@ -2637,6 +2674,7 @@ fn render_notes(
                             b_cut_eff,
                             b_morph_x,
                             b_fdrive,
+                            b_fmacro2,
                             sr,
                             tb,
                             &mut meld_svf_b[vi],
@@ -6124,6 +6162,84 @@ mod tests {
         let b_alt = build(&[(54, 7.0), (29, 100.0), (9, 0.0), (4, -35.0)]);
         let b_sine = build(&[(54, 0.0), (29, 100.0), (9, 0.0), (4, -35.0)]);
         assert_ne!(b_alt.left, b_sine.left);
+    }
+
+    #[test]
+    fn meld_filter_macro2_per_type_behaves() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |ftype: f32, macro2: f32, secs: f64, cutoff: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[19] = 4000.0;
+            state.values[33] = ftype;
+            state.values[10] = cutoff;
+            state.values[101] = macro2;
+            set.add_device(track, state).unwrap();
+            render_set(&set, secs, 44_100)
+        };
+        // Every active filter type responds to Macro2: extremes differ
+        // from each other (Comb- damping is neutral in its lower half,
+        // so there the 100 end must differ from the neutral 50).
+        for kind in 1..=16u32 {
+            let lo = build(kind as f32, 0.0, 0.5, 1000.0);
+            let mid = build(kind as f32, 50.0, 0.5, 1000.0);
+            let hi = build(kind as f32, 100.0, 0.5, 1000.0);
+            for m in [&lo, &mid, &hi] {
+                assert!(
+                    m.peak() > 0.02,
+                    "kind {kind} should sound, peak {}",
+                    m.peak()
+                );
+                assert!(m.left.iter().all(|x| x.is_finite()), "kind {kind} finite");
+            }
+            if kind == 6 {
+                assert_ne!(hi.left, mid.left, "kind 6 damp at 100 differs");
+            } else {
+                assert_ne!(lo.left, hi.left, "kind {kind} macro2 extremes differ");
+            }
+        }
+        // Comb macros at the resonant cutoff (440 Hz = the note pitch,
+        // delay = one period): Comb+ positive Feedback boosts the
+        // steady-state level vs neutral; Comb- full Damp reduces the
+        // resonant build-up vs neutral.
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        let fb_on = build(5.0, 100.0, 0.5, 440.0);
+        let fb_off = build(5.0, 50.0, 0.5, 440.0);
+        assert!(
+            rms(&fb_on, 0.3, 0.5) > rms(&fb_off, 0.3, 0.5) * 1.04,
+            "comb+ fb rms {} neutral {}",
+            rms(&fb_on, 0.3, 0.5),
+            rms(&fb_off, 0.3, 0.5)
+        );
+        let damp_on = build(6.0, 100.0, 0.5, 440.0);
+        let damp_off = build(6.0, 50.0, 0.5, 440.0);
+        assert_ne!(damp_on.left, damp_off.left);
+        assert!(
+            rms(&damp_on, 0.3, 0.5) < rms(&damp_off, 0.3, 0.5) * 0.98,
+            "comb- damp rms {} neutral {}",
+            rms(&damp_on, 0.3, 0.5),
+            rms(&damp_off, 0.3, 0.5)
+        );
     }
 
     #[test]

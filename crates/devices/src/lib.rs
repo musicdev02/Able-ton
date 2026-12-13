@@ -464,6 +464,8 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("A LFO FX2 Amt", "%", 0.0, 100.0, 100.0),
     p("B LFO FX2 Type", "", 0.0, 3.0, 0.0),
     p("B LFO FX2 Amt", "%", 0.0, 100.0, 100.0),
+    p("A Filter Macro2", "%", 0.0, 100.0, 50.0),
+    p("B Filter Macro2", "%", 0.0, 100.0, 50.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[
