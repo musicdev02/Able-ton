@@ -1459,15 +1459,17 @@ fn meld_osc(
             (phase + index * (TAU * freq * ratio * t).sin()).sin()
         }
         18 => {
-            // Tarp: viscous smear — the sine through a one-pole lag whose
-            // time constant grows with Decay (analytic magnitude/phase),
-            // plus Tone-scaled grit noise.
+            // Tarp: viscous smear — true stateful one-pole lag (per-voice
+            // state in fb_state) whose time constant grows with Decay
+            // (0.5 ms..25 ms log), plus Tone-scaled grit noise. The
+            // lag accumulates from zero at note start (real attack
+            // smear), replacing the previous analytic steady-state
+            // magnitude/phase approximation.
             let tau = 0.0005 * 50f64.powf(m1 as f64 / 100.0);
-            let w = TAU * freq * tau;
-            let mag = 1.0 / (1.0 + w * w).sqrt();
-            let lag = w.atan();
+            let coeff = 1.0 - (-1.0 / (tau * sr).max(1.0)).exp();
+            *fb_state += coeff * (phase.sin() - *fb_state);
             let idx = (t * sr).round() as i64;
-            mag * (phase - lag).sin() * (1.0 - (m2 as f64 / 100.0) * 0.3)
+            *fb_state * (1.0 - (m2 as f64 / 100.0) * 0.3)
                 + noise_at(idx) * (m2 as f64 / 100.0) * 0.2
         }
         19 => {
@@ -7341,6 +7343,94 @@ mod tests {
         assert_ne!(at100.left, build(50.0).left);
         assert!(at100.peak() > 0.02);
         assert!(at100.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn meld_tarp_and_extratone_refinements_behave() {
+        // Tarp (18): stateful one-pole lag smears the attack — carried
+        // state differs from reset-per-sample, and early energy is
+        // below the raw sine's because the lag starts from zero.
+        let seq = |kind: u8, m1: f32, m2: f32, carried: bool, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let mut st = if carried { state } else { 0.0 };
+                    let y = meld_osc(
+                        kind,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut st,
+                    );
+                    if carried {
+                        state = st;
+                    }
+                    y
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        let tarp_carried = seq(18, 50.0, 0.0, true, 4410);
+        let tarp_fresh = seq(18, 50.0, 0.0, false, 4410);
+        assert_ne!(tarp_carried, tarp_fresh);
+        // First 10 ms: smeared attack carries far less energy than a
+        // plain sine at the same pitch.
+        let sine10: Vec<f64> = (0..441)
+            .map(|i| (TAU * 440.0 * i as f64 / 44_100.0).sin())
+            .collect();
+        assert!(
+            rms(&tarp_carried[..441]) < rms(&sine10) * 0.7,
+            "tarp attack rms {} sine {}",
+            rms(&tarp_carried[..441]),
+            rms(&sine10)
+        );
+        // Fully decayed lag (m1=0, tau 0.5 ms) tracks the sine closely
+        // after the first few ms: late-window RMS near sine's scaled
+        // by the steady-state magnitude (~0.59 at 440 Hz, tau 0.5 ms).
+        let tarp_fast = seq(18, 0.0, 0.0, true, 4410);
+        let late_ratio = rms(&tarp_fast[2205..]) / rms(&sine10).max(1e-9);
+        assert!(
+            (0.4..0.8).contains(&late_ratio),
+            "tarp fast late ratio {late_ratio}"
+        );
+        assert!(tarp_carried.iter().all(|y| y.is_finite()));
+        // Extratone (19): pitch envelope integral — instantaneous
+        // pitch starts at mult*(1+amt) and decays to mult. At
+        // mult=1 (m1=50), amt=1 (m2=100): early crossings (first
+        // 20 ms, avg freq ~2x decaying) far exceed late crossings
+        // (after 300 ms, settled at 440 Hz).
+        let extra = seq(19, 50.0, 100.0, true, 14_700);
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let early = crossings(&extra[..882]);
+        let late = crossings(&extra[13_230..14_112]);
+        assert!(
+            early > late * 3 / 2,
+            "extratone early crossings {early} late {late}"
+        );
+        // With env amount 0, Extratone is a plain sine at mult pitch.
+        let extra_flat = seq(19, 50.0, 0.0, true, 4410);
+        let sine_seq: Vec<f64> = (0..4410)
+            .map(|i| (TAU * 440.0 * i as f64 / 44_100.0).sin())
+            .collect();
+        let max_diff = extra_flat
+            .iter()
+            .zip(sine_seq.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-9, "extratone flat max diff {max_diff}");
+        // Pitch macro: m1=75 -> mult 2.0 doubles the settled rate.
+        let extra_oct = seq(19, 75.0, 0.0, true, 4410);
+        assert!(
+            crossings(&extra_oct[2205..]) > crossings(&extra_flat[2205..]) * 3 / 2,
+            "extratone octave crossings {} vs {}",
+            crossings(&extra_oct[2205..]),
+            crossings(&extra_flat[2205..])
+        );
     }
 
     #[test]
