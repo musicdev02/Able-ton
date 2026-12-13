@@ -1660,7 +1660,11 @@ fn meld_osc(
             // and Noisy Shapes) for both modulator and carrier. A
             // dedicated modulator-ratio macro does not exist in the
             // two-macro layout, so ratio stays 1.0 (recorded gap).
-            let index = (m1 as f64 / 100.0) * 10.0;
+            // Amount uses the same square curve as Harmonic FM
+            // (index = 10*amt^2, and fold drive follows that index):
+            // endpoints 0/10 unchanged, Amt 50 now index 2.5.
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let index = 10.0 * amt * amt;
             let shape = (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let pulse = (0.5 - 0.3 * shape * shape).clamp(0.05, 0.95);
             let modulator = basic_wave(shape, pulse, phase, frac);
@@ -7532,6 +7536,79 @@ mod tests {
             .iter()
             .all(|y| y.is_finite() && y.abs() <= 1.0));
         assert_ne!(folded_square, square);
+    }
+
+    #[test]
+    fn meld_foldfm_amount_curve_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        15,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let fund_mag = |v: &[f64]| -> f64 {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (i, y) in v.iter().enumerate() {
+                let ph = TAU * 440.0 * i as f64 / 44_100.0;
+                re += y * ph.cos();
+                im += y * ph.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / v.len() as f64
+        };
+
+        // Sine shape, Ratio-1 modulator: square Amount curve gives
+        // Amt 25 -> index 0.625 (still 440 crossings/s, fundamental
+        // ~0.90; linear index 2.5 gave 880 crossings/s, ~0.46) and
+        // Amt 50 -> index 2.5 (880 crossings/s, ~0.46; linear index
+        // 5 gave ~4400 crossings/s, ~0.09).
+        let amt25 = seq(25.0, 0.0, 44_100);
+        let c25 = crossings(&amt25);
+        assert!((430..450).contains(&c25), "fold amount25 crossings {c25}");
+        let f25 = fund_mag(&amt25);
+        assert!(
+            (0.87..0.93).contains(&f25),
+            "fold amount25 fundamental {f25}"
+        );
+
+        let amt50 = seq(50.0, 0.0, 44_100);
+        let c50 = crossings(&amt50);
+        assert!((850..910).contains(&c50), "fold amount50 crossings {c50}");
+        let f50 = fund_mag(&amt50);
+        assert!(
+            (0.43..0.49).contains(&f50),
+            "fold amount50 fundamental {f50}"
+        );
+
+        // Amt 0 identity and Amt 100 endpoint remain bounded and
+        // much denser in crossings than the midpoint.
+        let flat = seq(0.0, 0.0, 4_410);
+        let max_diff = flat
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_diff < 1e-9,
+            "fold amount curve flat identity {max_diff}"
+        );
+        let full = seq(100.0, 0.0, 44_100);
+        assert!(full.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert!(crossings(&full) > c50 * 4, "fold full crossings");
+        assert_ne!(full, amt50);
     }
 
     #[test]
