@@ -88,6 +88,12 @@ pub enum Action {
     CycleRouting {
         output: bool,
     },
+    /// Open (or close) the input or output routing choice list.
+    OpenRouting {
+        output: bool,
+    },
+    /// Pick entry `n` of the open routing choice list.
+    PickRouting(u8),
     CycleLibraryPack,
     CycleLibraryTag,
     ToggleFilterView,
@@ -152,7 +158,7 @@ impl Action {
             DragClipTo { .. } => c::CLIP_START,
             SetDeviceParamDrag { .. } => c::DEVICE_PARAM,
             ToggleCapture => c::AUTOMATION_CAPTURE,
-            CycleRouting { .. } => c::TRACK_ROUTE,
+            CycleRouting { .. } | OpenRouting { .. } | PickRouting(_) => c::TRACK_ROUTE,
             CycleLibraryPack | CycleLibraryTag | ToggleFilterView | ToggleTagEditor
             | SelectLibraryPack(_) | SelectLibraryTag(_) | BeginTagEdit | RemoveTagOverride(_) => {
                 c::VIEW_BROWSER
@@ -465,6 +471,8 @@ mod tests {
             },
             Action::ToggleCapture,
             Action::CycleRouting { output: true },
+            Action::OpenRouting { output: true },
+            Action::PickRouting(0),
             Action::CycleLibraryPack,
             Action::CycleLibraryTag,
             Action::ToggleFilterView,

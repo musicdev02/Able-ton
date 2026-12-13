@@ -172,6 +172,24 @@ pub fn tree(shell: &Shell) -> Node {
         root = root.child(settings);
     }
 
+    if let (Some(output), Some(track)) =
+        (shell.routing_menu, state.tracks.get(shell.selected_track))
+    {
+        let (label, current) = if output {
+            ("Output Type", &track.output)
+        } else {
+            ("Input Type", &track.input)
+        };
+        root = root.child(
+            Node::new(Role::List, label).children(
+                shell
+                    .routing_options(output)
+                    .into_iter()
+                    .map(|o| Node::new(Role::ListItem, o.clone()).selected(&o == current)),
+            ),
+        );
+    }
+
     if shell.browser_open {
         let mut browser = Node::new(Role::Group, "Browser")
             .child(Node::new(Role::TextField, "Search").value(""))

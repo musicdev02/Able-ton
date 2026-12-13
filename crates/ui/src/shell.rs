@@ -75,6 +75,8 @@ pub struct Shell {
     pub dirty: bool,
     pub transport: Transport,
     pub settings_open: bool,
+    /// The open routing choice list: `Some(true)` for Output, `Some(false)` for Input.
+    pub routing_menu: Option<bool>,
     pub show_sends: bool,
     pub show_device_slots: bool,
     pub focus: Option<FocusArea>,
@@ -122,6 +124,7 @@ impl Shell {
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
             settings_open: false,
+            routing_menu: None,
             show_sends: true,
             show_device_slots: true,
             focus: None,
@@ -515,9 +518,93 @@ impl Shell {
 
         self.draw_status_bar(p, r.status_bar);
 
+        if let (Some(output), true) = (self.routing_menu, self.detail_open) {
+            self.draw_routing_menu(p, r.detail, output);
+        }
+
         if self.settings_open {
             self.draw_settings(p, r.window);
         }
+    }
+
+    fn draw_routing_menu(&self, p: &Painter, detail: Rect, output: bool) {
+        let c = &self.theme.palette;
+        let m = &self.theme.metrics;
+        let options = self.routing_options(output);
+        let current = self
+            .set
+            .state()
+            .tracks
+            .get(self.selected_track)
+            .map(|t| {
+                if output {
+                    t.output.clone()
+                } else {
+                    t.input.clone()
+                }
+            })
+            .unwrap_or_default();
+        let rects = routing_menu_rects(detail, output, options.len());
+        if let (Some(first), Some(last)) = (rects.first(), rects.last()) {
+            let frame = first.union(*last).expand(1.0);
+            p.rect_filled(frame, 2.0, c.panel);
+            p.rect_stroke(
+                frame,
+                2.0,
+                Stroke::new(1.0_f32, c.line_strong),
+                egui::StrokeKind::Outside,
+            );
+        }
+        for (rect, option) in rects.iter().zip(&options) {
+            let chosen = *option == current;
+            if chosen {
+                p.rect_filled(*rect, 0.0, c.accent);
+            }
+            p.text(
+                rect.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                option,
+                FontId::proportional(m.font_small),
+                if chosen { c.chrome } else { c.text },
+            );
+        }
+    }
+
+    /// The routing choices for the selected track: inputs by track kind, or
+    /// Master, None and each return track.
+    pub fn routing_options(&self, output: bool) -> Vec<String> {
+        let state = self.set.state();
+        let Some(track) = state.tracks.get(self.selected_track) else {
+            return Vec::new();
+        };
+        let names: &[&str] = match (output, track.kind) {
+            (true, _) => &["Master", "None"],
+            (false, ableton_model::TrackKind::Audio) => &["None", "Ext-In", "Ext-In-1", "Ext-In-2"],
+            (false, ableton_model::TrackKind::Midi) => &["None", "All-Ins", "MIDI-In-1"],
+            (false, _) => &["None"],
+        };
+        let mut options: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        if output {
+            let returns = state
+                .tracks
+                .iter()
+                .filter(|t| t.kind == ableton_model::TrackKind::Return)
+                .count();
+            options.extend((1..=returns).map(|i| format!("Return-{i}")));
+        }
+        options
+    }
+
+    fn route_selected(&mut self, output: bool, choice: &str) {
+        let Some(track) = self.set.state().tracks.get(self.selected_track) else {
+            return;
+        };
+        let arg = if output {
+            format!("{} {} {choice}", track.id, track.input)
+        } else {
+            format!("{} {choice} {}", track.id, track.output)
+        };
+        self.run_model(ableton_commands::id::TRACK_ROUTE, Some(&arg));
     }
 
     pub fn settings_rows(&self) -> Vec<(String, String, Action)> {
@@ -907,6 +994,7 @@ impl Shell {
             }
             Action::CloseDialog => {
                 self.settings_open = false;
+                self.routing_menu = None;
                 self.info_text = "Dialog closed.".to_string();
             }
             Action::ToggleTheme => {
@@ -1371,54 +1459,38 @@ impl Shell {
                 self.info_text = format!("Track {} selected.", track + 1);
             }
             Action::CycleRouting { output } => {
-                let state = self.set.state();
-                match state.tracks.get(self.selected_track) {
-                    Some(track) => {
-                        let track_id = track.id;
-                        let kind = track.kind;
-                        let (input, out) = (track.input.clone(), track.output.clone());
-                        let inputs: Vec<String> = match kind {
-                            ableton_model::TrackKind::Audio => {
-                                ["None", "Ext-In", "Ext-In-1", "Ext-In-2"]
-                                    .iter()
-                                    .map(|s| s.to_string())
-                                    .collect()
-                            }
-                            ableton_model::TrackKind::Midi => ["None", "All-Ins", "MIDI-In-1"]
-                                .iter()
-                                .map(|s| s.to_string())
-                                .collect(),
-                            _ => vec!["None".to_string()],
-                        };
-                        let mut outputs = vec!["Master".to_string(), "None".to_string()];
-                        for (i, t) in state
-                            .tracks
-                            .iter()
-                            .filter(|t| t.kind == ableton_model::TrackKind::Return)
-                            .enumerate()
-                        {
-                            let _ = t;
-                            outputs.push(format!("Return-{}", i + 1));
-                        }
-                        let next = |options: &[String], current: &str| -> String {
-                            let at = options
-                                .iter()
-                                .position(|o| o == current)
-                                .unwrap_or(usize::MAX);
-                            if at == usize::MAX {
-                                options[0].clone()
-                            } else {
-                                options[(at + 1) % options.len()].clone()
-                            }
-                        };
-                        let arg = if output {
-                            format!("{track_id} {input} {}", next(&outputs, &out))
-                        } else {
-                            format!("{track_id} {} {out}", next(&inputs, &input))
-                        };
-                        self.run_model(ableton_commands::id::TRACK_ROUTE, Some(&arg));
-                    }
-                    None => self.info_text = "No track selected for routing.".to_string(),
+                let options = self.routing_options(output);
+                let Some(track) = self.set.state().tracks.get(self.selected_track) else {
+                    self.info_text = "No track selected for routing.".to_string();
+                    return;
+                };
+                let current = if output { &track.output } else { &track.input };
+                let next = options
+                    .iter()
+                    .position(|o| o == current)
+                    .map_or(0, |at| (at + 1) % options.len());
+                self.route_selected(output, &options[next]);
+            }
+            Action::OpenRouting { output } => {
+                if self.set.state().tracks.get(self.selected_track).is_none() {
+                    self.info_text = "No track selected for routing.".to_string();
+                    return;
+                }
+                self.routing_menu = (self.routing_menu != Some(output)).then_some(output);
+                self.info_text = if output {
+                    "Output Type. Pick a destination; Esc closes."
+                } else {
+                    "Input Type. Pick a source; Esc closes."
+                }
+                .to_string();
+            }
+            Action::PickRouting(index) => {
+                let Some(output) = self.routing_menu.take() else {
+                    return;
+                };
+                if let Some(choice) = self.routing_options(output).get(index as usize) {
+                    let choice = choice.clone();
+                    self.route_selected(output, &choice);
                 }
             }
             Action::LaunchSelected => {
@@ -1830,14 +1902,14 @@ impl Shell {
                     Pos2::new(r.detail.right() - 252.0, r.detail.top() + 5.0),
                     Vec2::new(120.0, 20.0),
                 ),
-                action: Action::CycleRouting { output: false },
+                action: Action::OpenRouting { output: false },
             });
             out.push(Hit {
                 rect: Rect::from_min_size(
                     Pos2::new(r.detail.right() - 132.0, r.detail.top() + 5.0),
                     Vec2::new(120.0, 20.0),
                 ),
-                action: Action::CycleRouting { output: true },
+                action: Action::OpenRouting { output: true },
             });
         }
 
@@ -1911,6 +1983,19 @@ impl Shell {
                 out.push(Hit {
                     rect: clip_wave_rect(r.detail),
                     action: Action::WaveClick(0.0),
+                });
+            }
+        }
+
+        if let (Some(output), true) = (self.routing_menu, self.detail_open) {
+            let count = self.routing_options(output).len();
+            for (i, rect) in routing_menu_rects(r.detail, output, count)
+                .into_iter()
+                .enumerate()
+            {
+                out.push(Hit {
+                    rect,
+                    action: Action::PickRouting(i as u8),
                 });
             }
         }
@@ -3598,6 +3683,19 @@ fn view_selector_rects(bar: Rect) -> [Rect; 2] {
     ]
 }
 
+/// The rows of the open routing list, under the In (left) or Out chooser.
+fn routing_menu_rects(detail: Rect, output: bool, count: usize) -> Vec<Rect> {
+    let left = detail.right() - if output { 132.0 } else { 252.0 };
+    (0..count)
+        .map(|i| {
+            Rect::from_min_size(
+                Pos2::new(left, detail.top() + 26.0 + i as f32 * 20.0),
+                Vec2::new(120.0, 20.0),
+            )
+        })
+        .collect()
+}
+
 /// Settings panel rect, its row rects and its Close rect. Shared by paint and hits.
 pub fn settings_rects(window: Rect, row_count: usize) -> (Rect, Vec<Rect>, Rect) {
     let w = (window.width() - 20.0).clamp(280.0, 460.0);
@@ -4317,6 +4415,39 @@ mod tests {
     }
 
     #[test]
+    fn routing_lists_open_pick_and_close() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::AddReturnTrack);
+        s.apply(Action::SelectTrack(0));
+        // Output list: Master, None, Return-1.
+        s.apply(Action::OpenRouting { output: true });
+        assert_eq!(s.routing_menu, Some(true));
+        assert_eq!(s.routing_options(true), ["Master", "None", "Return-1"]);
+        let tree = crate::a11y::tree(&s).dump();
+        assert!(tree.contains("Output Type") && tree.contains("Return-1"));
+        s.apply(Action::PickRouting(2));
+        assert_eq!(s.routing_menu, None);
+        assert_eq!(s.set.state().tracks[0].output, "Return-1");
+        // The pick is one undoable edit.
+        s.apply(Action::Undo);
+        assert_eq!(s.set.state().tracks[0].output, "Master");
+        // Input list: opening the other list switches; a second click or Esc closes.
+        s.apply(Action::OpenRouting { output: true });
+        s.apply(Action::OpenRouting { output: false });
+        assert_eq!(s.routing_menu, Some(false));
+        s.apply(Action::OpenRouting { output: false });
+        assert_eq!(s.routing_menu, None);
+        s.apply(Action::OpenRouting { output: false });
+        s.apply(Action::CloseDialog);
+        assert_eq!(s.routing_menu, None);
+        // A pick with no list open, or past the end, changes nothing.
+        s.apply(Action::PickRouting(0));
+        s.apply(Action::OpenRouting { output: false });
+        s.apply(Action::PickRouting(99));
+        assert_eq!(s.set.state().tracks[0].input, "Ext-In");
+    }
+
+    #[test]
     fn routing_cycles_and_header_selection() {
         let mut s = Shell::new(ThemeKind::Dark);
         s.apply(Action::AddMidiTrack);
@@ -4350,7 +4481,7 @@ mod tests {
             .any(|h| matches!(h.action, Action::SelectTrack(0))));
         assert!(hits
             .iter()
-            .any(|h| matches!(h.action, Action::CycleRouting { output: true })));
+            .any(|h| matches!(h.action, Action::OpenRouting { output: true })));
     }
 
     #[test]

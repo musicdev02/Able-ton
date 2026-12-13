@@ -50,6 +50,9 @@ impl App {
         if args.launch {
             shell.apply(ableton_ui::Action::LaunchSelected);
         }
+        if let Some(output) = args.routing {
+            shell.apply(ableton_ui::Action::OpenRouting { output });
+        }
         if let Some(dir) = &args.library {
             let items = ableton_model::library::index(std::path::Path::new(dir));
             shell.library_query = args.library_query.clone();

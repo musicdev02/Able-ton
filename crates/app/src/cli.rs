@@ -18,6 +18,7 @@ Usage: ableton [options]
   --set <file.ablt>      open this Live Set at start
   --select <t>,<s>       select clip slot at track t, scene s (zero based)
   --launch               launch the selected clip slot at start
+  --routing in|out       open the selected track's input or output list at start
   --a11y                 print the accessibility tree and exit
   --library <dir>        index a folder and list it in the Browser
   --library-query <text> filter the library list
@@ -37,6 +38,7 @@ pub struct Args {
     pub set: Option<PathBuf>,
     pub select: Option<(u16, u16)>,
     pub launch: bool,
+    pub routing: Option<bool>,
     pub a11y: bool,
     pub library: Option<String>,
     pub library_query: String,
@@ -56,6 +58,7 @@ impl Default for Args {
             set: None,
             select: None,
             launch: false,
+            routing: None,
             a11y: false,
             library: None,
             library_query: String::new(),
@@ -154,6 +157,16 @@ impl Args {
                     }
                 }
                 "--launch" => args.launch = true,
+                "--routing" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    args.routing = Some(match value.as_str() {
+                        "in" => false,
+                        "out" => true,
+                        _ => return Err(ParseError::BadValue { flag, value }),
+                    });
+                }
                 "--a11y" => args.a11y = true,
                 "--library" => {
                     args.library = Some(
@@ -215,6 +228,17 @@ mod tests {
         assert_eq!(parse("--select 1,2").unwrap().select, Some((1, 2)));
         assert!(matches!(
             parse("--select 1").unwrap_err(),
+            ParseError::BadValue { .. }
+        ));
+    }
+
+    #[test]
+    fn routing_list_is_parsed() {
+        assert_eq!(parse("--routing out").unwrap().routing, Some(true));
+        assert_eq!(parse("--routing in").unwrap().routing, Some(false));
+        assert_eq!(parse("").unwrap().routing, None);
+        assert!(matches!(
+            parse("--routing up").unwrap_err(),
             ParseError::BadValue { .. }
         ));
     }
