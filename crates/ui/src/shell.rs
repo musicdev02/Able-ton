@@ -72,6 +72,8 @@ pub struct Shell {
     /// Session-only tags added in the tag editor, keyed by item path.
     pub library_tag_overrides: std::collections::HashMap<std::path::PathBuf, Vec<String>>,
     pub selected_device: Option<usize>,
+    /// The shown section of each catalog panel, by (track id, device index).
+    pub panel_pages: std::collections::HashMap<(u64, usize), usize>,
     pub dirty: bool,
     pub transport: Transport,
     pub settings_open: bool,
@@ -121,6 +123,7 @@ impl Shell {
             selected_library: None,
             library_tag_overrides: std::collections::HashMap::new(),
             selected_device: None,
+            panel_pages: std::collections::HashMap::new(),
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
             settings_open: false,
@@ -568,6 +571,17 @@ impl Shell {
                 if chosen { c.chrome } else { c.text },
             );
         }
+    }
+
+    /// The shown panel section of device `index` on the selected track.
+    pub fn panel_page(&self, index: usize) -> usize {
+        self.set
+            .state()
+            .tracks
+            .get(self.selected_track)
+            .and_then(|t| self.panel_pages.get(&(t.id, index)))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The routing choices for the selected track: inputs by track kind, or
@@ -1107,6 +1121,21 @@ impl Shell {
                     self.info_text = format!("Device {} selected.", index + 1);
                 }
             }
+            Action::SelectPanelSection { device, section } => {
+                let Some(track) = self.set.state().tracks.get(self.selected_track) else {
+                    return;
+                };
+                let Some(found) = track.devices.get(device as usize) else {
+                    return;
+                };
+                let sections = ableton_devices::panel_sections(&found.id);
+                if let Some(chosen) = sections.get(section as usize) {
+                    self.info_text = format!("{}: {}.", found.name, chosen.name);
+                    self.panel_pages
+                        .insert((track.id, device as usize), section as usize);
+                    self.selected_device = Some(device as usize);
+                }
+            }
             Action::OpenDeviceForTrack(track) => {
                 if (track as usize) < self.set.state().tracks.len() {
                     self.selected_track = track as usize;
@@ -1629,14 +1658,31 @@ impl Shell {
                     r.detail.max,
                 );
                 let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
-                let mut x = body.left() + 10.0;
+                let cells = device_cells(body, strip_h, &track.devices);
                 for (device_index, device) in track.devices.iter().enumerate() {
-                    let cell = Rect::from_min_size(
-                        Pos2::new(x, body.top() + 8.0),
-                        Vec2::new(170.0, body.height() - 16.0 - strip_h),
-                    );
+                    let cell = cells[device_index];
                     if let Some(spec) = ableton_devices::spec(&device.id) {
-                        if device.id == "phaser" {
+                        let sections = ableton_devices::panel_sections(&device.id);
+                        if let Some(section) = sections.get(self.panel_page(device_index)) {
+                            for (&param_index, bar) in section
+                                .params
+                                .iter()
+                                .zip(panel_bar_rects(cell, section.params.len()))
+                            {
+                                out.push(DragHit {
+                                    rect: Rect::from_min_size(
+                                        Pos2::new(bar.left(), bar.top() - 5.0),
+                                        Vec2::new(bar.width(), 14.0),
+                                    ),
+                                    span: bar,
+                                    kind: DragKind::DeviceParam {
+                                        track: self.selected_track as u16,
+                                        device: device_index as u8,
+                                        param: param_index as u8,
+                                    },
+                                });
+                            }
+                        } else if device.id == "phaser" {
                             // Custom panel (row 29): knob hits for
                             // Rate/Depth, slider-bar hits below.
                             for param_index in 0..spec.params.len() {
@@ -1699,7 +1745,6 @@ impl Shell {
                             }
                         }
                     }
-                    x += 178.0;
                 }
             }
         }
@@ -1920,16 +1965,26 @@ impl Shell {
                     r.detail.max,
                 );
                 let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
-                let mut x = body.left() + 10.0;
-                for (index, _) in track.devices.iter().enumerate() {
+                let cells = device_cells(body, strip_h, &track.devices);
+                for (index, (cell, device)) in cells.iter().zip(&track.devices).enumerate() {
                     out.push(Hit {
-                        rect: Rect::from_min_size(
-                            Pos2::new(x, body.top() + 8.0),
-                            Vec2::new(170.0, body.height() - 16.0 - strip_h),
-                        ),
+                        rect: *cell,
                         action: Action::SelectDevice(index as u16),
                     });
-                    x += 178.0;
+                    // Section tabs of a catalog panel (later hits take the click).
+                    let sections = ableton_devices::panel_sections(&device.id);
+                    for (k, tab) in section_tab_rects(*cell, sections.len())
+                        .into_iter()
+                        .enumerate()
+                    {
+                        out.push(Hit {
+                            rect: tab,
+                            action: Action::SelectPanelSection {
+                                device: index as u8,
+                                section: k as u8,
+                            },
+                        });
+                    }
                 }
             }
         }
@@ -3220,12 +3275,9 @@ impl Shell {
                         c.text_dim,
                     );
                 } else {
-                    let mut x = body.left() + 10.0;
+                    let cells = device_cells(body, strip_h, devices);
                     for (device_index, device) in devices.iter().enumerate() {
-                        let cell = Rect::from_min_size(
-                            Pos2::new(x, body.top() + 8.0),
-                            Vec2::new(170.0, body.height() - 16.0 - strip_h),
-                        );
+                        let cell = cells[device_index];
                         p.rect_filled(cell, 3.0, c.panel);
                         if self.selected_device == Some(device_index) {
                             p.rect_stroke(
@@ -3261,7 +3313,67 @@ impl Shell {
                             },
                         );
                         if let Some(spec) = ableton_devices::spec(&device.id) {
-                            if device.id == "phaser" {
+                            let sections = ableton_devices::panel_sections(&device.id);
+                            let page = self.panel_page(device_index);
+                            if let Some(section) = sections.get(page) {
+                                let tabs = section_tab_rects(cell, sections.len());
+                                for (k, (tab, sec)) in tabs.iter().zip(sections).enumerate() {
+                                    let on = k == page;
+                                    if on {
+                                        p.rect_filled(*tab, 2.0, c.panel_alt);
+                                    }
+                                    p.text(
+                                        tab.left_center() + Vec2::new(6.0, 0.0),
+                                        Align2::LEFT_CENTER,
+                                        sec.name,
+                                        FontId::proportional(m.font_small),
+                                        if on { c.text } else { c.text_dim },
+                                    );
+                                }
+                                let bars = panel_bar_rects(cell, section.params.len());
+                                for (&index, bar) in section.params.iter().zip(&bars) {
+                                    let Some(param) = spec.params.get(index) else {
+                                        continue;
+                                    };
+                                    let value =
+                                        device.values.get(index).copied().unwrap_or(param.default);
+                                    let span = param.max - param.min;
+                                    let norm = if span > 0.0 {
+                                        ((value - param.min) / span).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    p.text(
+                                        Pos2::new(bar.left(), bar.top() - 7.0),
+                                        Align2::LEFT_CENTER,
+                                        param.name,
+                                        FontId::proportional(m.font_small),
+                                        c.text_dim,
+                                    );
+                                    p.rect_filled(*bar, 1.0, c.recessed);
+                                    p.rect_filled(
+                                        Rect::from_min_size(
+                                            bar.min,
+                                            Vec2::new(bar.width() * norm, 3.0),
+                                        ),
+                                        1.0,
+                                        c.accent,
+                                    );
+                                }
+                                if section.name == "Pad View" {
+                                    let area = Rect::from_min_max(
+                                        Pos2::new(cell.left() + PANEL_TABS_W, cell.top()),
+                                        cell.max,
+                                    );
+                                    draw_drum_pads(
+                                        p,
+                                        &self.theme,
+                                        area,
+                                        cell.top() + 28.0,
+                                        &device.chain,
+                                    );
+                                }
+                            } else if device.id == "phaser" {
                                 // Custom Phaser-Flanger panel (Live 13
                                 // delta row 29 v1): Rate/Depth needle
                                 // knobs on top, Feedback/Dry-Wet slider
@@ -3378,12 +3490,8 @@ impl Shell {
                                     );
                                     py += 22.0;
                                 }
-                                if device.id == "drumrack" {
-                                    draw_drum_pads(p, &self.theme, cell, py, &device.chain);
-                                }
                             }
                         }
-                        x += 178.0;
                     }
                 }
                 if !macros.is_empty() {
@@ -3681,6 +3789,64 @@ fn view_selector_rects(bar: Rect) -> [Rect; 2] {
             Vec2::new(half, seg.height()),
         ),
     ]
+}
+
+/// Width of the section list on the left of a catalog panel.
+const PANEL_TABS_W: f32 = 112.0;
+
+/// The Device view's cells, one per device, left to right: catalog panels are wider.
+fn device_cells(body: Rect, strip_h: f32, devices: &[ableton_model::DeviceState]) -> Vec<Rect> {
+    let mut x = body.left() + 10.0;
+    devices
+        .iter()
+        .map(|d| {
+            let w = if ableton_devices::panel_sections(&d.id).is_empty() {
+                170.0
+            } else {
+                340.0
+            };
+            let cell = Rect::from_min_size(
+                Pos2::new(x, body.top() + 8.0),
+                Vec2::new(w, body.height() - 16.0 - strip_h),
+            );
+            x += w + 8.0;
+            cell
+        })
+        .collect()
+}
+
+/// The section list of a catalog panel, one row per section, as many as fit.
+fn section_tab_rects(cell: Rect, count: usize) -> Vec<Rect> {
+    (0..count)
+        .map(|k| {
+            Rect::from_min_size(
+                Pos2::new(cell.left() + 4.0, cell.top() + 24.0 + k as f32 * 17.0),
+                Vec2::new(PANEL_TABS_W - 8.0, 16.0),
+            )
+        })
+        .take_while(|r| r.bottom() <= cell.bottom() - 2.0)
+        .collect()
+}
+
+/// Parameter bars of a panel section: two columns right of the section list,
+/// filled top to bottom; as many as fit.
+fn panel_bar_rects(cell: Rect, count: usize) -> Vec<Rect> {
+    let left = cell.left() + PANEL_TABS_W;
+    let col_w = (cell.right() - 8.0 - left - 10.0) / 2.0;
+    let top = cell.top() + 28.0;
+    let rows = (((cell.bottom() - top - 16.0) / 22.0).floor() as usize + 1).max(1);
+    (0..count.min(rows * 2))
+        .map(|k| {
+            let (col, row) = (k / rows, k % rows);
+            Rect::from_min_size(
+                Pos2::new(
+                    left + col as f32 * (col_w + 10.0),
+                    top + row as f32 * 22.0 + 12.0,
+                ),
+                Vec2::new(col_w, 3.0),
+            )
+        })
+        .collect()
 }
 
 /// The rows of the open routing list, under the In (left) or Out chooser.
@@ -4412,6 +4578,57 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn catalog_panels_page_through_their_sections() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::AddMidiTrack);
+        let track = s.set.state().tracks[1].id;
+        s.selected_track = 1;
+        s.set
+            .add_device(track, ableton_devices::default_state("collision").unwrap())
+            .unwrap();
+        s.detail_open = true;
+        s.detail_page = DetailPage::Device;
+        assert_eq!(s.panel_page(0), 0);
+        let tree = crate::a11y::tree(&s).dump();
+        assert!(tree.contains("\"Mallet\" [selected]") && tree.contains("Stiffness"));
+        // Noise is section 1; its parameters become the drag targets.
+        s.apply(Action::SelectPanelSection {
+            device: 0,
+            section: 1,
+        });
+        assert_eq!(s.panel_page(0), 1);
+        assert_eq!(s.selected_device, Some(0));
+        let tree = crate::a11y::tree(&s).dump();
+        assert!(tree.contains("\"Noise\" [selected]") && tree.contains("Noise Freq"));
+        let regions = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let params: Vec<u8> = s
+            .drag_hits(&regions)
+            .iter()
+            .filter_map(|h| match h.kind {
+                DragKind::DeviceParam { param, .. } => Some(param),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(params, (7..=16).collect::<Vec<u8>>());
+        // Tabs are clickable hits; an out-of-range section changes nothing.
+        assert!(s
+            .hits(&regions)
+            .iter()
+            .any(|h| matches!(h.action, Action::SelectPanelSection { section: 7, .. })));
+        s.apply(Action::SelectPanelSection {
+            device: 0,
+            section: 99,
+        });
+        assert_eq!(s.panel_page(0), 1);
     }
 
     #[test]

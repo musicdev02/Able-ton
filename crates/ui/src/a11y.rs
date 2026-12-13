@@ -415,9 +415,33 @@ pub fn tree(shell: &Shell) -> Node {
         } else {
             let mut devices = Node::new(Role::List, "Devices");
             if let Some(track) = track {
-                for device in &track.devices {
+                for (index, device) in track.devices.iter().enumerate() {
                     let mut item = Node::new(Role::ListItem, device.name.clone())
                         .value(if device.bypass { "bypassed" } else { "on" });
+                    let sections = ableton_devices::panel_sections(&device.id);
+                    if !sections.is_empty() {
+                        let page = shell.panel_page(index);
+                        let spec = ableton_devices::spec(&device.id);
+                        let mut list = Node::new(Role::List, "Sections");
+                        for (k, section) in sections.iter().enumerate() {
+                            let mut node =
+                                Node::new(Role::ListItem, section.name).selected(k == page);
+                            if k == page {
+                                for &i in section.params {
+                                    let Some(param) = spec.and_then(|s| s.params.get(i)) else {
+                                        continue;
+                                    };
+                                    let value =
+                                        device.values.get(i).copied().unwrap_or(param.default);
+                                    node = node.child(Node::new(Role::Slider, param.name).value(
+                                        format!("{value:.2} {}", param.unit).trim_end().to_string(),
+                                    ));
+                                }
+                            }
+                            list = list.child(node);
+                        }
+                        item = item.child(list);
+                    }
                     if device.id == "drumrack" {
                         let mut pads = Node::new(Role::List, "Pads");
                         for (_, note, name) in crate::shell::drum_pads(&device.chain) {

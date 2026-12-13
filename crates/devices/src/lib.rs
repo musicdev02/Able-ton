@@ -1517,6 +1517,394 @@ pub fn spec(id: &str) -> Option<&'static DeviceSpec> {
 }
 
 /// A fresh state with default parameter values.
+/// One page of a device panel: a catalog section name (with `: part` when one
+/// catalog section spans several pages) and the parameters it shows.
+#[derive(Clone, Copy, Debug)]
+pub struct PanelSection {
+    pub name: &'static str,
+    pub params: &'static [usize],
+}
+
+/// Device panels laid out by catalog section (M5 gate: 12 panels). Other devices
+/// show their parameters as one generic list.
+pub fn panel_sections(id: &str) -> &'static [PanelSection] {
+    match id {
+        "analog" => &[
+            PanelSection {
+                name: "Osc 1/2",
+                params: &[0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            },
+            PanelSection {
+                name: "Noise",
+                params: &[16, 17, 18],
+            },
+            PanelSection {
+                name: "Fil 1",
+                params: &[19, 20, 21, 22, 23, 24, 25],
+            },
+            PanelSection {
+                name: "Fil 2",
+                params: &[40, 41, 42, 43, 44, 45, 46],
+            },
+            PanelSection {
+                name: "Envelopes",
+                params: &[26, 27, 28, 29, 30, 31, 32, 33],
+            },
+            PanelSection {
+                name: "LFO 1/2",
+                params: &[34, 35, 36, 37, 38],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[2, 39, 47, 48, 49, 50, 51],
+            },
+        ],
+        "drift" => &[
+            PanelSection {
+                name: "Osc 1",
+                params: &[2, 3, 4, 43],
+            },
+            PanelSection {
+                name: "Osc 2",
+                params: &[5, 6, 7, 42],
+            },
+            PanelSection {
+                name: "Pitch Mod",
+                params: &[40, 41],
+            },
+            PanelSection {
+                name: "Mixer",
+                params: &[8, 9, 10],
+            },
+            PanelSection {
+                name: "Filter",
+                params: &[0, 11, 12, 13, 14],
+            },
+            PanelSection {
+                name: "Envelopes",
+                params: &[15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+            },
+            PanelSection {
+                name: "LFO",
+                params: &[25, 26, 27],
+            },
+            PanelSection {
+                name: "Mod matrix",
+                params: &[28, 29, 30, 31, 32, 33, 34, 35, 36],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[1, 37, 38, 39],
+            },
+        ],
+        "operator" => &[
+            PanelSection {
+                name: "Global",
+                params: &[2, 3, 4],
+            },
+            PanelSection {
+                name: "Oscillators A–D: A",
+                params: &[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+            },
+            PanelSection {
+                name: "Oscillators A–D: B",
+                params: &[0, 1, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+            },
+            PanelSection {
+                name: "Oscillators A–D: C",
+                params: &[25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35],
+            },
+            PanelSection {
+                name: "Oscillators A–D: D",
+                params: &[36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46],
+            },
+            PanelSection {
+                name: "Filter",
+                params: &[47, 48, 49, 50],
+            },
+            PanelSection {
+                name: "LFO",
+                params: &[51, 52, 53, 54, 55],
+            },
+            PanelSection {
+                name: "Pitch",
+                params: &[56, 57],
+            },
+        ],
+        "wavetable" => &[
+            PanelSection {
+                name: "Osc 1/2: 1",
+                params: &[0, 2, 3, 4, 5],
+            },
+            PanelSection {
+                name: "Osc effect",
+                params: &[6, 7],
+            },
+            PanelSection {
+                name: "Osc 1/2: 2",
+                params: &[8, 9, 10, 11, 12, 13],
+            },
+            PanelSection {
+                name: "Sub",
+                params: &[14, 15, 16, 17],
+            },
+            PanelSection {
+                name: "Filters 1/2",
+                params: &[18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+            },
+            PanelSection {
+                name: "Envelopes (Amp, Env 2, Env 3)",
+                params: &[28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+            },
+            PanelSection {
+                name: "LFO 1/2",
+                params: &[38, 39, 40, 41],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[1, 42, 43, 44],
+            },
+        ],
+        "meld" => &[
+            PanelSection {
+                name: "Oscillator types",
+                params: &[0, 5],
+            },
+            PanelSection {
+                name: "Oscillator macros",
+                params: &[1, 2, 6, 7],
+            },
+            PanelSection {
+                name: "Pitch controls",
+                params: &[3, 8, 14, 15, 47, 48, 49],
+            },
+            PanelSection {
+                name: "Filters",
+                params: &[10, 11, 33, 34, 35, 36, 37, 38, 50, 101, 102],
+            },
+            PanelSection {
+                name: "Envelopes: Amp",
+                params: &[16, 17, 18, 19, 20, 21, 22, 23, 24, 39, 40, 85, 86],
+            },
+            PanelSection {
+                name: "Envelopes: Mod",
+                params: &[
+                    59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 83, 84, 87, 88,
+                ],
+            },
+            PanelSection {
+                name: "LFOs: 1",
+                params: &[25, 26, 27, 28, 29, 30, 53, 54, 93, 94, 95, 96],
+            },
+            PanelSection {
+                name: "LFOs: 2",
+                params: &[41, 42, 43, 44, 45, 46, 55, 56, 97, 98, 99, 100],
+            },
+            PanelSection {
+                name: "Modulation matrix",
+                params: &[
+                    31, 32, 57, 58, 71, 72, 73, 74, 75, 76, 77, 78, 89, 90, 91, 92,
+                ],
+            },
+            PanelSection {
+                name: "Mix/global",
+                params: &[4, 9, 12, 13, 51, 52, 79, 80, 81, 82],
+            },
+        ],
+        "simpler" => &[
+            PanelSection {
+                name: "Mode",
+                params: &[3],
+            },
+            PanelSection {
+                name: "Classic",
+                params: &[0, 1, 4, 5, 6],
+            },
+            PanelSection {
+                name: "One-Shot",
+                params: &[18, 19],
+            },
+            PanelSection {
+                name: "Slicing",
+                params: &[17],
+            },
+            PanelSection {
+                name: "Filter",
+                params: &[13, 14, 15, 16],
+            },
+            PanelSection {
+                name: "Envelopes",
+                params: &[9, 10, 11, 12],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[2, 7, 8, 20, 21],
+            },
+        ],
+        "sampler" => &[
+            PanelSection {
+                name: "Sample",
+                params: &[0, 1, 2, 4, 5, 6, 7, 8, 10],
+            },
+            PanelSection {
+                name: "Zone",
+                params: &[21, 22, 23, 24],
+            },
+            PanelSection {
+                name: "Pitch/Osc",
+                params: &[9],
+            },
+            PanelSection {
+                name: "Filter/Global",
+                params: &[3, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 26],
+            },
+        ],
+        "collision" => &[
+            PanelSection {
+                name: "Mallet",
+                params: &[2, 3, 4, 5, 6],
+            },
+            PanelSection {
+                name: "Noise",
+                params: &[7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            },
+            PanelSection {
+                name: "Resonator: 1",
+                params: &[0, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+            },
+            PanelSection {
+                name: "Resonator: 2",
+                params: &[31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 45],
+            },
+            PanelSection {
+                name: "Tuning",
+                params: &[27, 28, 41, 42],
+            },
+            PanelSection {
+                name: "Mixer",
+                params: &[29, 30, 43, 44],
+            },
+            PanelSection {
+                name: "LFO",
+                params: &[47, 48, 49, 50, 51],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[1, 46, 52],
+            },
+        ],
+        "electric" => &[
+            PanelSection {
+                name: "Hammer",
+                params: &[1, 2, 3, 4, 5],
+            },
+            PanelSection {
+                name: "Fork",
+                params: &[6, 7, 8, 9, 10],
+            },
+            PanelSection {
+                name: "Pickup",
+                params: &[11, 12, 13, 14, 15],
+            },
+            PanelSection {
+                name: "Damper",
+                params: &[16, 17, 18],
+            },
+            PanelSection {
+                name: "Global",
+                params: &[0, 19, 20, 21],
+            },
+        ],
+        "impulse" => &[
+            PanelSection {
+                name: "Global",
+                params: &[0, 1, 2, 3, 4, 5],
+            },
+            PanelSection {
+                name: "Slots: 1",
+                params: &[6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            },
+            PanelSection {
+                name: "Slots: 2",
+                params: &[17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+            },
+            PanelSection {
+                name: "Slots: 3",
+                params: &[28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38],
+            },
+            PanelSection {
+                name: "Slots: 4",
+                params: &[39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49],
+            },
+            PanelSection {
+                name: "Slots: 5",
+                params: &[50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60],
+            },
+            PanelSection {
+                name: "Slots: 6",
+                params: &[61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71],
+            },
+            PanelSection {
+                name: "Slots: 7",
+                params: &[72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82],
+            },
+            PanelSection {
+                name: "Slots: 8",
+                params: &[83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93],
+            },
+        ],
+        "tension" => &[
+            PanelSection {
+                name: "Exciter",
+                params: &[0, 2, 3, 4, 5, 6, 7],
+            },
+            PanelSection {
+                name: "Damper",
+                params: &[8, 9, 10, 11, 12, 13],
+            },
+            PanelSection {
+                name: "String",
+                params: &[14, 15, 16, 17, 18],
+            },
+            PanelSection {
+                name: "Vibrato",
+                params: &[19, 20, 21, 22, 23, 24],
+            },
+            PanelSection {
+                name: "Termination",
+                params: &[25, 26, 27, 28],
+            },
+            PanelSection {
+                name: "Pickup",
+                params: &[29, 30],
+            },
+            PanelSection {
+                name: "Body",
+                params: &[1, 31, 32, 33, 34, 35, 36, 37],
+            },
+            PanelSection {
+                name: "Filter",
+                params: &[38, 39, 40, 41],
+            },
+            PanelSection {
+                name: "Keyboard",
+                params: &[42, 43, 44, 45, 46],
+            },
+        ],
+        "drumrack" => &[
+            PanelSection {
+                name: "Pad View",
+                params: &[],
+            },
+            PanelSection {
+                name: "Chain list",
+                params: &[0],
+            },
+        ],
+        _ => &[],
+    }
+}
+
 pub fn default_state(id: &str) -> Option<DeviceState> {
     let spec = spec(id)?;
     Some(DeviceState {
@@ -4026,6 +4414,62 @@ mod tests {
             }
         }
         assert_eq!(DEVICES.len(), 77);
+    }
+
+    /// M5 gate: twelve device panels match their catalogs. Each panel's section
+    /// names come from the Section column of that device's table in
+    /// `docs/live12/devices.md`, and every parameter sits in exactly one section.
+    #[test]
+    fn twelve_device_panels_match_their_catalogs() {
+        let catalog = include_str!("../../../docs/live12/devices.md");
+        let table = |heading: &str| -> Vec<String> {
+            let start = catalog.find(heading).unwrap_or_else(|| panic!("{heading}"));
+            catalog[start..]
+                .lines()
+                .skip(1)
+                .take_while(|l| !l.starts_with("##"))
+                .filter(|l| l.starts_with("| ") && !l.starts_with("| Section"))
+                .filter_map(|l| l.split('|').nth(1).map(|c| c.trim().to_string()))
+                .collect()
+        };
+        let panels = [
+            ("analog", "## 1c."),
+            ("drift", "## 1d."),
+            ("operator", "## 1e."),
+            ("wavetable", "## 1f."),
+            ("simpler", "## 1g."),
+            ("sampler", "## 1h."),
+            ("collision", "## 1i."),
+            ("electric", "## 1j."),
+            ("impulse", "## 1k."),
+            ("tension", "## 1l."),
+            ("meld", "## 1b."),
+            ("drumrack", "### 4b."),
+        ];
+        for (id, heading) in panels {
+            let sections = panel_sections(id);
+            let names = table(heading);
+            assert!(!sections.is_empty(), "{id} has no panel");
+            let mut seen = vec![0; spec(id).unwrap().params.len()];
+            for section in sections {
+                let base = section.name.split(": ").next().unwrap();
+                assert!(
+                    names.iter().any(|n| n == base),
+                    "{id}: {base} not in {names:?}"
+                );
+                for &param in section.params {
+                    seen[param] += 1;
+                }
+            }
+            assert!(seen.iter().all(|&n| n == 1), "{id}: {seen:?}");
+        }
+        assert_eq!(
+            DEVICES
+                .iter()
+                .filter(|d| !panel_sections(d.id).is_empty())
+                .count(),
+            12
+        );
     }
 
     #[test]

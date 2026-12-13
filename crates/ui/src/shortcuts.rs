@@ -94,6 +94,11 @@ pub enum Action {
     },
     /// Pick entry `n` of the open routing choice list.
     PickRouting(u8),
+    /// Show section `section` of the panel of device `device` on the selected track.
+    SelectPanelSection {
+        device: u8,
+        section: u8,
+    },
     CycleLibraryPack,
     CycleLibraryTag,
     ToggleFilterView,
@@ -163,7 +168,7 @@ impl Action {
             | SelectLibraryPack(_) | SelectLibraryTag(_) | BeginTagEdit | RemoveTagOverride(_) => {
                 c::VIEW_BROWSER
             }
-            SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
+            SelectDevice(_) | OpenDeviceForTrack(_) | SelectPanelSection { .. } => c::VIEW_DEVICE,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -473,6 +478,10 @@ mod tests {
             Action::CycleRouting { output: true },
             Action::OpenRouting { output: true },
             Action::PickRouting(0),
+            Action::SelectPanelSection {
+                device: 0,
+                section: 0,
+            },
             Action::CycleLibraryPack,
             Action::CycleLibraryTag,
             Action::ToggleFilterView,
