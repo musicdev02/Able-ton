@@ -1594,17 +1594,16 @@ fn meld_osc(
             // detuned +25). The copy's pulse width derives from the
             // detune magnitude (0.5 - 0.3*|cents|/50: 50% at unison,
             // 20% at full detune) since Detune occupies m2 and no free
-            // macro remains for Tone in this type; the main voice
-            // stays at 50%.
+            // macro remains for Tone in this type. The main voice's
+            // pulse derives from Shape morph (0.5 - 0.3*morph^2, as
+            // in Sub/Noisy Shapes/Fold Fm): irrelevant at the sine
+            // endpoint, 20% at the exact square endpoint.
+            let morph = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let main_pulse = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
             let detuned = freq * 2f64.powf((m2 as f64 - 50.0) / 1200.0);
             let copy_pulse = 0.5 - 0.3 * ((m2 as f64 - 50.0).abs() / 50.0);
-            let copy = basic_wave(
-                m1 as f64 / 100.0,
-                copy_pulse,
-                TAU * detuned * t,
-                (detuned * t).fract(),
-            );
-            (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + copy) * 0.5
+            let copy = basic_wave(morph, copy_pulse, TAU * detuned * t, (detuned * t).fract());
+            (basic_wave(morph, main_pulse, phase, frac) + copy) * 0.5
         }
         14 => {
             // Noisy Shapes: Shape morph plus Rough noise distortion,
@@ -8912,7 +8911,7 @@ mod tests {
     }
 
     #[test]
-    fn meld_dual_pulse_from_detune_behaves() {
+    fn meld_dual_main_morph_and_copy_detune_pulses_behave() {
         let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
             (0..n)
@@ -8933,24 +8932,37 @@ mod tests {
         };
         let duty =
             |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
-        // Square morph at unison (m2=50): copy pulse = 50%, both
-        // voices identical squares -> 50% total duty.
+        // Square morph at unison (m2=50): main pulse is morph-derived
+        // 20% and copy pulse is detune-derived 50%; with identical
+        // phase the both-positive overlap is the main pulse's first
+        // 20%, so total positive duty is ~20%.
         let uni = seq(100.0, 50.0, 44_100);
         let d_uni = duty(&uni);
-        assert!((0.48..0.52).contains(&d_uni), "dual unison duty {d_uni}");
-        // Full detune (m2=100, +50c): copy pulse narrows to 20%, so
-        // both-positive overlap drops to ~10% (0.5 main duty x 0.2
-        // copy duty over drifting phases), well below the old
-        // 50%-duty copy's ~50% output duty.
+        assert!((0.17..0.23).contains(&d_uni), "dual unison duty {d_uni}");
+        // Full detune (m2=100, +50c): main pulse remains morph-derived
+        // 20% and copy pulse narrows to 20% by detune, so both-positive
+        // overlap over drifting phases drops to ~4% (0.2 x 0.2).
         let det = seq(100.0, 100.0, 44_100);
         let d_det = duty(&det);
-        assert!((0.08..0.14).contains(&d_det), "dual detuned duty {d_det}");
+        assert!((0.025..0.06).contains(&d_det), "dual detuned duty {d_det}");
         assert_ne!(det, uni);
         assert!(det.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         // Negative full detune (m2=0) narrows identically (magnitude).
         let neg = seq(100.0, 0.0, 44_100);
         let d_neg = duty(&neg);
-        assert!((0.08..0.14).contains(&d_neg), "dual neg duty {d_neg}");
+        assert!((0.025..0.06).contains(&d_neg), "dual neg duty {d_neg}");
+        // Sine morph endpoint: main pulse is irrelevant; unison remains
+        // a plain sine and full detune stays bounded/distinct.
+        let sine_uni = seq(0.0, 50.0, 4_410);
+        let sine_err = sine_uni
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(sine_err < 1e-9, "dual sine endpoint error {sine_err}");
+        let sine_det = seq(0.0, 100.0, 4_410);
+        assert!(sine_det.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(sine_det, sine_uni);
     }
 
     #[test]
