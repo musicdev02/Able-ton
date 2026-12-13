@@ -465,6 +465,112 @@ Auto Filter is a resonant biquad low-pass whose Resonance sets Q.
 | Stereo | Width (or Mid/Side), Mono, Bass Mono, Bass Freq | Width 0% mono, above 100% wider; Bass Freq 50..500 Hz | Image width, full mono, mono below a frequency | documented |
 | Level | Gain, Balance | Gain -inf..+35 dB | Level and left/right balance | documented |
 
+## 2m. Auto Pan parameter catalog (manual §29.3, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Mode | Panning, Tremolo | two toggles | Move the signal across the field, or its level up and down | documented |
+| LFO | Waveform, Amount, Rate (Freq/Time), time mode, Shape, Invert | Sine, Triangle, Shark Tooth, Saw Up, Saw Down, Square, Random, Wander, S&H; modes Rate, Time (100 ms–200 s), Synced, Dotted, Triplet, 16th | Modulation shape, depth and speed | documented |
+| Stereo | Phase or Spin, Phase Offset | Phase up to 180° | Left/right offset or rate spread; start point in synced modes | documented |
+| Tremolo | Harmonic, Vintage | Harmonic splits at 600 Hz | Alternate low and high bands; non-linear level curve | documented |
+| Dynamics | Attack Time, Dynamic Frequency Modulation | not stated | Fade-in of the modulation after a transient; input level bends the rate | documented |
+
+## 2n. Beat Repeat parameter catalog (manual §29.5, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Trigger | Interval, Offset, Chance, Gate, Repeat | Interval 1/32–4 bars; Chance 0–100%; Gate in sixteenths | When a capture starts, how likely, how long repeats last; Repeat forces it | documented |
+| Grid | Grid, No Triplets, Variation, Variation mode | Trigger, 1/4, 1/8, 1/16, Auto | Slice size and its random variation | documented |
+| Pitch | Pitch, Pitch Decay | not stated | Lower repeats by resampling, dropping further each repeat | documented |
+| Filter | Filter, Freq, Width | band-pass | Band of the repeats that passes | documented |
+| Mix | Mix mode, Volume, Decay | Mix, Insert, Gate | Keep, mute while repeating, or only repeats | documented |
+
+## 2o. Channel EQ parameter catalog (manual §29.7, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Filter | HP 80 Hz | on/off | Fixed high-pass at 80 Hz | documented |
+| Bands | Low, Mid, Mid Freq, High | Low ±15 dB shelf at 100 Hz; Mid ±12 dB, 120 Hz–7.5 kHz; High up to +15 dB, cuts move a low-pass 20 kHz–8 kHz | Three-band tone shaping | documented |
+| Output | Output | not stated | Level after EQ | documented |
+
+## 2p. Drum Buss parameter catalog (manual §29.12, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Input | Trim, Comp | Comp on/off | Lower the input; a fixed drum compressor | documented |
+| Distortion | Type, Drive | Soft, Medium, Hard | Waveshaping, limiting, or clipping with a bass lift | documented |
+| Shaping | Crunch, Damp, Transients | Transients bipolar | Mid-high grit, post low-pass, attack against sustain above 100 Hz | documented |
+| Low End | Boom, Freq, Force To Note, Decay, Audition | not stated | Resonant low boost tuned to Freq | documented |
+| Output | Dry/Wet, Output Gain | not stated | Blend and level | documented |
+
+## 2q. Echo parameter catalog (manual §29.14, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Delay | Channel Mode, Left, Right, Sync, Sync Mode, Offset, Link | Stereo, Ping Pong, Mid/Side; Notes, Triplet, Dotted, 16th | Two delay lines, free or synced | documented |
+| Feedback | Input, D, Feedback, Ø | not stated | Input level and drive, repeats, inverted repeats | documented |
+| Filter | Filter, HP, HP Res, LP, LP Res | not stated | High- and low-pass in the loop | documented |
+| Modulation | Rate/Freq, Waveform, Phase, Mod Delay, x4, Mod Filter, Env Mix | sine, triangle, saw up, saw down, square, noise | LFO or envelope on time and filter | documented |
+| Character | Gate, Ducking, Noise, Wobble, Repitch | not stated | Input gate, wet ducking, noise and tape wobble, pitch on time change | documented |
+| Global | Reverb, Reverb Location, Decay, Stereo, Output, Dry/Wet | pre, post, in feedback | Built-in reverb, width, level, blend | documented |
+
+## 2r. EQ Three parameter catalog (manual §29.16, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Bands | Low, Mid, High, band on/off | -inf to +6 dB | Level of each band, or kill it | documented |
+| Crossover | FreqLo, FreqHi, Slope | 24 or 48 dB | Split points and steepness | documented |
+
+## 2s. Erosion parameter catalog (manual §29.17, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Modulation | Frequency, Amount, Noise Blend | Blend 0% sine..100% noise | Degrades by modulating a short delay | documented |
+| Noise | Filter Width | not stated | Bandwidth of the noise | documented |
+| Output | Stereo Width | 0..100% | Mono to stereo modulation | documented |
+
+## 2t. Gate parameter catalog (manual §29.20, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Threshold | Threshold, Return, Flip, Lookahead | Lookahead 0, 1, 10 ms | Open level, hysteresis, inverted gating | documented |
+| Envelope | Attack, Hold, Release, Floor | Floor -inf..0 dB | Open speed, minimum open time, close speed, closed level | documented |
+| Sidechain | Sidechain, Gain, Dry/Wet, EQ, Listen | not stated | External or filtered trigger | documented |
+
+## 2u. Multiband Dynamics parameter catalog (manual §29.26, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Bands | High/Low on, crossovers, per-band Input, Output, Solo | three bands | Split into up to three bands with their own levels | documented |
+| Dynamics | per-band Below/Above Threshold and Ratio, Attack, Release, Soft Knee | Below: upward compression or expansion; Above: compression | Upward and downward processing per band | documented |
+| Global | RMS/Peak, Output, Time, Amount | Amount 0% = no processing | Detector, level, timing and depth scaling | documented |
+| Sidechain | Sidechain, Gain, Dry/Wet, Listen | not stated | External trigger | documented |
+
+## 2v. Overdrive parameter catalog (manual §29.27, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Filter | Frequency, Width | band-pass | Band that is driven | documented |
+| Drive | Drive, Tone, Dynamics | not stated | Distortion amount, brightness, how much compression it brings | documented |
+| Output | Dry/Wet | not stated | Blend | documented |
+
+## 2w. Phaser-Flanger parameter catalog (manual §29.29, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Mode | Phaser, Flanger, Doubler; Notches, Center, Spread, Blend, Time | three modes | All-pass notches, or a short modulated delay | documented |
+| LFO | Freq/Rate, Sync, Waveform, Phase/Spin, Duty Cycle, LFO2 Mix, LFO2 Rate | Sine, Triangle, Saw Up, Saw Down, Rectangle, Random, Random S&H, Triangle Analog, Triangle 8, Triangle 16; Duty ±100% | Two LFOs move the notches or delay | documented |
+| Envelope | Env Fol, Amount, Attack, Release | Amount bipolar | Input level moves the modulation | documented |
+| Global | Amount, Feedback, Ø, Safe Bass, Warmth, Output, Dry/Wet | Safe Bass 5 Hz–3 kHz | Depth, resonance, low-end bypass, colour, level, blend | documented |
+
+## 2x. Redux parameter catalog (manual §29.30, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Downsampling | Rate, Jitter, Pre, Post, Octave | not stated | Lower sample rate with clock noise and optional filters | documented |
+| Bit Reduction | Bits, Shape, DC Shift | not stated | Fewer bits, curved quantizer, offset before quantizing | documented |
+| Output | Dry/Wet | not stated | Blend | documented |
+
 ## 3. MIDI effects (chapter 30)
 
 | Device | Tag |
