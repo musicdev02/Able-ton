@@ -1479,7 +1479,12 @@ fn meld_osc(
                 sum += amp * if (f * t).fract() < 0.5 { 1.0 } else { -1.0 };
                 norm += amp;
             }
-            sum / norm.max(1e-6)
+            // Bit-crush quantization tied to the sub count: steps
+            // halve per sub (16 at Mult 0 — the identity for a plain
+            // ±1 square — down to 1 at Mult 100, a ternary output).
+            let v = sum / norm.max(1e-6);
+            let steps = (16usize >> subs).max(1) as f64;
+            (v * steps).round() / steps
         }
         10 => {
             // Crackle: sparse decaying pops; Density sets pops/sec,
@@ -7888,6 +7893,19 @@ mod tests {
             smooth_rms(&plain)
         );
         assert!(grunge.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Bit-crush quantization: full Mult (subs=4, steps=1) leaves
+        // only ternary {-1, 0, 1} outputs; default Mult (subs=2,
+        // steps=4) leaves quarter-step outputs.
+        let levels: std::collections::HashSet<i64> =
+            grunge.iter().map(|y| y.round() as i64).collect();
+        assert!(
+            levels.len() <= 3 && levels.iter().all(|v| (-1..=1).contains(v)),
+            "ternary levels {levels:?}"
+        );
+        let mid = seq(9, 50.0, 50.0, 4410);
+        assert!(mid
+            .iter()
+            .all(|y| (y * 4.0 - (y * 4.0).round()).abs() < 1e-9));
         // Shepard: bounded and normalized at both span extremes,
         // static at Rate 50 (early/late RMS match), span changes the
         // render.
