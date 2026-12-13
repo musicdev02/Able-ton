@@ -14,6 +14,7 @@ pub mod drift;
 pub mod electric;
 pub mod operator;
 pub mod sampler;
+pub mod tension;
 pub mod wavetable;
 
 use ableton_devices::Processor;
@@ -849,16 +850,16 @@ enum Voice {
         params: analog::AnalogParams,
         gain: f32,
     },
-    Pluck {
-        feedback: f32,
-        gain: f32,
-    },
     Electric {
         params: electric::ElectricParams,
         gain: f32,
     },
     Collision {
         params: collision::CollisionParams,
+        gain: f32,
+    },
+    Tension {
+        params: tension::TensionParams,
         gain: f32,
     },
     Drift {
@@ -1308,10 +1309,20 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 params,
             })
         }
-        "tension" => Some(Voice::Pluck {
-            feedback: 0.99 - (value(0).clamp(0.0, 100.0) / 100.0) * 0.05,
-            gain: db_gain(value(1)),
-        }),
+        "tension" => {
+            let params = tension::TensionParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::TENSION_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Tension {
+                gain: params.gain,
+                params,
+            })
+        }
         "electric" => {
             let params = electric::ElectricParams::from_values(|i| {
                 device.values.get(i).copied().unwrap_or_else(|| {
@@ -2755,9 +2766,9 @@ fn render_notes(
             Voice::Operator { gain, .. } => (0.0, 1.0, gain),
             Voice::Wavetable { gain, .. } => (0.0, 1.0, gain),
             Voice::Analog { gain, .. } => (0.0, 1.0, gain),
-            Voice::Pluck { gain, .. } => (0.0, 1.0, gain),
             Voice::Electric { gain, .. } => (0.0, 1.0, gain),
             Voice::Collision { gain, .. } => (0.0, 1.0, gain),
+            Voice::Tension { gain, .. } => (0.0, 1.0, gain),
             Voice::Drift { gain, .. } => (0.0, 1.0, gain),
             Voice::Meld { gain, .. } => (0.0, 1.0, gain),
         };
@@ -2786,6 +2797,8 @@ fn render_notes(
             length + params.release_frames(sr)
         } else if let Voice::Collision { params, .. } = voice {
             length + params.release_frames(sr)
+        } else if let Voice::Tension { params, .. } = voice {
+            length + params.release_frames(sr)
         } else if let Voice::Wavetable { params, .. } = voice {
             length + params.release_frames(sr)
         } else {
@@ -2796,6 +2809,7 @@ fn render_notes(
         let mut drift_note = drift::DriftNote::new(0xd71f ^ note.pitch as u64);
         let mut electric_note = electric::ElectricNote::new(0xe1ec ^ note.pitch as u64);
         let mut collision_note = collision::CollisionNote::new(0xc011 ^ note.pitch as u64);
+        let mut tension_note = tension::TensionNote::new(0x7e75 ^ note.pitch as u64);
         let mut operator_note = operator::OperatorNote::new(0x0b5 ^ note.pitch as u64);
         let mut analog_note =
             analog::AnalogNote::new(0xa7a1 ^ (note_index as u64) << 8 ^ note.pitch as u64);
@@ -2827,9 +2841,6 @@ fn render_notes(
         // Squelch feedback-FM state, per stacked voice per engine.
         let mut meld_fb_a = [0.0f64; 4];
         let mut meld_fb_b = [0.0f64; 4];
-        // Per-note physical-model state (pluck line, drift low-pass).
-        let mut pluck_line: Vec<f32> = Vec::new();
-        let mut pluck_pos = 0usize;
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
         // each stacked copy runs through its own filter instance.
         let mut meld_svf_a = [[0.0f32; 2]; 4];
@@ -3118,27 +3129,13 @@ fn render_notes(
                 Voice::Analog { params, .. } => {
                     analog_note.sample(&params, freq, i, held_frames, sr) * amp
                 }
-                Voice::Pluck { feedback, .. } => {
-                    if pluck_line.is_empty() {
-                        let n = ((sr / freq).round() as usize).clamp(1, sample_rate as usize);
-                        pluck_line = (0..n)
-                            .map(|k| {
-                                let h = splitmix64((note.pitch as u64) << 32 | k as u64);
-                                (((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
-                            })
-                            .collect();
-                    }
-                    let len = pluck_line.len();
-                    let cur = pluck_line[pluck_pos];
-                    let next = pluck_line[(pluck_pos + 1) % len];
-                    let v = feedback * 0.5 * (cur + next);
-                    pluck_line[pluck_pos] = v;
-                    pluck_pos = (pluck_pos + 1) % len;
-                    v * 2.0 * amp * env
-                }
                 Voice::Electric { params, .. } => {
                     let vel = note.velocity as f64 / 127.0;
                     electric_note.sample(&params, note.pitch, vel, i, held_frames, sr) * amp
+                }
+                Voice::Tension { params, .. } => {
+                    let vel = note.velocity as f64 / 127.0;
+                    tension_note.sample(&params, note.pitch, vel, i, held_frames, sr) * amp
                 }
                 Voice::Collision { params, .. } => {
                     let vel = note.velocity as f64 / 127.0;
@@ -3993,9 +3990,9 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Operator { gain, .. } => gain,
         Voice::Wavetable { gain, .. } => gain,
         Voice::Analog { gain, .. } => gain,
-        Voice::Pluck { gain, .. } => gain,
         Voice::Electric { gain, .. } => gain,
         Voice::Collision { gain, .. } => gain,
+        Voice::Tension { gain, .. } => gain,
         Voice::Drift { gain, .. } => gain,
         Voice::Meld { gain, .. } => gain,
     };
@@ -5654,7 +5651,7 @@ mod tests {
     }
 
     #[test]
-    fn pluck_electric_drift_and_instrrack_voices_sound() {
+    fn tension_electric_drift_and_instrrack_voices_sound() {
         use ableton_devices::default_state;
         use ableton_model::{Note, TrackKind};
         let build = |device: &str, values: &[(usize, f32)]| {
