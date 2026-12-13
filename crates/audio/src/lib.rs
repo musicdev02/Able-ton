@@ -1344,8 +1344,11 @@ fn meld_osc(
             // shared slow wobble (Amount/m1), edge voices weighted down.
             let spacing = (m2 as f64 / 100.0) * 50.0;
             // Wobble tracks the engine's post-FX LFO1 value (rate and
-            // waveform), replacing the previous fixed 0.5 Hz sine.
-            let wobble = lfo_value * (m1 as f64 / 100.0) * 25.0;
+            // waveform), replacing the previous fixed 0.5 Hz sine. Its
+            // depth couples to spacing: 12.5c base vibrato at spacing 0
+            // rising to the previous fixed 25c at spacing 50, so wider
+            // swarms wobble proportionally deeper.
+            let wobble = lfo_value * (m1 as f64 / 100.0) * (12.5 + spacing * 0.25);
             let mut sum = 0.0;
             let mut norm = 0.0;
             // Voice weights taper Gaussianly with detune distance in
@@ -8517,6 +8520,84 @@ mod tests {
         let mid = seq(50.0, 0.0, 44_100);
         assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         assert_ne!(mid, full);
+    }
+
+    #[test]
+    fn meld_swarm_wobble_spacing_coupling_behaves() {
+        // Constant LFO +1 shifts every voice sharp by the wobble depth;
+        // at spacing 0 the stack is unison, so crossings measure the
+        // shift directly over 1 s (440 Hz base).
+        let seq = |m2: f32, lfo: f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        3,
+                        100.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        lfo,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let base = crossings(&seq(0.0, 0.0, 44_100));
+        // Spacing 0: depth 12.5c -> +0.72% rate -> ~3 extra crossings/s.
+        let shifted0 = crossings(&seq(0.0, 1.0, 44_100));
+        assert!(
+            shifted0 >= base + 2,
+            "spacing0 wobble crossings {shifted0} base {base}"
+        );
+        // Spacing 50 (m2=100): depth 25c -> +1.45% -> ~6 extra, more
+        // than at spacing 0 (the coupling).
+        let shifted50 = crossings(&seq(100.0, 1.0, 44_100));
+        let base50 = crossings(&seq(100.0, 0.0, 44_100));
+        assert!(
+            shifted50 - base50 > shifted0 - base,
+            "coupled delta50 {} delta0 {}",
+            shifted50 - base50,
+            shifted0 - base
+        );
+        // Amount 0 still ignores the LFO entirely.
+        let mut state = 0.0f64;
+        let a: Vec<f64> = (0..4410)
+            .map(|i| {
+                meld_osc(
+                    3,
+                    0.0,
+                    100.0,
+                    440.0,
+                    i as f64 / 44_100.0,
+                    69,
+                    44_100.0,
+                    1.0,
+                    &mut state,
+                )
+            })
+            .collect();
+        let mut state = 0.0f64;
+        let b: Vec<f64> = (0..4410)
+            .map(|i| {
+                meld_osc(
+                    3,
+                    0.0,
+                    100.0,
+                    440.0,
+                    i as f64 / 44_100.0,
+                    69,
+                    44_100.0,
+                    0.0,
+                    &mut state,
+                )
+            })
+            .collect();
+        assert_eq!(a, b);
+        assert!(a.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
