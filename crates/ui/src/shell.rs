@@ -74,6 +74,10 @@ pub struct Shell {
     pub selected_device: Option<usize>,
     /// The shown section of each catalog panel, by (track id, device index).
     pub panel_pages: std::collections::HashMap<(u64, usize), usize>,
+    /// Keyboard cursors of the Settings rows, the Browser items and the Device parameters.
+    pub settings_cursor: usize,
+    pub library_cursor: usize,
+    pub param_cursor: usize,
     pub dirty: bool,
     pub transport: Transport,
     pub settings_open: bool,
@@ -124,6 +128,9 @@ impl Shell {
             library_tag_overrides: std::collections::HashMap::new(),
             selected_device: None,
             panel_pages: std::collections::HashMap::new(),
+            settings_cursor: 0,
+            library_cursor: 0,
+            param_cursor: 0,
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
             settings_open: false,
@@ -705,8 +712,18 @@ impl Shell {
             FontId::proportional(m.font_label + 2.0),
             c.text,
         );
-        for (rect, (label, value, _)) in rows.iter().zip(self.settings_rows().iter()) {
+        for (k, (rect, (label, value, _))) in
+            rows.iter().zip(self.settings_rows().iter()).enumerate()
+        {
             p.rect_filled(*rect, 2.0, c.panel_alt);
+            if k == self.settings_cursor {
+                p.rect_stroke(
+                    *rect,
+                    2.0,
+                    Stroke::new(1.0_f32, c.accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
             p.text(
                 rect.left_center() + Vec2::new(8.0, 0.0),
                 Align2::LEFT_CENTER,
@@ -740,77 +757,7 @@ impl Shell {
         }
         let focus_control = self.focus == Some(FocusArea::ControlBar);
         let pressed = ctx.input_mut(|i| {
-            let keys = [
-                (egui::Key::Tab, egui::Modifiers::NONE),
-                (egui::Key::Tab, egui::Modifiers::SHIFT),
-                (egui::Key::Questionmark, egui::Modifiers::SHIFT),
-                (egui::Key::Space, egui::Modifiers::NONE),
-                (egui::Key::Enter, egui::Modifiers::NONE),
-                (egui::Key::F9, egui::Modifiers::NONE),
-                (egui::Key::O, egui::Modifiers::NONE),
-                (
-                    egui::Key::Num3,
-                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
-                ),
-                (
-                    egui::Key::Num4,
-                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
-                ),
-                (egui::Key::B, egui::Modifiers::CTRL | egui::Modifiers::ALT),
-                (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::ALT),
-                (egui::Key::Comma, egui::Modifiers::CTRL),
-                (egui::Key::T, egui::Modifiers::CTRL),
-                (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
-                (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::ALT),
-                (egui::Key::Z, egui::Modifiers::CTRL),
-                (egui::Key::Y, egui::Modifiers::CTRL),
-                (egui::Key::ArrowUp, egui::Modifiers::NONE),
-                (egui::Key::ArrowDown, egui::Modifiers::NONE),
-                (egui::Key::ArrowLeft, egui::Modifiers::NONE),
-                (egui::Key::ArrowRight, egui::Modifiers::NONE),
-                (egui::Key::PageUp, egui::Modifiers::NONE),
-                (egui::Key::PageDown, egui::Modifiers::NONE),
-                (egui::Key::Delete, egui::Modifiers::NONE),
-                (egui::Key::Escape, egui::Modifiers::NONE),
-                (egui::Key::Home, egui::Modifiers::NONE),
-                (egui::Key::F12, egui::Modifiers::NONE),
-                (egui::Key::S, egui::Modifiers::NONE),
-                (egui::Key::C, egui::Modifiers::NONE),
-                (egui::Key::F1, egui::Modifiers::NONE),
-                (egui::Key::F2, egui::Modifiers::NONE),
-                (egui::Key::F3, egui::Modifiers::NONE),
-                (egui::Key::F4, egui::Modifiers::NONE),
-                (egui::Key::F5, egui::Modifiers::NONE),
-                (egui::Key::F6, egui::Modifiers::NONE),
-                (egui::Key::F7, egui::Modifiers::NONE),
-                (egui::Key::F8, egui::Modifiers::NONE),
-                (egui::Key::Num0, egui::Modifiers::ALT),
-                (egui::Key::Num1, egui::Modifiers::ALT),
-                (egui::Key::Num2, egui::Modifiers::ALT),
-                (egui::Key::Num3, egui::Modifiers::ALT),
-                (egui::Key::Num4, egui::Modifiers::ALT),
-                (egui::Key::Num5, egui::Modifiers::ALT),
-                (egui::Key::Num6, egui::Modifiers::ALT),
-                (egui::Key::Num7, egui::Modifiers::ALT),
-                (egui::Key::Num8, egui::Modifiers::ALT),
-                (egui::Key::L, egui::Modifiers::CTRL),
-                (egui::Key::G, egui::Modifiers::CTRL),
-                (egui::Key::G, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
-                (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
-                (egui::Key::Space, egui::Modifiers::SHIFT),
-                (egui::Key::F9, egui::Modifiers::SHIFT),
-                (egui::Key::R, egui::Modifiers::CTRL),
-                (
-                    egui::Key::ArrowUp,
-                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
-                ),
-                (
-                    egui::Key::ArrowDown,
-                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
-                ),
-                (egui::Key::G, egui::Modifiers::CTRL | egui::Modifiers::ALT),
-                (egui::Key::H, egui::Modifiers::CTRL | egui::Modifiers::ALT),
-            ];
+            let keys = bound_keys();
             for (key, mods) in keys {
                 if i.consume_key(mods, key) {
                     return shortcuts::action_for(key, mods);
@@ -969,10 +916,192 @@ impl Shell {
         }
     }
 
+    /// Arrow keys, Page keys and Enter act on the focused list: the open Settings
+    /// dialog, the Browser (Alt+5) or the Device view (Alt+4). Elsewhere they move the
+    /// clip-slot selection as before.
+    fn route_for_focus(&self, action: Action) -> Action {
+        let device = self.focus == Some(FocusArea::Device) && self.detail_open;
+        let list =
+            self.settings_open || (self.focus == Some(FocusArea::Browser) && self.browser_open);
+        match action {
+            Action::MoveSelection { track: 0, scene } if list => Action::MoveCursor(scene as i8),
+            Action::LaunchSelected if list => Action::ActivateCursor,
+            Action::MoveSelection { track, scene: 0 } if device => Action::MoveCursor(track as i8),
+            Action::MoveSelection { track: 0, scene } if device => {
+                Action::NudgeParam(-(scene as i8) * 10)
+            }
+            Action::PageScenes(pages) if device => {
+                let index = self.selected_device.unwrap_or(0);
+                let count = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(self.selected_track)
+                    .and_then(|t| t.devices.get(index))
+                    .map(|d| ableton_devices::panel_sections(&d.id).len())
+                    .unwrap_or(0);
+                if count == 0 {
+                    return action;
+                }
+                let page = (self.panel_page(index) as i16 + pages).rem_euclid(count as i16);
+                Action::SelectPanelSection {
+                    device: index as u8,
+                    section: page as u8,
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// The parameters the Device cursor walks: the open panel section, or every
+    /// parameter of a device without a catalog panel.
+    pub fn keyboard_params(&self, device: usize) -> Vec<usize> {
+        let Some(found) = self
+            .set
+            .state()
+            .tracks
+            .get(self.selected_track)
+            .and_then(|t| t.devices.get(device))
+        else {
+            return Vec::new();
+        };
+        let sections = ableton_devices::panel_sections(&found.id);
+        match sections.get(self.panel_page(device)) {
+            Some(section) => section.params.to_vec(),
+            None => (0..ableton_devices::spec(&found.id).map_or(0, |s| s.params.len())).collect(),
+        }
+    }
+
+    fn move_cursor(&mut self, step: i8) {
+        let step = step as i64;
+        let wrap = |at: usize, len: usize| -> usize {
+            if len == 0 {
+                0
+            } else {
+                (at as i64 + step).rem_euclid(len as i64) as usize
+            }
+        };
+        if self.settings_open {
+            let rows = self.settings_rows();
+            self.settings_cursor = wrap(self.settings_cursor, rows.len());
+            if let Some((label, value, _)) = rows.get(self.settings_cursor) {
+                self.info_text = format!("Settings: {label} ({value}). Enter changes it.");
+            }
+        } else if self.focus == Some(FocusArea::Browser) {
+            self.library_cursor = wrap(self.library_cursor, self.library.len().min(12));
+            if let Some(item) = self.library.get(self.library_cursor) {
+                self.info_text = format!("Browser: {}. Enter loads it.", item.name);
+            }
+        } else {
+            // Device view: walk the parameters, moving to the next device past the end.
+            let devices = self
+                .set
+                .state()
+                .tracks
+                .get(self.selected_track)
+                .map_or(0, |t| t.devices.len());
+            if devices == 0 {
+                self.info_text = "No devices on this track.".to_string();
+                return;
+            }
+            let mut device = self.selected_device.unwrap_or(0).min(devices - 1);
+            let mut at = self.param_cursor as i64 + step;
+            if at < 0 {
+                device = (device + devices - 1) % devices;
+                at = self.keyboard_params(device).len() as i64 - 1;
+            } else if at as usize >= self.keyboard_params(device).len() {
+                device = (device + 1) % devices;
+                at = 0;
+            }
+            self.selected_device = Some(device);
+            self.param_cursor = at.max(0) as usize;
+            self.describe_param();
+        }
+    }
+
+    fn describe_param(&mut self) {
+        let device = self.selected_device.unwrap_or(0);
+        let Some(found) = self
+            .set
+            .state()
+            .tracks
+            .get(self.selected_track)
+            .and_then(|t| t.devices.get(device))
+        else {
+            return;
+        };
+        let params = self.keyboard_params(device);
+        if let Some((&index, spec)) = params
+            .get(self.param_cursor)
+            .zip(ableton_devices::spec(&found.id))
+        {
+            let value = found.values.get(index).copied().unwrap_or(0.0);
+            self.info_text = format!(
+                "{}: {} {value:.2} {}. Up and Down change it.",
+                found.name, spec.params[index].name, spec.params[index].unit
+            );
+        }
+    }
+
+    /// Steps are in tenths of a percent of the range: arrows send ±10, Shift+arrows ±1
+    /// (shortcuts §42 Decrement/Increment and Fine Adjustments).
+    fn nudge_param(&mut self, step: i8) {
+        if self.focus != Some(FocusArea::Device) {
+            self.info_text = "Focus the Device view (Alt+4) to adjust parameters.".to_string();
+            return;
+        }
+        let device = self.selected_device.unwrap_or(0);
+        let Some((track_id, found)) = self
+            .set
+            .state()
+            .tracks
+            .get(self.selected_track)
+            .and_then(|t| t.devices.get(device).map(|d| (t.id, d.clone())))
+        else {
+            self.info_text = "No device to edit.".to_string();
+            return;
+        };
+        let params = self.keyboard_params(device);
+        let (Some(&index), Some(spec)) = (
+            params.get(self.param_cursor),
+            ableton_devices::spec(&found.id),
+        ) else {
+            return;
+        };
+        let param = spec.params[index];
+        let span = param.max - param.min;
+        // Switches and choices move one whole step; continuous values one percent.
+        let delta = if param.unit.is_empty() && span <= 16.0 && span.fract() == 0.0 {
+            f32::from(step.signum())
+        } else {
+            span / 1000.0 * f32::from(step)
+        };
+        let now = found.values.get(index).copied().unwrap_or(param.default);
+        let value = (now + delta).clamp(param.min, param.max);
+        let arg = format!("{track_id} {device} {index} {value}");
+        if self.run_model(ableton_commands::id::DEVICE_PARAM, Some(&arg)) {
+            self.selected_device = Some(device);
+            self.describe_param();
+        }
+    }
+
     /// Apply one action. This is the only place that changes view state from a command.
     pub fn apply(&mut self, action: Action) {
+        let action = self.route_for_focus(action);
         self.last_command = Some(action.id());
         match action {
+            Action::MoveCursor(step) => self.move_cursor(step),
+            Action::ActivateCursor => {
+                if self.settings_open {
+                    if let Some((_, _, row)) = self.settings_rows().get(self.settings_cursor) {
+                        let row = *row;
+                        self.apply(row);
+                    }
+                } else if self.focus == Some(FocusArea::Browser) {
+                    self.load_library_item(self.library_cursor);
+                }
+            }
+            Action::NudgeParam(step) => self.nudge_param(step),
             Action::ToggleView => {
                 self.screen = match self.screen {
                     Screen::Session => Screen::Arrangement,
@@ -1134,6 +1263,7 @@ impl Shell {
                     self.panel_pages
                         .insert((track.id, device as usize), section as usize);
                     self.selected_device = Some(device as usize);
+                    self.param_cursor = 0;
                 }
             }
             Action::OpenDeviceForTrack(track) => {
@@ -2482,11 +2612,16 @@ impl Shell {
                 FontId::proportional(m.font_small),
                 c.text_dim,
             );
-            for (item, rect) in
-                self.library.iter().take(12).zip(
-                    library_row_rects(area, self.library.len(), self.browser_extra_px()).iter(),
-                )
+            for (k, (item, rect)) in self
+                .library
+                .iter()
+                .take(12)
+                .zip(library_row_rects(area, self.library.len(), self.browser_extra_px()).iter())
+                .enumerate()
             {
+                if self.focus == Some(FocusArea::Browser) && k == self.library_cursor {
+                    p.rect_filled(*rect, 2.0, c.panel_alt);
+                }
                 p.text(
                     rect.left_center() + Vec2::new(4.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -3278,6 +3413,15 @@ impl Shell {
                     let cells = device_cells(body, strip_h, devices);
                     for (device_index, device) in devices.iter().enumerate() {
                         let cell = cells[device_index];
+                        // The parameter under the keyboard cursor (Alt+4 focus).
+                        let cursor = (self.focus == Some(FocusArea::Device)
+                            && self.selected_device.unwrap_or(0) == device_index)
+                            .then(|| {
+                                self.keyboard_params(device_index)
+                                    .get(self.param_cursor)
+                                    .copied()
+                            })
+                            .flatten();
                         p.rect_filled(cell, 3.0, c.panel);
                         if self.selected_device == Some(device_index) {
                             p.rect_stroke(
@@ -3359,6 +3503,17 @@ impl Shell {
                                         1.0,
                                         c.accent,
                                     );
+                                    if cursor == Some(index) {
+                                        p.rect_stroke(
+                                            Rect::from_min_max(
+                                                bar.min - Vec2::new(3.0, 15.0),
+                                                bar.max + Vec2::new(3.0, 3.0),
+                                            ),
+                                            2.0,
+                                            Stroke::new(1.0_f32, c.accent),
+                                            egui::StrokeKind::Outside,
+                                        );
+                                    }
                                 }
                                 if section.name == "Pad View" {
                                     let area = Rect::from_min_max(
@@ -3488,6 +3643,17 @@ impl Shell {
                                         1.0,
                                         c.accent,
                                     );
+                                    if cursor == Some(index) {
+                                        p.rect_stroke(
+                                            Rect::from_min_max(
+                                                bar.min - Vec2::new(3.0, 15.0),
+                                                bar.max + Vec2::new(3.0, 3.0),
+                                            ),
+                                            2.0,
+                                            Stroke::new(1.0_f32, c.accent),
+                                            egui::StrokeKind::Outside,
+                                        );
+                                    }
                                     py += 22.0;
                                 }
                             }
@@ -3813,6 +3979,83 @@ fn device_cells(body: Rect, strip_h: f32, devices: &[ableton_model::DeviceState]
             cell
         })
         .collect()
+}
+
+/// Every key chord the shell reads each frame (§42 shortcuts); `action_for` maps them.
+fn bound_keys() -> Vec<(egui::Key, egui::Modifiers)> {
+    vec![
+        (egui::Key::Tab, egui::Modifiers::NONE),
+        (egui::Key::Tab, egui::Modifiers::SHIFT),
+        (egui::Key::Questionmark, egui::Modifiers::SHIFT),
+        (egui::Key::Space, egui::Modifiers::NONE),
+        (egui::Key::Enter, egui::Modifiers::NONE),
+        (egui::Key::F9, egui::Modifiers::NONE),
+        (egui::Key::O, egui::Modifiers::NONE),
+        (
+            egui::Key::Num3,
+            egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        ),
+        (
+            egui::Key::Num4,
+            egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        ),
+        (egui::Key::B, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        (egui::Key::Comma, egui::Modifiers::CTRL),
+        (egui::Key::T, egui::Modifiers::CTRL),
+        (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+        (egui::Key::T, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        (egui::Key::Z, egui::Modifiers::CTRL),
+        (egui::Key::Y, egui::Modifiers::CTRL),
+        (egui::Key::ArrowUp, egui::Modifiers::NONE),
+        (egui::Key::ArrowDown, egui::Modifiers::NONE),
+        (egui::Key::ArrowLeft, egui::Modifiers::NONE),
+        (egui::Key::ArrowRight, egui::Modifiers::NONE),
+        (egui::Key::PageUp, egui::Modifiers::NONE),
+        (egui::Key::PageDown, egui::Modifiers::NONE),
+        (egui::Key::Delete, egui::Modifiers::NONE),
+        (egui::Key::Escape, egui::Modifiers::NONE),
+        (egui::Key::Home, egui::Modifiers::NONE),
+        (egui::Key::F12, egui::Modifiers::NONE),
+        (egui::Key::S, egui::Modifiers::NONE),
+        (egui::Key::C, egui::Modifiers::NONE),
+        (egui::Key::F1, egui::Modifiers::NONE),
+        (egui::Key::F2, egui::Modifiers::NONE),
+        (egui::Key::F3, egui::Modifiers::NONE),
+        (egui::Key::F4, egui::Modifiers::NONE),
+        (egui::Key::F5, egui::Modifiers::NONE),
+        (egui::Key::F6, egui::Modifiers::NONE),
+        (egui::Key::F7, egui::Modifiers::NONE),
+        (egui::Key::F8, egui::Modifiers::NONE),
+        (egui::Key::Num0, egui::Modifiers::ALT),
+        (egui::Key::Num1, egui::Modifiers::ALT),
+        (egui::Key::Num2, egui::Modifiers::ALT),
+        (egui::Key::Num3, egui::Modifiers::ALT),
+        (egui::Key::Num4, egui::Modifiers::ALT),
+        (egui::Key::Num5, egui::Modifiers::ALT),
+        (egui::Key::Num6, egui::Modifiers::ALT),
+        (egui::Key::Num7, egui::Modifiers::ALT),
+        (egui::Key::Num8, egui::Modifiers::ALT),
+        (egui::Key::L, egui::Modifiers::CTRL),
+        (egui::Key::G, egui::Modifiers::CTRL),
+        (egui::Key::G, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+        (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
+        (egui::Key::Space, egui::Modifiers::SHIFT),
+        (egui::Key::ArrowUp, egui::Modifiers::SHIFT),
+        (egui::Key::ArrowDown, egui::Modifiers::SHIFT),
+        (egui::Key::F9, egui::Modifiers::SHIFT),
+        (egui::Key::R, egui::Modifiers::CTRL),
+        (
+            egui::Key::ArrowUp,
+            egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        ),
+        (
+            egui::Key::ArrowDown,
+            egui::Modifiers::CTRL | egui::Modifiers::ALT,
+        ),
+        (egui::Key::G, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+        (egui::Key::H, egui::Modifiers::CTRL | egui::Modifiers::ALT),
+    ]
 }
 
 /// The section list of a catalog panel, one row per section, as many as fit.
@@ -4189,6 +4432,156 @@ mod tests {
         assert!(s.set.state().tracks[0].mute);
         s.apply(Action::UnsoloAll);
         assert!(!s.set.state().tracks[0].solo);
+    }
+
+    /// M14 gate: a keyboard-only path reaches and operates every M2 screen (Control Bar,
+    /// Session, Arrangement, Clip and Device views, Browser, Mixer, Info View, Settings,
+    /// Status Bar), and Escape or Alt+1 always leads back out: no focus trap.
+    #[test]
+    fn keyboard_only_path_through_every_m2_screen() {
+        use egui::{Key, Modifiers as M};
+        let dir = std::env::temp_dir().join("ableton-ui-keyboard-path");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kick.wav"), b"x").unwrap();
+        let preset = ableton_devices::default_state("compressor").unwrap();
+        std::fs::write(
+            dir.join("squash-preset.ablt"),
+            serde_json::to_string(&preset).unwrap(),
+        )
+        .unwrap();
+        let items = ableton_model::library::index(&dir);
+        let mut s = Shell::new(ThemeKind::Dark).with_library(items);
+        let bound = bound_keys();
+        let press = |s: &mut Shell, key: Key, mods: M| {
+            assert!(bound.contains(&(key, mods)), "{key:?} {mods:?} is not read");
+            let action = shortcuts::action_for(key, mods)
+                .unwrap_or_else(|| panic!("{key:?} {mods:?} has no action"));
+            s.apply(action);
+            assert!(!s.info_text.is_empty() || !s.status.is_empty());
+        };
+        let leave = |s: &mut Shell| {
+            press(s, Key::Escape, M::NONE);
+            press(s, Key::Num1, M::ALT);
+            assert_eq!(s.focus, Some(FocusArea::Session));
+            assert!(!s.settings_open);
+        };
+
+        // Control Bar: focus it, then transport and metronome; digits start tempo entry.
+        press(&mut s, Key::Num0, M::ALT);
+        assert_eq!(s.focus, Some(FocusArea::ControlBar));
+        press(&mut s, Key::Space, M::NONE);
+        press(&mut s, Key::O, M::NONE);
+        assert!(s.playing && s.metronome);
+        s.apply(Action::BeginTempoEntry('9'));
+        assert!(s.text_entry.is_some());
+        s.text_entry.as_mut().unwrap().buffer = "96".to_string();
+        s.apply(Action::SubmitTextEntry);
+        assert_eq!(s.set.state().tempo, 96.0);
+        press(&mut s, Key::Space, M::NONE);
+        leave(&mut s);
+
+        // Session View: add a track, move the selection, launch.
+        press(&mut s, Key::T, M::CTRL);
+        let tracks = s.set.state().tracks.len();
+        press(&mut s, Key::ArrowDown, M::NONE);
+        press(&mut s, Key::ArrowUp, M::NONE);
+        assert_eq!(s.selected.map(|(_, scene)| scene), Some(0));
+        press(&mut s, Key::Enter, M::NONE);
+        leave(&mut s);
+
+        // Browser: focus it, walk the items, load the preset onto the selected track.
+        press(&mut s, Key::Num5, M::ALT);
+        assert!(s.browser_open);
+        let preset_row = s
+            .library
+            .iter()
+            .position(|i| i.name.contains("squash"))
+            .unwrap();
+        let rows = s.library.len().min(12);
+        for _ in 0..(preset_row + rows - s.library_cursor) % rows {
+            press(&mut s, Key::ArrowDown, M::NONE);
+        }
+        assert_eq!(s.library_cursor, preset_row);
+        let before = s.set.state().tracks[s.selected_track].devices.len();
+        press(&mut s, Key::Enter, M::NONE);
+        assert_eq!(
+            s.set.state().tracks[s.selected_track].devices.len(),
+            before + 1
+        );
+        leave(&mut s);
+
+        // Device view: focus, walk the parameters, change one, page a section, undo.
+        press(&mut s, Key::Num4, M::ALT);
+        assert!(s.detail_open && s.detail_page == DetailPage::Device);
+        let device = s.set.state().tracks[s.selected_track].devices.len() - 1;
+        s.selected_device = Some(device);
+        press(&mut s, Key::ArrowRight, M::NONE);
+        assert_eq!(s.param_cursor, 1);
+        let param = s.keyboard_params(device)[1];
+        let value =
+            |s: &Shell| s.set.state().tracks[s.selected_track].devices[device].values[param];
+        let start = value(&s);
+        press(&mut s, Key::ArrowUp, M::NONE);
+        let coarse = value(&s) - start;
+        assert!(coarse > 0.0);
+        press(&mut s, Key::ArrowDown, M::SHIFT);
+        let fine = value(&s) - start;
+        assert!(
+            (fine - coarse * 0.9).abs() < 1e-3,
+            "{start} {coarse} {fine}"
+        );
+        press(&mut s, Key::Z, M::CTRL);
+        press(&mut s, Key::Z, M::CTRL);
+        assert_eq!(value(&s), start);
+        press(&mut s, Key::PageDown, M::NONE);
+        assert_eq!(s.panel_page(device), 1);
+        leave(&mut s);
+
+        // Clip view and Arrangement View.
+        press(&mut s, Key::Num3, M::CTRL | M::ALT);
+        assert!(s.detail_open && s.detail_page == DetailPage::Clip);
+        press(&mut s, Key::Num2, M::ALT);
+        assert_eq!(s.screen, Screen::Arrangement);
+        press(&mut s, Key::Tab, M::NONE);
+        assert_eq!(s.screen, Screen::Session);
+        leave(&mut s);
+
+        // Mixer: show it, solo and arm the selected track, resize it.
+        let mixer = s.mixer_open;
+        press(&mut s, Key::M, M::CTRL | M::ALT);
+        assert_ne!(s.mixer_open, mixer);
+        if !s.mixer_open {
+            press(&mut s, Key::M, M::CTRL | M::ALT);
+        }
+        press(&mut s, Key::S, M::NONE);
+        press(&mut s, Key::C, M::NONE);
+        let track = &s.set.state().tracks[s.selected_track];
+        assert!(track.solo);
+        press(&mut s, Key::ArrowUp, M::CTRL | M::ALT);
+        leave(&mut s);
+
+        // Info View.
+        let info = s.info_open;
+        press(&mut s, Key::Questionmark, M::SHIFT);
+        assert_ne!(s.info_open, info);
+        leave(&mut s);
+
+        // Settings: open, walk to Theme, change it, close.
+        press(&mut s, Key::Comma, M::CTRL);
+        assert!(s.settings_open);
+        let rows = s.settings_rows().len();
+        for _ in 0..rows {
+            press(&mut s, Key::ArrowDown, M::NONE);
+        }
+        assert_eq!(s.settings_cursor, 0);
+        assert_eq!(s.settings_rows()[0].0, "Theme");
+        press(&mut s, Key::Enter, M::NONE);
+        assert_eq!(s.theme.kind, ThemeKind::Light);
+        leave(&mut s);
+
+        // Status Bar: it reports the Set and the last change.
+        assert!(s.status.contains(&format!("{tracks} tracks")));
     }
 
     #[test]

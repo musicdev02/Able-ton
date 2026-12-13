@@ -99,6 +99,13 @@ pub enum Action {
         device: u8,
         section: u8,
     },
+    /// Move the keyboard cursor of the focused list (Settings rows, Browser items or
+    /// Device parameters) by `n` rows.
+    MoveCursor(i8),
+    /// Activate the row under the keyboard cursor of the focused list.
+    ActivateCursor,
+    /// Step the parameter under the Device cursor up (positive) or down by one step.
+    NudgeParam(i8),
     CycleLibraryPack,
     CycleLibraryTag,
     ToggleFilterView,
@@ -169,6 +176,8 @@ impl Action {
                 c::VIEW_BROWSER
             }
             SelectDevice(_) | OpenDeviceForTrack(_) | SelectPanelSection { .. } => c::VIEW_DEVICE,
+            MoveCursor(_) | ActivateCursor => c::VIEW_SETTINGS,
+            NudgeParam(_) => c::DEVICE_PARAM,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -218,6 +227,8 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
         return match key {
             Key::Tab => Some(ToggleDetailPage),
             Key::Questionmark => Some(ToggleInfoView),
+            Key::ArrowUp => Some(NudgeParam(1)),
+            Key::ArrowDown => Some(NudgeParam(-1)),
             Key::Space => Some(TogglePlay),
             Key::F9 => Some(ToggleRecord),
             _ => None,
@@ -482,6 +493,9 @@ mod tests {
                 device: 0,
                 section: 0,
             },
+            Action::MoveCursor(1),
+            Action::ActivateCursor,
+            Action::NudgeParam(1),
             Action::CycleLibraryPack,
             Action::CycleLibraryTag,
             Action::ToggleFilterView,

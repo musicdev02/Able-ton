@@ -58,6 +58,9 @@ impl App {
             shell.library_query = args.library_query.clone();
             shell = shell.with_library(items);
         }
+        if let Some(region) = args.focus {
+            shell.apply(ableton_ui::Action::FocusRegion(region));
+        }
         // Screenshots and the a11y dump stay deterministic: no sound card for them.
         let output = if args.screenshot.is_none() && !args.a11y {
             ableton_audio::device::Output::open()

@@ -19,6 +19,7 @@ Usage: ableton [options]
   --select <t>,<s>       select clip slot at track t, scene s (zero based)
   --launch               launch the selected clip slot at start
   --routing in|out       open the selected track's input or output list at start
+  --focus <0-5>          focus a region at start, as Alt+0..Alt+5 does
   --a11y                 print the accessibility tree and exit
   --library <dir>        index a folder and list it in the Browser
   --library-query <text> filter the library list
@@ -39,6 +40,7 @@ pub struct Args {
     pub select: Option<(u16, u16)>,
     pub launch: bool,
     pub routing: Option<bool>,
+    pub focus: Option<u8>,
     pub a11y: bool,
     pub library: Option<String>,
     pub library_query: String,
@@ -59,6 +61,7 @@ impl Default for Args {
             select: None,
             launch: false,
             routing: None,
+            focus: None,
             a11y: false,
             library: None,
             library_query: String::new(),
@@ -167,6 +170,15 @@ impl Args {
                         _ => return Err(ParseError::BadValue { flag, value }),
                     });
                 }
+                "--focus" => {
+                    let value = it
+                        .next()
+                        .ok_or_else(|| ParseError::MissingValue(flag.clone()))?;
+                    match value.parse::<u8>() {
+                        Ok(n) if n <= 5 => args.focus = Some(n),
+                        _ => return Err(ParseError::BadValue { flag, value }),
+                    }
+                }
                 "--a11y" => args.a11y = true,
                 "--library" => {
                     args.library = Some(
@@ -230,6 +242,12 @@ mod tests {
             parse("--select 1").unwrap_err(),
             ParseError::BadValue { .. }
         ));
+    }
+
+    #[test]
+    fn focus_region_is_parsed() {
+        assert_eq!(parse("--focus 4").unwrap().focus, Some(4));
+        assert!(parse("--focus 9").is_err());
     }
 
     #[test]
