@@ -1200,9 +1200,13 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
             (phase + index * (TAU * freq * ratio * t).sin()).sin()
         }
         2 => {
+            // Sub: main osc morphs sine->square (m1); sub-osc sine one
+            // octave down mixed by m2, normalized by (1 + sub level)
+            // so the peak stays bounded at full sub level.
             let morph = m1 as f64 / 100.0;
+            let sub = m2 as f64 / 100.0;
             let square = if frac < 0.5 { 1.0 } else { -1.0 };
-            phase.sin() * (1.0 - morph) + square * morph + (phase * 0.5).sin() * (m2 as f64 / 100.0)
+            (phase.sin() * (1.0 - morph) + square * morph + (phase * 0.5).sin() * sub) / (1.0 + sub)
         }
         3 => {
             // Swarm: seven detuned copies (spacing from Rate/m2) with a
@@ -1345,18 +1349,26 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
                 + noise_at(idx) * (m2 as f64 / 100.0) * 0.5
         }
         15 => {
-            // Fold Fm: FM whose carrier waveform is shaped by Shape (m2).
+            // Fold Fm: FM (Amount/m1) at ratio 1 whose modulator and
+            // carrier both take the Shape waveform (m2). At Shape 0
+            // (sine) this is plain sine FM, identical to before.
             let index = (m1 as f64 / 100.0) * 10.0;
-            let mod_ph = phase + index * phase.sin();
+            let shape = m2 as f64 / 100.0;
+            let modulator = basic_wave(shape, 0.5, phase, frac);
+            let mod_ph = phase + index * modulator;
             let mfrac = (mod_ph / TAU).fract();
-            basic_wave(m2 as f64 / 100.0, 0.5, mod_ph, mfrac)
+            basic_wave(shape, 0.5, mod_ph, mfrac)
         }
         16 => {
-            // Squelch: FM with feedback-flavored extra phase term (v1
-            // stateless approximation of the manual's feedback FM).
+            // Squelch: feedback FM approximated statelessly by two
+            // fixed-point iterations: y1 = sin(phase + index*sin(phase)
+            // + fb*sin(phase/2)), y2 = sin(phase + index*sin(phase)
+            // + fb*y1). True stateful feedback (per-voice state) is a
+            // recorded gap; at fb=0/index=0 this is a plain sine.
             let index = (m1 as f64 / 100.0) * 10.0;
             let fb = (m2 as f64 / 100.0) * 3.0;
-            (phase + index * phase.sin() + fb * (phase * 0.5).sin()).sin()
+            let y1 = (phase + index * phase.sin() + fb * (phase * 0.5).sin()).sin();
+            (phase + index * phase.sin() + fb * y1).sin()
         }
         17 => {
             // Simple Fm: sine FM, gentler index/ratio ranges than Harmonic Fm.
@@ -6574,6 +6586,80 @@ mod tests {
         let sync_uneq = build(6.0, 50.0, 0.0);
         assert_ne!(sync_uneq.left, sync_eq.left);
         assert!(sync_uneq.peak() > 0.02);
+    }
+
+    #[test]
+    fn meld_osc_sub_fold_squelch_refinements_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |atype: f32, m1: f32, m2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[0] = atype;
+            state.values[1] = m1;
+            state.values[2] = m2;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let max_diff = |a: &Mixdown, b: &Mixdown| -> f32 {
+            a.left
+                .iter()
+                .zip(b.left.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let sine = build(0.0, 0.0, 50.0);
+        // Sub identity: morph 0 + sub 0 = plain sine.
+        let sub_flat = build(2.0, 0.0, 0.0);
+        assert!(
+            max_diff(&sub_flat, &sine) < 1e-5,
+            "sub identity {}",
+            max_diff(&sub_flat, &sine)
+        );
+        // Sub normalization: full sub level does not exceed the
+        // no-sub peak by more than filter ringing (previously the
+        // unnormalized sum reached ~1.6x).
+        let sub_full = build(2.0, 0.0, 100.0);
+        assert!(
+            sub_full.peak() <= sine.peak() * 1.15,
+            "sub full peak {} sine {}",
+            sub_full.peak(),
+            sine.peak()
+        );
+        assert_ne!(sub_full.left, sine.left);
+        // Fold FM identity at index 0 + sine shape = plain sine.
+        let fold_flat = build(15.0, 0.0, 0.0);
+        assert!(max_diff(&fold_flat, &sine) < 1e-5, "fold identity");
+        // Fold with square shape (m2 100) + index differs from sine FM
+        // at sine shape and sounds.
+        let fold_sq = build(15.0, 80.0, 100.0);
+        let fold_sine = build(15.0, 80.0, 0.0);
+        assert_ne!(fold_sq.left, fold_sine.left);
+        assert!(fold_sq.peak() > 0.02 && fold_sq.left.iter().all(|x| x.is_finite()));
+        // Squelch identity at index 0 + feedback 0 = plain sine.
+        let squelch_flat = build(16.0, 0.0, 0.0);
+        assert!(max_diff(&squelch_flat, &sine) < 1e-5, "squelch identity");
+        // Squelch feedback (m2 100) changes the render vs no feedback
+        // at the same index, stays finite and sounding.
+        let squelch_fb = build(16.0, 50.0, 100.0);
+        let squelch_plain = build(16.0, 50.0, 0.0);
+        assert_ne!(squelch_fb.left, squelch_plain.left);
+        assert!(squelch_fb.peak() > 0.02);
+        assert!(squelch_fb.left.iter().all(|x| x.is_finite()));
     }
 
     #[test]
