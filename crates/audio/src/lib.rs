@@ -1459,12 +1459,15 @@ fn meld_osc(
             // Square 5th: a single pulse-width square whose pitch morphs
             // from the root to a perfect fifth above by 5th Amt (m1),
             // rather than two free-running squares crossfaded (which
-            // beat against each other at intermediate amounts). P Width
-            // (m2) spans 1%..99% duty. At Amt 0 this is the plain pulse
-            // square; at Amt 100 the pure fifth above.
+            // beat against each other at intermediate amounts). The
+            // morph is geometric (log pitch): Amt 50 sits halfway in
+            // pitch at sqrt(1.5)x, not at the linear-frequency
+            // midpoint 1.25x. P Width (m2) spans 1%..99% duty. At Amt
+            // 0 this is the plain pulse square; at Amt 100 the pure
+            // fifth above.
             let width = (m2 as f64 / 100.0).clamp(0.01, 0.99);
-            let amt = m1 as f64 / 100.0;
-            let f = freq * (1.0 + amt * 0.5);
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let f = freq * 1.5f64.powf(amt);
             if (f * t).fract() < width {
                 1.0
             } else {
@@ -8179,7 +8182,8 @@ mod tests {
             .collect();
         assert_eq!(root, expect);
         // Amt 100 = pure fifth above (1.5x crossings), Amt 50 sits
-        // between (1.25x) — a continuous pitch morph, no beating pair.
+        // halfway in pitch at sqrt(1.5)x (~1.2247x crossings) — a
+        // continuous log pitch morph, no beating pair.
         let fifth = seq(100.0, 50.0, 4410);
         let mid = seq(50.0, 50.0, 4410);
         let (c0, c50, c100) = (crossings(&root), crossings(&mid), crossings(&fifth));
@@ -8187,6 +8191,14 @@ mod tests {
         assert!(
             c50 > c0 * 11 / 10 && c50 < c100,
             "mid crossings {c50} root {c0} fifth {c100}"
+        );
+        // One-second midpoint count separates geometric pitch
+        // (1.5^0.5 = 538.9 Hz, ~538 crossings) from the previous
+        // linear-frequency midpoint (550 Hz, ~549 crossings).
+        let mid_long = crossings(&seq(50.0, 50.0, 44_100));
+        assert!(
+            (535..542).contains(&mid_long),
+            "geometric mid crossings {mid_long}"
         );
         // Width endpoints: m2=0 pins duty near 1% positive, m2=100
         // near 99% positive over a long span.
