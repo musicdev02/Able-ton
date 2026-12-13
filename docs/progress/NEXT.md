@@ -2,7 +2,7 @@
 
 Ordered. Take the top item. Never leave this list empty.
 
-1. M8 follow-up: routing menus as drop-down lists (preset cycling and live-input recording shipped).
+1. M8 follow-up: none open (routing drop-down lists, preset cycling and live-input recording shipped).
 2. M5 follow-up: Collision, Electric, Impulse, Tension catalogs and engines; audio-effect parameter catalogs; per-device panels beyond generic bars.
 2c. M9: Drum Rack return chains and per-pad sends (unknown 13).
 3. M12 remainder: generated core-library content (row 19), Phaser-Flanger panel (row 29), step playback-rate multipliers (row 1), groove tools.
