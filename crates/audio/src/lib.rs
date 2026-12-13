@@ -1729,8 +1729,12 @@ fn meld_osc(
         19 => {
             // Extratone: pitch multiplier from Pitch macro with an
             // exponential pitch envelope (Env Amount) at note start.
+            // Env Amount uses a square curve for finer low-end
+            // control: endpoints 0/1 unchanged, midpoint now 0.25
+            // instead of 0.5 of the pitch-envelope excursion.
             let mult = 2f64.powf((m1 as f64 - 50.0) / 25.0);
-            let env_amt = m2 as f64 / 100.0;
+            let env_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let env_amt = env_raw * env_raw;
             let extra_cycles = env_amt * 0.05 * (1.0 - (-t / 0.05).exp());
             (TAU * freq * mult * (t + extra_cycles)).sin()
         }
@@ -8047,6 +8051,53 @@ mod tests {
         assert_ne!(at100.left, build(50.0).left);
         assert!(at100.peak() > 0.02);
         assert!(at100.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn meld_extratone_env_amount_curve_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        19,
+                        50.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+
+        // Square Env Amount curve (mult=1 at m1=50): positive
+        // crossings in the first 100 ms are ~44 at Env 0, ~46 at
+        // Env 25 (env 0.0625), ~49 at Env 50 (env 0.25; the previous
+        // linear env 0.5 gave ~54), and ~64 at Env 100 (endpoint
+        // unchanged at env 1).
+        let c0 = crossings(&seq(0.0, 4410));
+        assert!((42..46).contains(&c0), "extratone env0 crossings {c0}");
+        let c25 = crossings(&seq(25.0, 4410));
+        assert!((45..47).contains(&c25), "extratone env25 crossings {c25}");
+        let c50 = crossings(&seq(50.0, 4410));
+        assert!((48..50).contains(&c50), "extratone env50 crossings {c50}");
+        let full = seq(100.0, 14_700);
+        let c100 = crossings(&full[..4410]);
+        assert!(
+            (62..66).contains(&c100),
+            "extratone env100 crossings {c100}"
+        );
+
+        // The envelope has settled by 300 ms: late crossings match
+        // the settled 440 Hz rate regardless of Env Amount.
+        let late = crossings(&full[13_230..14_112]);
+        assert!((8..10).contains(&late), "extratone late crossings {late}");
+        assert!(full.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
