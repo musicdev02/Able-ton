@@ -715,6 +715,8 @@ enum Voice {
         heads: usize,
         spread: f32,
         gain: f32,
+        start: f32,
+        end: f32,
     },
     Operator {
         ratio: f32,
@@ -900,6 +902,8 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             heads: (value(0).round() as usize).clamp(1, 4),
             spread: value(1).clamp(0.0, 100.0),
             gain: db_gain(value(2)),
+            start: value(3).clamp(0.0, 100.0),
+            end: value(4).clamp(0.0, 100.0),
         }),
         "operator" => Some(Voice::Operator {
             ratio: value(0).clamp(0.1, 10.0),
@@ -1866,6 +1870,18 @@ fn render_notes(
         }
         plans
     };
+    // Looplet sample source (Live 13 row 12 v1): the clip's wav, read
+    // once per clip render; playheads loop its Start..End region.
+    // No readable source falls back to the synth playheads.
+    let want_looplet_sample = matches!(voice, Voice::Looplet { .. })
+        || robin.is_some_and(|vs| vs.iter().any(|v| matches!(v, Voice::Looplet { .. })));
+    let looplet_sample: Option<Mixdown> = if want_looplet_sample {
+        clip.source
+            .as_ref()
+            .and_then(|p| read_wav(Path::new(p)).ok())
+    } else {
+        None
+    };
     // Round Robin ranks: chronological position of each note (by
     // start, then pitch), cycling through the rack's chain voices.
     let robin_rank: Vec<usize> = {
@@ -2183,14 +2199,56 @@ fn render_notes(
                     let phase = TAU * freq * (start as f64 / 100.0 + window_pos) * note_len;
                     phase.sin() as f32 * amp * env
                 }
-                Voice::Looplet { heads, spread, .. } => {
-                    // `heads` detuned playheads of the same voice, averaged.
-                    let mut sum = 0.0f32;
-                    for h in 0..heads {
-                        let detune = 1.0 + (spread as f64 / 100.0) * 0.5 * h as f64 / 3.0;
-                        sum += (TAU * freq * detune * i as f64 / sr).sin() as f32;
+                Voice::Looplet {
+                    heads,
+                    spread,
+                    start,
+                    end,
+                    ..
+                } => {
+                    // Sample-backed playheads (Live 13 row 12 v1): each
+                    // head loops the clip sample's Start..End region at
+                    // the note's pitch ratio, offset across the region
+                    // and detuned by Spread; averaged like the synth
+                    // fallback used when no sample is loaded.
+                    let sampled: Option<f32> = looplet_sample.as_ref().and_then(|sample| {
+                        let total = sample.left.len();
+                        if total == 0 || sample.sample_rate == 0 {
+                            return None;
+                        }
+                        let region_start = (start as f64 / 100.0 * total as f64)
+                            .floor()
+                            .clamp(0.0, total as f64 - 1.0);
+                        let region_end = (end as f64 / 100.0 * total as f64)
+                            .clamp(region_start + 1.0, total as f64);
+                        let region_len = (region_end - region_start).max(1.0);
+                        let rate_ratio = freq / 440.0;
+                        let mut sum = 0.0f64;
+                        for h in 0..heads {
+                            let detune = 1.0 + (spread as f64 / 100.0) * 0.5 * h as f64 / 3.0;
+                            let advance = rate_ratio * detune * (sr / sample.sample_rate as f64);
+                            let offset = h as f64 * region_len / heads.max(1) as f64;
+                            let pos = region_start + (offset + i as f64 * advance) % region_len;
+                            let idx = pos.floor() as usize;
+                            let frac = pos - idx as f64;
+                            let a = sample.left[idx] as f64;
+                            let b = sample.left[(idx + 1).min(total - 1)] as f64;
+                            sum += a + (b - a) * frac;
+                        }
+                        Some((sum / heads.max(1) as f64) as f32)
+                    });
+                    match sampled {
+                        Some(v) => v * amp * env,
+                        None => {
+                            // Synth fallback: `heads` detuned oscillators.
+                            let mut sum = 0.0f32;
+                            for h in 0..heads {
+                                let detune = 1.0 + (spread as f64 / 100.0) * 0.5 * h as f64 / 3.0;
+                                sum += (TAU * freq * detune * i as f64 / sr).sin() as f32;
+                            }
+                            sum / heads.max(1) as f32 * amp * env
+                        }
                     }
-                    sum / heads.max(1) as f32 * amp * env
                 }
                 Voice::Operator { ratio, index, .. } => {
                     // FM: carrier phase modulated by a sine at ratio x freq.
@@ -6779,6 +6837,90 @@ mod tests {
         let single_on = build(1.0, &[0]);
         let single_off = build(0.0, &[0]);
         assert_eq!(single_on.left, single_off.left);
+    }
+
+    #[test]
+    fn looplet_sample_backed_playheads_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        // Custom sample: first half silence, second half 220 Hz sine.
+        let dir = std::env::temp_dir().join("ableton-looplet-sample");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("looplet-src.wav");
+        let mut left = vec![0.0f32; 44_100];
+        for (i, x) in left.iter_mut().enumerate().skip(22_050) {
+            *x = (std::f32::consts::TAU * 220.0 * i as f32 / 44_100.0).sin() * 0.8;
+        }
+        let sample = Mixdown {
+            sample_rate: 44_100,
+            right: left.clone(),
+            left,
+        };
+        write_wav(&path, &sample).unwrap();
+        let build = |pitch: u8, with_source: bool, heads: f32, start: f32, end: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "L", 4.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            if with_source {
+                set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+                    .unwrap();
+            }
+            let mut state = default_state("looplet").unwrap();
+            state.values[0] = heads;
+            state.values[1] = 30.0;
+            state.values[3] = start;
+            state.values[4] = end;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let at = |sec: f64| (sec * 44_100.0) as usize;
+        // Sample-backed (region 50-100% = the 220 Hz half) at pitch 69:
+        // crossings reflect the sample pitch, not the synth fallback.
+        let sampled = build(69, true, 1.0, 50.0, 100.0);
+        let synth = build(69, false, 1.0, 50.0, 100.0);
+        assert_ne!(sampled.left, synth.left);
+        let c_sampled = crossings(&sampled.left[at(0.1)..at(0.4)]);
+        let c_synth = crossings(&synth.left[at(0.1)..at(0.4)]);
+        assert!(
+            c_sampled < c_synth * 7 / 10,
+            "sampled crossings {c_sampled} synth {c_synth}"
+        );
+        assert!(sampled.peak() > 0.02);
+        // Silent region (0-50%): sample-backed render is quiet, while
+        // the synth fallback at the same settings sounds.
+        let silent_region = build(69, true, 1.0, 0.0, 50.0);
+        assert!(
+            silent_region.peak() < 0.01,
+            "silent region peak {}",
+            silent_region.peak()
+        );
+        assert!(synth.peak() > 0.02);
+        // Pitch ratio: pitch 81 (880 Hz, ratio 2) doubles the sample
+        // playback rate vs pitch 69.
+        let sampled81 = build(81, true, 1.0, 50.0, 100.0);
+        let c81 = crossings(&sampled81.left[at(0.1)..at(0.4)]);
+        assert!(
+            c81 > c_sampled * 3 / 2,
+            "pitch81 crossings {c81} pitch69 {c_sampled}"
+        );
+        // Four playheads over the sample differ from one head and
+        // stay finite/sounding.
+        let four = build(69, true, 4.0, 50.0, 100.0);
+        assert_ne!(four.left, sampled.left);
+        assert!(four.peak() > 0.02);
+        assert!(four.left.iter().all(|x| x.is_finite()));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -168,6 +168,8 @@ pub const LOOPLET_PARAMS: &[ParamSpec] = &[
     p("Playheads", "", 1.0, 4.0, 4.0),
     p("Spread", "%", 0.0, 100.0, 30.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Start", "%", 0.0, 100.0, 0.0),
+    p("End", "%", 0.0, 100.0, 100.0),
 ];
 
 pub const PATCHER_PARAMS: &[ParamSpec] = &[
