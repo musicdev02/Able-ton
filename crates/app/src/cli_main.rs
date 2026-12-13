@@ -1405,6 +1405,7 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     build_twenty_fifth_demo(root.join("twenty-fifth-demo.ablt"))?;
     build_twenty_sixth_demo(root.join("twenty-sixth-demo.ablt"))?;
     build_twenty_seventh_demo(root.join("twenty-seventh-demo.ablt"))?;
+    build_twenty_eighth_demo(root.join("twenty-eighth-demo.ablt"))?;
     Ok(())
 }
 
@@ -7019,6 +7020,250 @@ fn build_twenty_seventh_demo(path: PathBuf) -> Result<String, String> {
     ))
 }
 
+/// Twenty-eighth demo Set (Core Library depth): a 130 BPM UK
+/// funky piece — synthesized syncopated drums (off-grid kicks,
+/// claps, pitched percussive bursts, swung 16th hats), syncopated
+/// Operator sub-bass roots, Wavetable chord stabs, a
+/// chance-driven step pluck lead, the vinyl-loop texture render,
+/// and a delay return.
+fn build_twenty_eighth_demo(path: PathBuf) -> Result<String, String> {
+    use ableton_model::{Note, Step, TrackKind};
+    let sr = ableton_audio::SAMPLE_RATE;
+    let tempo = 130.0;
+    let beat = 60.0 / tempo;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let noise_at = |i: usize, seed: u64| -> f32 {
+        let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        (((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
+    };
+    let loop_seconds = beat * 8.0;
+    let frames = (loop_seconds * sr as f64).round() as usize;
+    let mut drums = ableton_audio::Mixdown::with_capacity(sr, frames);
+    drums.left.resize(frames, 0.0);
+    drums.right.resize(frames, 0.0);
+    let add_burst = |drums: &mut ableton_audio::Mixdown,
+                     at: f64,
+                     dur: f64,
+                     freq: f64,
+                     amp: f32,
+                     tau: f64,
+                     noise_amt: f32| {
+        let s0 = (at * sr as f64) as usize;
+        let n = (dur * sr as f64) as usize;
+        for i in 0..n {
+            if s0 + i >= drums.left.len() {
+                break;
+            }
+            let t = i as f64 / sr as f64;
+            let v = (2.0 * std::f64::consts::PI * freq * t).sin() as f32
+                * amp
+                * (-t / tau).exp() as f32
+                + noise_at(s0 + i, 0x51a5) * noise_amt * (-t / (tau * 0.6)).exp() as f32;
+            drums.left[s0 + i] += v;
+            drums.right[s0 + i] += v;
+        }
+    };
+    for bar in 0..2 {
+        let bar_start = bar as f64 * beat * 4.0;
+        let sixteenth = beat / 4.0;
+        // Syncopated kicks on the 16th grid; bar 2 shifts the last
+        // kick one step later.
+        let kicks: [usize; 3] = if bar == 0 { [0, 6, 10] } else { [0, 6, 11] };
+        for step in kicks {
+            add_burst(
+                &mut drums,
+                bar_start + step as f64 * sixteenth,
+                0.18,
+                100.0,
+                0.85,
+                0.07,
+                0.0,
+            );
+        }
+        for step in [4usize, 12] {
+            add_burst(
+                &mut drums,
+                bar_start + step as f64 * sixteenth,
+                0.14,
+                215.0,
+                0.2,
+                0.03,
+                0.75,
+            );
+        }
+        // Pitched percussive bursts filling the off-grid gaps.
+        for (step, freq) in [(2usize, 300.0f64), (7, 260.0), (9, 340.0), (14, 300.0)] {
+            add_burst(
+                &mut drums,
+                bar_start + step as f64 * sixteenth,
+                0.09,
+                freq,
+                0.18,
+                0.04,
+                0.15,
+            );
+        }
+        // Swung 16th hats (odd 16ths delayed), open at the bar end.
+        for step in 0..16 {
+            let swing = if step % 2 == 1 { beat * 0.03 } else { 0.0 };
+            let open = step == 15;
+            add_burst(
+                &mut drums,
+                bar_start + step as f64 * sixteenth + swing,
+                if open { 0.25 } else { 0.05 },
+                0.0,
+                0.0,
+                if open { 0.12 } else { 0.015 },
+                if step % 4 == 0 { 0.45 } else { 0.28 },
+            );
+        }
+    }
+    let drums_path = dir.join("ukfunky-drums.wav");
+    ableton_audio::write_wav(&drums_path, &drums).map_err(|e| e.to_string())?;
+
+    let mut set = LiveSet::new();
+    set.set_tempo(tempo).map_err(|e| e.to_string())?;
+    set.edit(|s| s.name = "UK Funky Demo".to_string());
+    set.set_loop(true, 0.0, 32.0).map_err(|e| e.to_string())?;
+
+    let drums_track = set.add_track(TrackKind::Audio);
+    set.rename_track(drums_track, "Funky Drums")
+        .map_err(|e| e.to_string())?;
+    let drums_clip = set
+        .add_clip(drums_track, "Syncopated Loop", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(drums_clip, Some(drums_path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    set.set_clip_warp(drums_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let bass = set.add_track(TrackKind::Midi);
+    set.rename_track(bass, "Funky Sub")
+        .map_err(|e| e.to_string())?;
+    let bass_clip = set
+        .add_clip(bass, "Syncopated Roots", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (start_beat, dur_beats, root) in [
+        (0.0f64, 0.8f64, 38u8),
+        (1.5, 0.5, 41),
+        (2.75, 0.8, 38),
+        (4.0, 0.8, 39),
+        (5.5, 0.5, 43),
+        (6.75, 0.8, 41),
+    ] {
+        set.add_note(
+            bass_clip,
+            Note {
+                pitch: root,
+                start: start_beat * beat,
+                duration: dur_beats * beat * 0.95,
+                velocity: 110,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut op) = ableton_devices::default_state("operator") {
+        op.values[0] = 0.5;
+        op.values[1] = 3.0;
+        set.add_device(bass, op).map_err(|e| e.to_string())?;
+    }
+
+    let keys = set.add_track(TrackKind::Midi);
+    set.rename_track(keys, "Funky Stabs")
+        .map_err(|e| e.to_string())?;
+    let keys_clip = set
+        .add_clip(keys, "Chord Stabs", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (start_beat, chord) in [(2.5f64, [57u8, 60, 64]), (6.75, [55, 59, 62])] {
+        for p in chord {
+            set.add_note(
+                keys_clip,
+                Note {
+                    pitch: p,
+                    start: start_beat * beat,
+                    duration: beat * 0.4,
+                    velocity: 88,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 55.0;
+        }
+        set.add_device(keys, wt).map_err(|e| e.to_string())?;
+    }
+
+    let lead = set.add_track(TrackKind::Midi);
+    set.rename_track(lead, "Funky Pluck")
+        .map_err(|e| e.to_string())?;
+    let lead_clip = set
+        .add_step_clip(lead, "Funky Pluck Steps", 32)
+        .map_err(|e| e.to_string())?;
+    for i in 0..32usize {
+        let pitch = [74u8, 0, 77, 79, 0, 81, 79, 77][i % 8];
+        set.set_step(
+            lead_clip,
+            i,
+            Step {
+                pitch: if pitch == 0 { None } else { Some(pitch) },
+                velocity: 90,
+                gate: 0.55,
+                repeat: if i % 8 == 6 { 2 } else { 1 },
+                chance: 0.8,
+                shift_beats: 0.0,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 65.0;
+        }
+        set.add_device(lead, wt).map_err(|e| e.to_string())?;
+    }
+
+    let texture = set.add_track(TrackKind::Audio);
+    set.rename_track(texture, "Vinyl Texture")
+        .map_err(|e| e.to_string())?;
+    let texture_clip = set
+        .add_clip(texture, "Vinyl Loop", 2.0)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(
+        texture_clip,
+        Some(dir.join("vinyl-loop.wav").to_string_lossy().to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    set.set_clip_warp(texture_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let ret = set.add_track(TrackKind::Return);
+    set.rename_track(ret, "Funky Delay")
+        .map_err(|e| e.to_string())?;
+    if let Some(state) = ableton_devices::default_state("delay") {
+        set.add_device(ret, state).map_err(|e| e.to_string())?;
+    }
+    set.set_send(lead, 0, 0.3).map_err(|e| e.to_string())?;
+
+    write_set(path.clone(), &set)?;
+    Ok(format!(
+        "twenty-eighth demo song, {} tracks, written to {} (drums {})",
+        set.state().tracks.len(),
+        path.display(),
+        drums_path.display()
+    ))
+}
+
 /// Build the demo song: a generated drums loop, a MIDI bass line, a pad tone,
 /// a return reverb send, a volume fade and a 4-bar loop brace. All audio is
 /// synthesised here; no samples ship with the project.
@@ -7210,7 +7455,7 @@ mod tests {
             "presets {}",
             count(ItemKind::Preset)
         );
-        assert!(count(ItemKind::Set) >= 27, "sets {}", count(ItemKind::Set));
+        assert!(count(ItemKind::Set) >= 28, "sets {}", count(ItemKind::Set));
         // Rack preset carries a two-device chain; drum rack four pads.
         let rack_text = std::fs::read_to_string(dir.join("Presets/rack-preset.ablt")).unwrap();
         let rack: ableton_model::DeviceState = serde_json::from_str(&rack_text).unwrap();
@@ -7437,6 +7682,16 @@ mod tests {
         assert!(
             twenty_seventh_text.contains("Phonk Sub"),
             "twenty-seventh demo has Phonk Sub track"
+        );
+        let twenty_eighth_text =
+            std::fs::read_to_string(dir.join("twenty-eighth-demo.ablt")).unwrap();
+        assert!(
+            twenty_eighth_text.contains("UK Funky Demo"),
+            "twenty-eighth demo named"
+        );
+        assert!(
+            twenty_eighth_text.contains("Funky Sub"),
+            "twenty-eighth demo has Funky Sub track"
         );
         let _ = &second;
         // Groove template: swing stretches the first interval and
