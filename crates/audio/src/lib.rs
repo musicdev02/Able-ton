@@ -4071,6 +4071,71 @@ mod tests {
         assert!(tail < head * 0.01, "fade did not reach the end");
     }
 
+    /// M7 gate: a 120 BPM click warped to 140 BPM stays within 5 ms of the
+    /// beat grid over three minutes, in every warp mode.
+    #[test]
+    fn a_warped_click_stays_on_the_grid_for_three_minutes() {
+        use ableton_model::{TrackKind, WarpMode};
+        let dir = std::env::temp_dir().join("ableton-warp-gate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("click-120.wav");
+        let sr = 44_100u32;
+        let out_seconds = 180.0;
+        let source_seconds = out_seconds * 140.0 / 120.0 + 1.0;
+        let len = (source_seconds * sr as f64) as usize;
+        let mut click = Mixdown::with_capacity(sr, len);
+        click.left.resize(len, 0.0);
+        let beats = (source_seconds * 2.0) as usize;
+        for beat in 0..beats {
+            let at = (beat as f64 * 0.5 * sr as f64).round() as usize;
+            for i in 0..220.min(len.saturating_sub(at)) {
+                click.left[at + i] = 0.8;
+            }
+        }
+        click.right = click.left.clone();
+        write_wav(&path, &click).unwrap();
+        for mode in [
+            WarpMode::Beats,
+            WarpMode::Tones,
+            WarpMode::Texture,
+            WarpMode::RePitch,
+            WarpMode::Complex,
+            WarpMode::ComplexPro,
+        ] {
+            let mut set = LiveSet::new();
+            set.set_tempo(140.0).unwrap();
+            let track = set.add_track(TrackKind::Audio);
+            let clip = set.add_clip(track, "Click", out_seconds).unwrap();
+            set.set_clip_source(clip, Some(path.to_string_lossy().to_string()))
+                .unwrap();
+            set.set_clip_warp(clip, 120.0).unwrap();
+            set.set_clip_warp_mode(clip, mode).unwrap();
+            let mix = render_set(&set, out_seconds, sr);
+            let mut worst = 0.0f64;
+            let mut onsets = 0usize;
+            let mut quiet = true;
+            for (i, x) in mix.left.iter().enumerate() {
+                if x.abs() > 0.2 && quiet {
+                    let t = i as f64 / sr as f64;
+                    let beat = 60.0 / 140.0;
+                    let off = (t - (t / beat).round() * beat).abs();
+                    worst = worst.max(off);
+                    onsets += 1;
+                    quiet = false;
+                }
+                if x.abs() < 0.02 {
+                    quiet = true;
+                }
+            }
+            assert!(onsets >= 415, "{mode:?}: only {onsets} onsets");
+            assert!(
+                worst < 0.005,
+                "{mode:?}: worst drift {:.2} ms",
+                worst * 1000.0
+            );
+        }
+    }
+
     #[test]
     fn warped_audio_keeps_its_beats_on_the_grid() {
         use ableton_model::TrackKind;

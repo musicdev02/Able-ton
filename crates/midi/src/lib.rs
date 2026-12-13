@@ -214,6 +214,13 @@ fn read_track(body: &[u8], ppq: u16, notes: &mut Vec<Note>) -> Result<(), MidiEr
                 running = None;
                 continue;
             }
+            if byte == 0xf0 || byte == 0xf7 {
+                // SysEx: a length-prefixed blob, skipped like other non-note data.
+                let len = read_vlq(body, &mut pos).ok_or(MidiError::BadTrack)? as usize;
+                pos += len;
+                running = None;
+                continue;
+            }
             running = Some(byte);
             byte
         } else {
@@ -570,6 +577,51 @@ mod tests {
         assert_eq!(back[0].duration, 1.0);
         assert_eq!(back[1].pitch, 62);
         assert_eq!(back[1].duration, 0.5);
+    }
+
+    /// M6 gate: a multi-track format-1 file as other tools write it (96 PPQ,
+    /// SysEx GM reset, tempo meta, program change, controllers, pitch bend,
+    /// running status, note-on velocity 0 as note-off) round-trips its notes
+    /// through our writer with no loss.
+    #[test]
+    fn a_foreign_format_1_file_round_trips_its_notes() {
+        fn chunk(id: &[u8], body: &[u8]) -> Vec<u8> {
+            let mut out = id.to_vec();
+            out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        let conductor = [
+            0x00, 0xf0, 0x05, 0x7e, 0x7f, 0x09, 0x01, 0xf7, // GM reset SysEx
+            0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, // 120 BPM
+            0x00, 0xff, 0x58, 0x04, 0x04, 0x02, 0x18, 0x08, // 4/4
+            0x00, 0xff, 0x2f, 0x00,
+        ];
+        let melody = [
+            0x00, 0xc0, 0x05, // program change
+            0x00, 0xb0, 0x07, 0x64, // volume CC
+            0x00, 0x90, 0x3c, 0x50, // C4 on
+            0x30, 0x40, 0x60, // running status: E4 on, 48 ticks in
+            0x30, 0xe0, 0x00, 0x48, // pitch bend
+            0x00, 0x90, 0x3c, 0x00, // C4 off (velocity 0)
+            0x00, 0x80, 0x40, 0x40, // E4 off
+            0x60, 0x90, 0x43, 0x7f, // G4 on at tick 192
+            0x81, 0x40, 0x80, 0x43, 0x00, // off 192 ticks later
+            0x00, 0xff, 0x2f, 0x00,
+        ];
+        let mut file = chunk(b"MThd", &[0, 1, 0, 2, 0, 96]);
+        file.extend(chunk(b"MTrk", &conductor));
+        file.extend(chunk(b"MTrk", &melody));
+        let notes = read(&file).unwrap();
+        let summary: Vec<(u8, f64, f64, u8)> = notes
+            .iter()
+            .map(|n| (n.pitch, n.start, n.duration, n.velocity))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![(60, 0.0, 1.0, 80), (64, 0.5, 0.5, 96), (67, 2.0, 2.0, 127)]
+        );
+        assert_eq!(read(&write(&notes)).unwrap(), notes);
     }
 
     #[test]

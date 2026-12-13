@@ -98,12 +98,86 @@ impl Player {
     }
 }
 
-fn fill_shared(player: &Mutex<Player>, out: &mut [f32], channels: usize) {
+/// What the output callback does with one block. Returns false when the
+/// block could not be served from the player (lock busy: silence instead).
+pub fn fill_shared(player: &Mutex<Player>, out: &mut [f32], channels: usize) -> bool {
     match player.try_lock() {
-        Ok(mut guard) => guard.fill(out, channels),
+        Ok(mut guard) => {
+            guard.fill(out, channels);
+            true
+        }
         // The UI holds the lock for a moment while loading: play silence for this block.
-        Err(_) => out.fill(0.0),
+        Err(_) => {
+            out.fill(0.0);
+            false
+        }
     }
+}
+
+/// Result of [`stream_check`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StreamReport {
+    pub blocks: u64,
+    /// Blocks served late (after their deadline) or not served from the player.
+    pub underruns: u64,
+    pub worst_late_ms: f64,
+}
+
+/// Play `left`/`right` through a [`Player`] in real time, `block` frames per
+/// callback at `sample_rate`, the way the output stream does, while another
+/// thread locks the player every 16 ms like the UI. Counts underruns. This
+/// paces against the wall clock; it needs no sound card.
+pub fn stream_check(
+    left: Vec<f32>,
+    right: Vec<f32>,
+    sample_rate: u32,
+    block: usize,
+) -> StreamReport {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let player = Arc::new(Mutex::new(Player::default()));
+    if let Ok(mut guard) = player.lock() {
+        guard.load(left, right, 0);
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let ui = {
+        let (player, done) = (player.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                if let Ok(guard) = player.lock() {
+                    let _ = guard.position();
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        })
+    };
+    let block = block.max(1);
+    let period = Duration::from_secs_f64(block as f64 / sample_rate.max(1) as f64);
+    let mut out = vec![0.0f32; block * 2];
+    let mut report = StreamReport::default();
+    let start = Instant::now();
+    loop {
+        let playing = player.lock().map(|g| g.is_playing()).unwrap_or(false);
+        if !playing {
+            break;
+        }
+        let deadline = start + period * (report.blocks as u32 + 1);
+        let served = fill_shared(&player, &mut out, 2);
+        let now = Instant::now();
+        let late = now.saturating_duration_since(deadline);
+        report.blocks += 1;
+        if !served || late > Duration::ZERO {
+            report.underruns += 1;
+            report.worst_late_ms = report.worst_late_ms.max(late.as_secs_f64() * 1000.0);
+        }
+        if let Some(wait) = deadline.checked_duration_since(now) {
+            // Wake a little early, as a device callback would be ahead of its deadline.
+            std::thread::sleep(wait.saturating_sub(period / 2));
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    let _ = ui.join();
+    report
 }
 
 /// A running output stream that plays whatever its [`Player`] holds
@@ -139,7 +213,9 @@ impl Output {
                 let player = player.clone();
                 device.build_output_stream(
                     &config,
-                    move |data: &mut [f32], _| fill_shared(&player, data, ch),
+                    move |data: &mut [f32], _| {
+                        fill_shared(&player, data, ch);
+                    },
                     err,
                     None,
                 )
@@ -409,6 +485,15 @@ mod tests {
         assert_eq!(&out[3..6], &[0.3, -0.3, 0.0]);
         assert!(out[6..].iter().all(|s| *s == 0.0));
         assert!(!player.is_playing());
+    }
+
+    #[test]
+    fn stream_check_plays_a_short_buffer_without_underruns() {
+        let tone: Vec<f32> = (0..4410).map(|i| (i as f32 * 0.06).sin() * 0.5).collect();
+        let report = stream_check(tone.clone(), tone, 44_100, 512);
+        // 0.1 s in 512-frame blocks: every block served.
+        assert!(report.blocks >= 8);
+        assert_eq!(report.underruns, 0, "{report:?}");
     }
 
     #[test]

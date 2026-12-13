@@ -188,6 +188,30 @@ mod tests {
         assert!((extrapolated - (32.0 + 140.0 / 120.0)).abs() < 1e-9);
     }
 
+    /// M13 gate: the receiver's extrapolated beat matches the sender's own
+    /// beat clock within 1 ms (median over 50 packets on loopback).
+    #[test]
+    fn two_local_instances_agree_within_one_millisecond() {
+        let mut a = Session::bind("127.0.0.1:0").unwrap();
+        let mut b = Session::bind("127.0.0.1:0").unwrap();
+        a.set_tempo(128.0);
+        let b_addr = b.local_addr().unwrap();
+        let origin = Instant::now();
+        let sender_beat = |at: Instant| at.duration_since(origin).as_secs_f64() * 128.0 / 60.0;
+        let mut errors_ms = Vec::new();
+        for _ in 0..50 {
+            a.send_beat(b_addr, sender_beat(Instant::now()), true)
+                .unwrap();
+            let (packet, received_at) = b.recv_beat(Duration::from_millis(500)).unwrap();
+            let check = Instant::now();
+            let diff = sender_beat(check) - beat_at(&packet, received_at, check);
+            errors_ms.push(diff.abs() * 60.0 / 128.0 * 1000.0);
+        }
+        errors_ms.sort_by(f64::total_cmp);
+        let median = errors_ms[errors_ms.len() / 2];
+        assert!(median < 1.0, "median beat error {median:.3} ms");
+    }
+
     #[test]
     fn a_disabled_session_sends_nothing() {
         let a = Session::bind("127.0.0.1:0").unwrap();

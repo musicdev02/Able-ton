@@ -24,6 +24,9 @@ Usage: ableton-cli <verb> [args]
   demo <file.ablt>    write a demo song: drums loop, MIDI bass, pad, return reverb
   render <out.wav> [seconds] [freq]
                       offline render of a reference tone and print peak/RMS
+  stream-check <file.ablt> [seconds]
+                      play the rendered Set in real time through the output
+                      player (no sound card needed) and count underruns
   export <file.ablt> <out.wav> [seconds]
                       offline render of the whole Set through its devices
   record <file.ablt> <track> [seconds] [freq] [punch_in punch_out]
@@ -172,6 +175,37 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(err) => fail(&err.to_string()),
+            }
+        }
+        "stream-check" => {
+            let Some(set_path) = args.next() else {
+                return usage();
+            };
+            let seconds: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(10.0);
+            let set = match load(&set_path) {
+                Ok(set) => set,
+                Err(err) => return fail(&err),
+            };
+            let rendered = std::time::Instant::now();
+            let mix = ableton_audio::render_set(&set, seconds, ableton_audio::SAMPLE_RATE);
+            let render_s = rendered.elapsed().as_secs_f64();
+            let report = ableton_audio::device::stream_check(
+                mix.left,
+                mix.right,
+                ableton_audio::SAMPLE_RATE,
+                ableton_audio::BLOCK,
+            );
+            println!(
+                "stream-check: {seconds:.0} s played in {} blocks of {}, underruns {}, worst late {:.2} ms, render {render_s:.1} s",
+                report.blocks,
+                ableton_audio::BLOCK,
+                report.underruns,
+                report.worst_late_ms
+            );
+            if report.underruns == 0 {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
             }
         }
         "export" => {
