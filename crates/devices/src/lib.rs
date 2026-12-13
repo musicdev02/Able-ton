@@ -448,6 +448,10 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("Stack Phase", "%", 0.0, 100.0, 0.0),
     p("A ModEnv Loop", "", 0.0, 3.0, 0.0),
     p("B ModEnv Loop", "", 0.0, 3.0, 0.0),
+    p("A Amp Slope", "x", 0.25, 4.0, 1.0),
+    p("B Amp Slope", "x", 0.25, 4.0, 1.0),
+    p("A Mod Slope", "x", 0.25, 4.0, 1.0),
+    p("B Mod Slope", "x", 0.25, 4.0, 1.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[

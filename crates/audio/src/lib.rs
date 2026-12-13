@@ -825,6 +825,10 @@ enum Voice {
         stack_phase: f32,
         a_mod_mode: u8,
         b_mod_mode: u8,
+        a_slope: f32,
+        b_slope: f32,
+        a_mod_slope: f32,
+        b_mod_slope: f32,
     },
 }
 
@@ -977,6 +981,10 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             stack_phase: value(82).clamp(0.0, 100.0) / 100.0,
             a_mod_mode: value(83).round().clamp(0.0, 3.0) as u8,
             b_mod_mode: value(84).round().clamp(0.0, 3.0) as u8,
+            a_slope: value(85).clamp(0.25, 4.0),
+            b_slope: value(86).clamp(0.25, 4.0),
+            a_mod_slope: value(87).clamp(0.25, 4.0),
+            b_mod_slope: value(88).clamp(0.25, 4.0),
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -2009,6 +2017,10 @@ fn render_notes(
                     stack_phase,
                     a_mod_mode,
                     b_mod_mode,
+                    a_slope,
+                    b_slope,
+                    a_mod_slope,
+                    b_mod_slope,
                     ..
                 } => {
                     // Legato (Mono): envelopes/LFOs/oscillator phase run
@@ -2037,16 +2049,32 @@ fn render_notes(
                     // cycle repeats), 3 AD Loop (attack+decay repeat while
                     // held, then release). Release tails extend past
                     // note_len in modes 0 and 3.
-                    let adsr = |t: f64, atk: f32, dec: f32, sus: f32, rel: f32, mode: u8| -> f32 {
+                    let adsr = |t: f64,
+                                atk: f32,
+                                dec: f32,
+                                sus: f32,
+                                rel: f32,
+                                mode: u8,
+                                slope: f32|
+                     -> f32 {
                         let (a, d, r) = (
                             atk as f64 / 1000.0,
                             dec as f64 / 1000.0,
                             rel as f64 / 1000.0,
                         );
+                        // Slope curve: segment progress shaped by
+                        // prog^slope (slope 1 = linear, bit-identical).
+                        let shaped = |x: f64| -> f64 {
+                            if slope == 1.0 {
+                                x
+                            } else {
+                                x.clamp(0.0, 1.0).powf(slope as f64)
+                            }
+                        };
                         let attack = if a <= 0.0 {
                             1.0f64
                         } else if t < a {
-                            t / a
+                            shaped(t / a)
                         } else {
                             1.0
                         };
@@ -2054,7 +2082,7 @@ fn render_notes(
                             if d <= 0.0 {
                                 to
                             } else {
-                                from + (to - from) * x.clamp(0.0, 1.0)
+                                from + (to - from) * shaped(x)
                             }
                         };
                         match mode {
@@ -2077,7 +2105,7 @@ fn render_notes(
                                 } else if r <= 0.0 {
                                     0.0
                                 } else {
-                                    (sus as f64 * (1.0 - (ph - a - d) / r).max(0.0)) as f32
+                                    (sus as f64 * (1.0 - shaped((ph - a - d) / r)).max(0.0)) as f32
                                 }
                             }
                             3 => {
@@ -2093,7 +2121,8 @@ fn render_notes(
                                 } else if r <= 0.0 {
                                     0.0
                                 } else {
-                                    (sus as f64 * (1.0 - (t - note_len) / r).max(0.0)) as f32
+                                    (sus as f64 * (1.0 - shaped((t - note_len) / r)).max(0.0))
+                                        as f32
                                 }
                             }
                             _ => {
@@ -2106,7 +2135,8 @@ fn render_notes(
                                 } else if r <= 0.0 {
                                     0.0
                                 } else {
-                                    (sus as f64 * (1.0 - (t - note_len) / r).max(0.0)) as f32
+                                    (sus as f64 * (1.0 - shaped((t - note_len) / r)).max(0.0))
+                                        as f32
                                 }
                             }
                         }
@@ -2115,12 +2145,12 @@ fn render_notes(
                     // run on phase-shifted voice clocks, see below).
                     let env_pair = |tt: f64| -> (f32, f32) {
                         if link_env {
-                            let e = adsr(tt, a_atk, a_dec, a_sus, a_rel, a_mode);
+                            let e = adsr(tt, a_atk, a_dec, a_sus, a_rel, a_mode, a_slope);
                             (e, e)
                         } else {
                             (
-                                adsr(tt, a_atk, a_dec, a_sus, a_rel, a_mode),
-                                adsr(tt, b_atk, b_dec, b_sus, b_rel, b_mode),
+                                adsr(tt, a_atk, a_dec, a_sus, a_rel, a_mode, a_slope),
+                                adsr(tt, b_atk, b_dec, b_sus, b_rel, b_mode, b_slope),
                             )
                         }
                     };
@@ -2141,7 +2171,8 @@ fn render_notes(
                                   rel: f32,
                                   init: f32,
                                   peak: f32,
-                                  mode: u8|
+                                  mode: u8,
+                                  slope: f32|
                      -> f32 {
                         let (a, d, r) = (
                             atk as f64 / 1000.0,
@@ -2149,11 +2180,18 @@ fn render_notes(
                             rel as f64 / 1000.0,
                         );
                         let (init, peak, fin) = (init as f64, peak as f64, fin as f64);
+                        let shaped = |x: f64| -> f64 {
+                            if slope == 1.0 {
+                                x
+                            } else {
+                                x.clamp(0.0, 1.0).powf(slope as f64)
+                            }
+                        };
                         let attack_at = |tt: f64| -> f64 {
                             if a <= 0.0 {
                                 peak
                             } else if tt < a {
-                                init + (peak - init) * (tt / a)
+                                init + (peak - init) * shaped(tt / a)
                             } else {
                                 peak
                             }
@@ -2163,7 +2201,7 @@ fn render_notes(
                                 init
                             } else {
                                 let prog = ((t - note_len) / r).clamp(0.0, 1.0);
-                                from + (init - from) * prog
+                                from + (init - from) * shaped(prog)
                             }
                         };
                         match mode {
@@ -2174,7 +2212,7 @@ fn render_notes(
                                     if d <= 0.0 {
                                         init as f32
                                     } else {
-                                        (peak + (init - peak) * ((t - a) / d)) as f32
+                                        (peak + (init - peak) * shaped((t - a) / d)) as f32
                                     }
                                 } else {
                                     init as f32
@@ -2189,12 +2227,12 @@ fn render_notes(
                                     if d <= 0.0 {
                                         fin as f32
                                     } else {
-                                        (peak + (fin - peak) * ((ph - a) / d)) as f32
+                                        (peak + (fin - peak) * shaped((ph - a) / d)) as f32
                                     }
                                 } else if r <= 0.0 {
                                     init as f32
                                 } else {
-                                    (fin + (init - fin) * ((ph - a - d) / r)) as f32
+                                    (fin + (init - fin) * shaped((ph - a - d) / r)) as f32
                                 }
                             }
                             3 => {
@@ -2205,7 +2243,7 @@ fn render_notes(
                                         fin as f32
                                     } else {
                                         let ph = (t - a) % d;
-                                        (peak + (fin - peak) * (ph / d)) as f32
+                                        (peak + (fin - peak) * shaped(ph / d)) as f32
                                     }
                                 } else {
                                     release_tail(fin) as f32
@@ -2218,7 +2256,7 @@ fn render_notes(
                                     if d <= 0.0 {
                                         fin as f32
                                     } else {
-                                        (peak + (fin - peak) * ((t - a) / d)) as f32
+                                        (peak + (fin - peak) * shaped((t - a) / d)) as f32
                                     }
                                 } else if t < note_len {
                                     fin as f32
@@ -2238,6 +2276,7 @@ fn render_notes(
                             a_mod_init,
                             a_mod_peak,
                             a_mod_mode,
+                            a_mod_slope,
                         );
                         (e, e)
                     } else {
@@ -2251,6 +2290,7 @@ fn render_notes(
                                 a_mod_init,
                                 a_mod_peak,
                                 a_mod_mode,
+                                a_mod_slope,
                             ),
                             modenv(
                                 t,
@@ -2261,6 +2301,7 @@ fn render_notes(
                                 b_mod_init,
                                 b_mod_peak,
                                 b_mod_mode,
+                                b_mod_slope,
                             ),
                         )
                     };
@@ -5361,6 +5402,150 @@ mod tests {
         let trig_detune = b_alone(&[(60, 100.0), (61, 100.0), (64, 100.0), (83, 1.0), (57, 1.0)]);
         let hold_detune = b_alone(&[(60, 100.0), (61, 100.0), (64, 100.0), (83, 0.0), (57, 1.0)]);
         assert_ne!(trig_detune.left, hold_detune.left);
+    }
+
+    #[test]
+    fn meld_envelope_slope_curves_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], secs: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[12] = 0.0; // Drive 0 (avoid tanh masking)
+            state.values[9] = -35.0; // B silent; A sounding
+            state.values[18] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, secs, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Defaults identity: explicit slope 1.0 == plain render.
+        let plain = build(&[], 0.5);
+        let explicit = build(&[(85, 1.0), (86, 1.0), (87, 1.0), (88, 1.0)], 0.5);
+        assert_eq!(plain.left, explicit.left);
+        // Attack slope: 200 ms attack. Slope 0.25 rushes up (env ~0.59
+        // at 20 ms: (0.1)^0.25), slope 4 crawls (~0.0001). Early window
+        // peak separates them decisively.
+        let fast = build(&[(16, 200.0), (17, 0.0), (85, 0.25)], 0.5);
+        let linear = build(&[(16, 200.0), (17, 0.0), (85, 1.0)], 0.5);
+        let slow = build(&[(16, 200.0), (17, 0.0), (85, 4.0)], 0.5);
+        assert!(
+            peak(&fast, 0.015, 0.03) > peak(&linear, 0.015, 0.03) * 1.8,
+            "fast {} linear {}",
+            peak(&fast, 0.015, 0.03),
+            peak(&linear, 0.015, 0.03)
+        );
+        assert!(
+            peak(&linear, 0.015, 0.03) > peak(&slow, 0.015, 0.03) * 2.0,
+            "linear {} slow {}",
+            peak(&linear, 0.015, 0.03),
+            peak(&slow, 0.015, 0.03)
+        );
+        // All reach sustain by 300 ms (segment endpoints unaffected).
+        assert!(peak(&slow, 0.3, 0.4) > 0.03);
+        // Decay slope: instant attack, 200 ms decay to sustain 0.
+        // Mid-decay (100 ms): slope 4 still near peak (1-0.5^4=0.94),
+        // slope 1 halfway (0.5).
+        let dec_slow = build(&[(16, 0.0), (17, 200.0), (18, 0.0), (85, 4.0)], 0.5);
+        let dec_lin = build(&[(16, 0.0), (17, 200.0), (18, 0.0), (85, 1.0)], 0.5);
+        assert!(
+            peak(&dec_slow, 0.09, 0.11) > peak(&dec_lin, 0.09, 0.11) * 1.4,
+            "decay slow {} lin {}",
+            peak(&dec_slow, 0.09, 0.11),
+            peak(&dec_lin, 0.09, 0.11)
+        );
+        // Release slope: sustain held to 0.5 s, 400 ms release.
+        // At 0.7 s (prog 0.5): slope 4 env = 1-0.5^4 = 0.94 of sustain,
+        // slope 1 env = 0.5.
+        let rel_slow = build(&[(19, 400.0), (85, 4.0)], 1.0);
+        let rel_lin = build(&[(19, 400.0), (85, 1.0)], 1.0);
+        assert!(
+            peak(&rel_slow, 0.68, 0.72) > peak(&rel_lin, 0.68, 0.72) * 1.4,
+            "release slow {} lin {}",
+            peak(&rel_slow, 0.68, 0.72),
+            peak(&rel_lin, 0.68, 0.72)
+        );
+        // Mod-env slope: A mod-env attack 200 ms drives B Level via
+        // matrix (71/57); B sounding alone here (A level -35 via idx 4
+        // override below), mod slope 0.25 rises fast, 4 crawls.
+        let mod_fast = build(
+            &[
+                (4, -35.0),
+                (9, -18.0),
+                (59, 200.0),
+                (64, 100.0),
+                (61, 100.0),
+                (71, 100.0),
+                (87, 0.25),
+            ],
+            0.5,
+        );
+        let mod_slow = build(
+            &[
+                (4, -35.0),
+                (9, -18.0),
+                (59, 200.0),
+                (64, 100.0),
+                (61, 100.0),
+                (71, 100.0),
+                (87, 4.0),
+            ],
+            0.5,
+        );
+        assert!(
+            peak(&mod_fast, 0.015, 0.03) > peak(&mod_slow, 0.015, 0.03) * 1.35,
+            "mod fast {} slow {}",
+            peak(&mod_fast, 0.015, 0.03),
+            peak(&mod_slow, 0.015, 0.03)
+        );
+        // Linked amp slope: B's amp slope (4) follows A's (0.25) when
+        // linked, so B's 200 ms attack rises fast early; unlinked B
+        // crawls. B sounding alone via (4,-35) in both.
+        let with_link = |link: f32| {
+            build(
+                &[
+                    (4, -35.0),
+                    (9, 0.0),
+                    (15, 0.0),
+                    (16, 200.0),
+                    (20, 200.0),
+                    (21, 0.0),
+                    (22, 100.0),
+                    (85, 0.25),
+                    (86, 4.0),
+                    (24, link),
+                ],
+                0.5,
+            )
+        };
+        let linked = with_link(1.0);
+        let unlinked = with_link(0.0);
+        assert!(
+            peak(&linked, 0.015, 0.03) > peak(&unlinked, 0.015, 0.03) * 1.8,
+            "linked slope {} unlinked {}",
+            peak(&linked, 0.015, 0.03),
+            peak(&unlinked, 0.015, 0.03)
+        );
     }
 
     #[test]
