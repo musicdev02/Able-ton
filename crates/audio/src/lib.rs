@@ -1682,8 +1682,12 @@ fn meld_osc(
             // Squelch: true feedback FM with per-voice state — the
             // previous output sample feeds back into the carrier phase
             // (classic bright-saw feedback FM). Bounded by the sine, so
-            // stable at any feedback; fb=0 is plain sine FM.
-            let index = (m1 as f64 / 100.0) * 10.0;
+            // stable at any feedback; fb=0 is plain sine FM. Amount
+            // uses the same square curve as Harmonic/Fold FM
+            // (index = 10*amt^2): endpoints 0/10 unchanged, Amt 50
+            // now index 2.5 instead of 5.
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let index = 10.0 * amt * amt;
             let fb = (m2 as f64 / 100.0) * 3.0;
             let y = (phase + index * phase.sin() + fb * *fb_state).sin();
             *fb_state = y;
@@ -7483,6 +7487,73 @@ mod tests {
         );
         // Deterministic: same carried sequence twice is identical.
         assert_eq!(run_seq(50.0, 100.0, true), carried_fb);
+    }
+
+    #[test]
+    fn meld_squelch_amount_curve_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        16,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let fund_mag = |v: &[f64]| -> f64 {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (i, y) in v.iter().enumerate() {
+                let ph = TAU * 440.0 * i as f64 / 44_100.0;
+                re += y * ph.cos();
+                im += y * ph.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / v.len() as f64
+        };
+
+        // Amount/feedback 0 endpoints: plain sine identity.
+        let flat = seq(0.0, 0.0, 44_100);
+        let max_diff = flat
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-12, "squelch amount0 identity {max_diff}");
+
+        // With feedback off this reduces to sine FM, exposing the
+        // square Amount curve: Amt 25 -> index 0.625 (fundamental
+        // ~0.857; linear 2.5 gave ~0.494), Amt 50 -> index 2.5
+        // (~0.494; linear 5 gave ~0.224).
+        let amt25 = seq(25.0, 0.0, 44_100);
+        let f25 = fund_mag(&amt25);
+        assert!(
+            (0.83..0.88).contains(&f25),
+            "squelch amount25 fundamental {f25}"
+        );
+        let amt50 = seq(50.0, 0.0, 44_100);
+        let f50 = fund_mag(&amt50);
+        assert!(
+            (0.47..0.52).contains(&f50),
+            "squelch amount50 fundamental {f50}"
+        );
+
+        // Amt 100 keeps index 10; feedback still changes the render
+        // at the midpoint and remains bounded.
+        let amt100 = seq(100.0, 0.0, 44_100);
+        assert!(amt100.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(amt100, amt50);
+        let amt50_fb = seq(50.0, 100.0, 44_100);
+        assert!(amt50_fb.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(amt50_fb, amt50);
     }
 
     #[test]
