@@ -1535,21 +1535,33 @@ fn meld_osc(
             // its depth: the fundamental stays at 50% and deeper subs
             // narrow progressively to 20% at k=4 (0.5 - 0.3*k/4).
             let f0 = freq * 2f64.powf(-2.0 + 4.0 * (m1 as f64 / 100.0).clamp(0.0, 1.0));
-            let subs = (((m2 as f64 / 100.0) * 4.0).round() as usize).min(4);
+            // Mult blends fractionally between integer sub counts:
+            // full voices up to floor(mult), plus the next sub at
+            // fractional amplitude. Integer anchors render exactly
+            // as before.
+            let mult = ((m2 as f64 / 100.0) * 4.0).clamp(0.0, 4.0);
+            let full_subs = mult.floor() as usize;
+            let blend = mult - full_subs as f64;
             let mut sum = 0.0;
             let mut norm = 0.0;
-            for k in 0..=subs {
-                let amp = 1.0 / (k as f64 + 1.0);
+            let add_voice = |k: usize, amp: f64, sum: &mut f64, norm: &mut f64| {
                 let f = f0 / 2f64.powi(k as i32);
                 let pulse = 0.5 - 0.3 * (k as f64 / 4.0);
-                sum += amp * if (f * t).fract() < pulse { 1.0 } else { -1.0 };
-                norm += amp;
+                *sum += amp * if (f * t).fract() < pulse { 1.0 } else { -1.0 };
+                *norm += amp;
+            };
+            for k in 0..=full_subs {
+                add_voice(k, 1.0 / (k as f64 + 1.0), &mut sum, &mut norm);
             }
-            // Bit-crush quantization tied to the sub count: steps
+            if blend > 0.0 && full_subs < 4 {
+                let k = full_subs + 1;
+                add_voice(k, blend / (k as f64 + 1.0), &mut sum, &mut norm);
+            }
+            // Bit-crush quantization tied to the full sub count: steps
             // halve per sub (16 at Mult 0 — the identity for a plain
             // ±1 square — down to 1 at Mult 100, a ternary output).
             let v = sum / norm.max(1e-6);
-            let steps = (16usize >> subs).max(1) as f64;
+            let steps = (16usize >> full_subs).max(1) as f64;
             (v * steps).round() / steps
         }
         10 => {
@@ -8878,6 +8890,53 @@ mod tests {
         assert_ne!(dual_neg, dual_flat);
         assert_ne!(dual_neg, dual_detuned);
         assert!(dual_neg.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+    }
+
+    #[test]
+    fn meld_bitgrunge_fractional_mult_blend_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        9,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let frac_pos =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+        let one = seq(25.0, 44_100);
+        let two = seq(50.0, 44_100);
+        // Mult 37.5 = 1.5 subs: the second sub enters at half
+        // amplitude instead of rounding straight to two full subs.
+        // Positive duty stays at the fundamental-dominated ~0.5
+        // (two full subs gave ~0.352), and quantization stays on
+        // the 8-step grid of the one-full-sub floor.
+        let mid = seq(37.5, 44_100);
+        assert_ne!(mid, one);
+        assert_ne!(mid, two);
+        let p_mid = frac_pos(&mid);
+        assert!(
+            (0.48..0.52).contains(&p_mid),
+            "bitgrunge mult37.5 positive duty {p_mid}"
+        );
+        assert!(
+            mid.iter()
+                .all(|y| (y * 8.0 - (y * 8.0).round()).abs() < 1e-9),
+            "bitgrunge mult37.5 stays on eighth steps"
+        );
+        assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Integer anchors still differ from each other as before.
+        assert_ne!(one, two);
     }
 
     #[test]
