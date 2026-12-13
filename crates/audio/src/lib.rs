@@ -1503,7 +1503,11 @@ fn meld_osc(
             // Octaves uses a square curve for finer low-end control:
             // endpoints 1/5 octaves unchanged, midpoint now 2 octaves
             // instead of 3.
-            let speed = (m1 as f64 - 50.0) / 50.0 * 2.0;
+            // Rate uses a signed-square curve for finer near-static
+            // control: endpoints -2/0/+2 unchanged, Rate 75 now rises
+            // at +0.5 instead of +1.
+            let rate_norm = ((m1 as f64 - 50.0) / 50.0).clamp(-1.0, 1.0);
+            let speed = 2.0 * rate_norm.signum() * rate_norm * rate_norm;
             let oct_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let octaves = 1.0 + oct_raw * oct_raw * 4.0;
             // Bell travel = time term (Rate direction/speed) plus an
@@ -9798,6 +9802,57 @@ mod tests {
             (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
         };
         assert!(rms(&seq[3000..]) > 0.1);
+    }
+
+    #[test]
+    fn meld_shepard_rate_curve_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        8,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let voice_amp = |v: &[f64], k: i32| -> f64 {
+            let f = 440.0 * 2f64.powi(k);
+            let s: f64 = v
+                .iter()
+                .enumerate()
+                .map(|(i, y)| y * (TAU * f * i as f64 / 44_100.0).sin())
+                .sum();
+            (2.0 * s / v.len() as f64).abs()
+        };
+        // Octaves=1 (sigma 0.5, initial center -1). In the
+        // 0.45-0.55 s window the rising center has moved by
+        // 0.5*speed octaves: Rate 75 signed-square speed +0.5 puts
+        // it near -0.75 (voice0/voice-1 ~0.37; the previous linear
+        // speed +1 centered it at -0.5 for a ratio of ~1), while
+        // Rate 100 keeps speed +2 (center ~0, ratio ~7.2).
+        let rising75 = seq(75.0, 44_100);
+        let w75 = &rising75[19_845..24_255];
+        let r75 = voice_amp(w75, 0) / voice_amp(w75, -1).max(1e-9);
+        assert!(r75 < 0.55, "shepard rate75 voice ratio {r75}");
+        let rising100 = seq(100.0, 44_100);
+        let w100 = &rising100[19_845..24_255];
+        let r100 = voice_amp(w100, 0) / voice_amp(w100, -1).max(1e-9);
+        assert!(r100 > 4.0, "shepard rate100 voice ratio {r100}");
+        // Static center stays at voice -1.
+        let still = seq(50.0, 44_100);
+        let w_still = &still[19_845..24_255];
+        let r_still = voice_amp(w_still, 0) / voice_amp(w_still, -1).max(1e-9);
+        assert!(r_still < 0.25, "shepard rate50 voice ratio {r_still}");
+        assert!(rising75.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
