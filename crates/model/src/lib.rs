@@ -224,7 +224,8 @@ pub struct DeviceState {
     pub chain_mix: Option<ChainMix>,
 }
 
-/// A rack chain's own mixer (devices catalog §4b, Chain list).
+/// A rack chain's own mixer and zones (devices catalog §4b, Chain list; M9 racks with
+/// chains and zones).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChainMix {
     /// Chain volume in dB.
@@ -233,6 +234,16 @@ pub struct ChainMix {
     pub pan: f32,
     /// Choke group 1..=16; 0 is none.
     pub choke: u8,
+    /// Key zone, lowest and highest MIDI note the chain plays (Instrument Rack).
+    #[serde(default = "full_zone")]
+    pub key: [u8; 2],
+    /// Velocity zone, lowest and highest velocity the chain plays (Instrument Rack).
+    #[serde(default = "full_zone")]
+    pub velocity: [u8; 2],
+}
+
+fn full_zone() -> [u8; 2] {
+    [0, 127]
 }
 
 impl Default for ChainMix {
@@ -241,7 +252,17 @@ impl Default for ChainMix {
             volume_db: 0.0,
             pan: 0.0,
             choke: 0,
+            key: full_zone(),
+            velocity: full_zone(),
         }
+    }
+}
+
+impl ChainMix {
+    /// Whether a note falls inside both zones.
+    pub fn plays(&self, pitch: u8, velocity: u8) -> bool {
+        (self.key[0]..=self.key[1]).contains(&pitch)
+            && (self.velocity[0]..=self.velocity[1]).contains(&velocity)
     }
 }
 
@@ -927,6 +948,60 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Remove the point of a lane nearest to `time`; the lane goes when it empties.
+    pub fn remove_automation_point(
+        &mut self,
+        track_id: u64,
+        target: &str,
+        time: f64,
+    ) -> Result<(), ModelError> {
+        let lane = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?
+            .automation
+            .iter()
+            .find(|l| l.target == target)
+            .ok_or(ModelError::BadTime)?;
+        let nearest = lane
+            .points
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1.time - time).abs().total_cmp(&(b.1.time - time).abs()))
+            .map(|(i, _)| i)
+            .ok_or(ModelError::BadTime)?;
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                if let Some(lane) = track.automation.iter_mut().find(|l| l.target == target) {
+                    lane.points.remove(nearest);
+                }
+                track.automation.retain(|l| !l.points.is_empty());
+            }
+        });
+        Ok(())
+    }
+
+    /// Delete a whole automation lane (Live: Delete Automation).
+    pub fn clear_automation(&mut self, track_id: u64, target: &str) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if !track.automation.iter().any(|l| l.target == target) {
+            return Err(ModelError::BadTime);
+        }
+        self.edit(|s| {
+            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                track.automation.retain(|l| l.target != target);
+            }
+        });
+        Ok(())
+    }
+
     /// Add an automation point. Points stay sorted by time.
     pub fn add_automation_point(
         &mut self,
@@ -1226,10 +1301,13 @@ impl LiveSet {
         if rack.chain.get(chain).is_none() {
             return Err(ModelError::DeviceNotFound(chain));
         }
+        let zone = |[lo, hi]: [u8; 2]| [lo.min(127), hi.min(127).max(lo.min(127))];
         let mix = ChainMix {
             volume_db: mix.volume_db.clamp(-70.0, 6.0),
             pan: mix.pan.clamp(-1.0, 1.0),
             choke: mix.choke.min(16),
+            key: zone(mix.key),
+            velocity: zone(mix.velocity),
         };
         self.edit(|s| {
             if let Some(device) = s

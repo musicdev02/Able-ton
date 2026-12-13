@@ -78,6 +78,8 @@ pub struct Shell {
     pub settings_cursor: usize,
     pub library_cursor: usize,
     pub param_cursor: usize,
+    /// A Browser audio file asked to play as a preview; the app's output takes it.
+    pub preview: Option<std::path::PathBuf>,
     pub dirty: bool,
     pub transport: Transport,
     pub settings_open: bool,
@@ -131,6 +133,7 @@ impl Shell {
             settings_cursor: 0,
             library_cursor: 0,
             param_cursor: 0,
+            preview: None,
             dirty: false,
             transport: Transport::new(ableton_audio::SAMPLE_RATE),
             settings_open: false,
@@ -926,6 +929,14 @@ impl Shell {
         match action {
             Action::MoveSelection { track: 0, scene } if list => Action::MoveCursor(scene as i8),
             Action::LaunchSelected if list => Action::ActivateCursor,
+            // Right arrow previews in the Browser, as Shift+Enter does.
+            Action::MoveSelection { track: 1, scene: 0 }
+                if self.focus == Some(FocusArea::Browser)
+                    && self.browser_open
+                    && !self.settings_open =>
+            {
+                Action::PreviewCursor
+            }
             Action::MoveSelection { track, scene: 0 } if device => Action::MoveCursor(track as i8),
             Action::MoveSelection { track: 0, scene } if device => {
                 Action::NudgeParam(-(scene as i8) * 10)
@@ -1019,6 +1030,31 @@ impl Shell {
         }
     }
 
+    /// Ask for the Browser item under the cursor to be auditioned. Only audio files
+    /// preview; the file must decode, so a broken file says so here.
+    fn preview_cursor(&mut self) {
+        use ableton_model::library::ItemKind;
+        let Some(item) = self.library.get(self.library_cursor) else {
+            self.info_text = "Nothing to preview.".to_string();
+            return;
+        };
+        if item.kind != ItemKind::Audio {
+            self.info_text = format!("{} cannot be previewed: only audio files can.", item.name);
+            return;
+        }
+        match ableton_audio::read_wav(&item.path) {
+            Ok(audio) => {
+                self.info_text = format!(
+                    "Preview: {} ({:.2} s).",
+                    item.name,
+                    audio.frames() as f64 / audio.sample_rate.max(1) as f64
+                );
+                self.preview = Some(item.path.clone());
+            }
+            Err(err) => self.info_text = format!("Cannot preview {}: {err}", item.name),
+        }
+    }
+
     fn describe_param(&mut self) {
         let device = self.selected_device.unwrap_or(0);
         let Some(found) = self
@@ -1102,6 +1138,7 @@ impl Shell {
                 }
             }
             Action::NudgeParam(step) => self.nudge_param(step),
+            Action::PreviewCursor => self.preview_cursor(),
             Action::ToggleView => {
                 self.screen = match self.screen {
                     Screen::Session => Screen::Arrangement,
@@ -4042,6 +4079,7 @@ fn bound_keys() -> Vec<(egui::Key, egui::Modifiers)> {
         (egui::Key::M, egui::Modifiers::CTRL | egui::Modifiers::SHIFT),
         (egui::Key::Space, egui::Modifiers::SHIFT),
         (egui::Key::ArrowUp, egui::Modifiers::SHIFT),
+        (egui::Key::Enter, egui::Modifiers::SHIFT),
         (egui::Key::ArrowDown, egui::Modifiers::SHIFT),
         (egui::Key::F9, egui::Modifiers::SHIFT),
         (egui::Key::R, egui::Modifiers::CTRL),
@@ -4504,6 +4542,8 @@ mod tests {
         }
         assert_eq!(s.library_cursor, preset_row);
         let before = s.set.state().tracks[s.selected_track].devices.len();
+        press(&mut s, Key::Enter, M::SHIFT);
+        assert!(s.preview.is_none(), "a preset does not preview");
         press(&mut s, Key::Enter, M::NONE);
         assert_eq!(
             s.set.state().tracks[s.selected_track].devices.len(),
@@ -4582,6 +4622,42 @@ mod tests {
 
         // Status Bar: it reports the Set and the last change.
         assert!(s.status.contains(&format!("{tracks} tracks")));
+    }
+
+    #[test]
+    fn browser_previews_audio_with_right_arrow_or_shift_enter() {
+        use egui::{Key, Modifiers as M};
+        let dir = std::env::temp_dir().join("ableton-ui-preview");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone = ableton_audio::Mixdown {
+            sample_rate: 44_100,
+            left: vec![0.1; 4410],
+            right: vec![0.1; 4410],
+        };
+        ableton_audio::write_wav(&dir.join("blip.wav"), &tone).unwrap();
+        std::fs::write(dir.join("broken.wav"), b"nope").unwrap();
+        let items = ableton_model::library::index(&dir);
+        let mut s = Shell::new(ThemeKind::Dark).with_library(items);
+        s.apply(shortcuts::action_for(Key::Num5, M::ALT).unwrap());
+        let row = |s: &Shell, name: &str| {
+            s.library
+                .iter()
+                .position(|i| i.name.contains(name))
+                .unwrap()
+        };
+        s.library_cursor = row(&s, "blip");
+        s.apply(shortcuts::action_for(Key::ArrowRight, M::NONE).unwrap());
+        assert_eq!(s.preview.take(), Some(dir.join("blip.wav")));
+        assert!(s.info_text.contains("0.10 s"), "{}", s.info_text);
+        s.apply(shortcuts::action_for(Key::Enter, M::SHIFT).unwrap());
+        assert!(s.preview.take().is_some());
+        // Previewing changes nothing in the Set.
+        assert!(s.set.state().tracks.iter().all(|t| t.clips.is_empty()));
+        s.library_cursor = row(&s, "broken");
+        s.apply(Action::PreviewCursor);
+        assert!(s.preview.is_none());
+        assert!(s.info_text.starts_with("Cannot preview"), "{}", s.info_text);
     }
 
     #[test]

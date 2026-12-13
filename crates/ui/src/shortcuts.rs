@@ -104,6 +104,8 @@ pub enum Action {
     MoveCursor(i8),
     /// Activate the row under the keyboard cursor of the focused list.
     ActivateCursor,
+    /// Preview the Browser item under the cursor (§42.22 Preview Selected File).
+    PreviewCursor,
     /// Step the parameter under the Device cursor up (positive) or down by one step.
     NudgeParam(i8),
     CycleLibraryPack,
@@ -177,6 +179,7 @@ impl Action {
             }
             SelectDevice(_) | OpenDeviceForTrack(_) | SelectPanelSection { .. } => c::VIEW_DEVICE,
             MoveCursor(_) | ActivateCursor => c::VIEW_SETTINGS,
+            PreviewCursor => c::VIEW_BROWSER,
             NudgeParam(_) => c::DEVICE_PARAM,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
@@ -229,6 +232,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::Questionmark => Some(ToggleInfoView),
             Key::ArrowUp => Some(NudgeParam(1)),
             Key::ArrowDown => Some(NudgeParam(-1)),
+            Key::Enter => Some(PreviewCursor),
             Key::Space => Some(TogglePlay),
             Key::F9 => Some(ToggleRecord),
             _ => None,
@@ -495,6 +499,7 @@ mod tests {
             },
             Action::MoveCursor(1),
             Action::ActivateCursor,
+            Action::PreviewCursor,
             Action::NudgeParam(1),
             Action::CycleLibraryPack,
             Action::CycleLibraryTag,

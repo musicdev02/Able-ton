@@ -47,6 +47,9 @@ pub mod id {
     pub const AUTOMATION_CAPTURE: &str = "automation.capture";
     pub const RACK_DEVICE_ADD: &str = "rack.device.add";
     pub const RACK_CHAIN_MIX: &str = "rack.chain_mix";
+    pub const RACK_CHAIN_ZONE: &str = "rack.chain_zone";
+    pub const AUTOMATION_REMOVE: &str = "automation.remove";
+    pub const AUTOMATION_CLEAR: &str = "automation.clear";
     pub const MODULATION_ADD: &str = "modulation.add";
     pub const MACRO_ADD: &str = "macro.add";
     pub const MACRO_MAP: &str = "macro.map";
@@ -318,6 +321,27 @@ pub const COMMANDS: &[CommandSpec] = &[
         label: "Set Chain Volume, Pan and Choke",
         shortcut: "",
         section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::RACK_CHAIN_ZONE,
+        label: "Set Chain Key and Velocity Zones",
+        shortcut: "",
+        section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::AUTOMATION_REMOVE,
+        label: "Delete Automation Point",
+        shortcut: "",
+        section: "Automation",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::AUTOMATION_CLEAR,
+        label: "Delete Automation",
+        shortcut: "",
+        section: "Automation",
         scope: Scope::Model,
     },
     CommandSpec {
@@ -1217,14 +1241,62 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             let index = |text: &str| text.parse::<usize>().map_err(|_| USAGE.to_string());
             let track: u64 = track.parse().map_err(|_| USAGE.to_string())?;
             let choke: u8 = choke.parse().map_err(|_| USAGE.to_string())?;
+            let (rack, chain) = (index(rack)?, index(chain)?);
+            // Keep the chain's zones; this command sets the mixer only.
+            let current = chain_mix(set, track, rack, chain);
             let mix = ableton_model::ChainMix {
                 volume_db: number(volume)?,
                 pan: number(pan)?,
                 choke,
+                ..current
             };
-            set.set_chain_mix(track, index(rack)?, index(chain)?, mix)
-                .map_err(err)?;
+            set.set_chain_mix(track, rack, chain, mix).map_err(err)?;
             note(format!("chain {chain} mix set"))
+        }
+        id::RACK_CHAIN_ZONE => {
+            const USAGE: &str =
+                "rack.chain_zone needs \"track rack chain key-low key-high velocity-low velocity-high\"";
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, rack, chain, k0, k1, v0, v1] = parts.as_slice() else {
+                return Err(USAGE.to_string());
+            };
+            let index = |text: &str| text.parse::<usize>().map_err(|_| USAGE.to_string());
+            let byte = |text: &str| match text.parse::<u8>() {
+                Ok(v) if v <= 127 => Ok(v),
+                _ => Err(USAGE.to_string()),
+            };
+            let track: u64 = track.parse().map_err(|_| USAGE.to_string())?;
+            let (rack, chain) = (index(rack)?, index(chain)?);
+            let mix = ableton_model::ChainMix {
+                key: [byte(k0)?, byte(k1)?],
+                velocity: [byte(v0)?, byte(v1)?],
+                ..chain_mix(set, track, rack, chain)
+            };
+            set.set_chain_mix(track, rack, chain, mix).map_err(err)?;
+            note(format!("chain {chain} zones set"))
+        }
+        id::AUTOMATION_REMOVE => {
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, target, time] = parts.as_slice() else {
+                return Err("expected: track target time".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let time: f64 = time
+                .parse()
+                .map_err(|_| "time must be a number".to_string())?;
+            set.remove_automation_point(track, target, time)
+                .map_err(|_| format!("no {target} automation point on track {track}"))?;
+            note(format!(
+                "automation {target} point near {time:.2} s deleted"
+            ))
+        }
+        id::AUTOMATION_CLEAR => {
+            let (track, target) = split_id_text(arg)?;
+            set.clear_automation(track, target)
+                .map_err(|_| format!("no {target} automation on track {track}"))?;
+            note(format!("automation {target} deleted"))
         }
         id::MACRO_ADD => {
             let (track, name) = split_id_text(arg)?;
@@ -1467,6 +1539,16 @@ fn err(e: ModelError) -> String {
 }
 
 /// Read and validate one preset file (a single DeviceState as JSON).
+/// The current mixer and zones of a rack chain, or the defaults.
+fn chain_mix(set: &LiveSet, track: u64, rack: usize, chain: usize) -> ableton_model::ChainMix {
+    set.state()
+        .device_track(track)
+        .and_then(|t| t.devices.get(rack))
+        .and_then(|r| r.chain.get(chain))
+        .and_then(|c| c.chain_mix)
+        .unwrap_or_default()
+}
+
 fn read_preset(path: &str) -> Result<ableton_model::DeviceState, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let state: ableton_model::DeviceState =
@@ -1586,7 +1668,8 @@ mod tests {
             Some(ableton_model::ChainMix {
                 volume_db: -6.0,
                 pan: 0.5,
-                choke: 1
+                choke: 1,
+                ..Default::default()
             })
         );
         assert!(apply(
@@ -1744,6 +1827,99 @@ mod tests {
         assert_eq!(state.tracks[1].macros[0].value, 1.0);
         assert_eq!(state.tracks[1].devices[0].values[0], 0.0);
         assert!(apply(&mut set, id::MACRO_SET, Some("x")).is_err());
+    }
+
+    #[test]
+    fn automation_points_and_lanes_can_be_deleted() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Audio);
+        for (time, value) in [(0.0, 0.0), (1.0, -6.0), (2.0, -60.0)] {
+            apply(
+                &mut set,
+                id::AUTOMATION_ADD,
+                Some(&format!("{track} volume {time} {value}")),
+            )
+            .unwrap();
+        }
+        apply(
+            &mut set,
+            id::AUTOMATION_REMOVE,
+            Some(&format!("{track} volume 1.1")),
+        )
+        .unwrap();
+        let points = &set.state().tracks[1].automation[0].points;
+        assert_eq!(
+            points.iter().map(|p| p.time).collect::<Vec<_>>(),
+            [0.0, 2.0]
+        );
+        apply(
+            &mut set,
+            id::AUTOMATION_CLEAR,
+            Some(&format!("{track} volume")),
+        )
+        .unwrap();
+        assert!(set.state().tracks[1].automation.is_empty());
+        assert!(apply(
+            &mut set,
+            id::AUTOMATION_CLEAR,
+            Some(&format!("{track} volume"))
+        )
+        .is_err());
+        set.undo();
+        assert_eq!(set.state().tracks[1].automation[0].points.len(), 2);
+    }
+
+    #[test]
+    fn chain_zone_keeps_the_chain_mixer() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        apply(
+            &mut set,
+            id::DEVICE_ADD,
+            Some(&format!("{track} instrrack")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::RACK_DEVICE_ADD,
+            Some(&format!("{track} 0 analog")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::RACK_CHAIN_MIX,
+            Some(&format!("{track} 0 0 -6 0 0")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::RACK_CHAIN_ZONE,
+            Some(&format!("{track} 0 0 72 60 10 100")),
+        )
+        .unwrap();
+        let mix = set.state().device_track(track).unwrap().devices[0].chain[0]
+            .chain_mix
+            .unwrap();
+        assert_eq!(mix.volume_db, -6.0);
+        // A reversed key zone (72..60) collapses onto its low key.
+        assert_eq!(mix.key, [72, 72]);
+        assert_eq!(mix.velocity, [10, 100]);
+        apply(
+            &mut set,
+            id::RACK_CHAIN_MIX,
+            Some(&format!("{track} 0 0 0 0 0")),
+        )
+        .unwrap();
+        let mix = set.state().device_track(track).unwrap().devices[0].chain[0]
+            .chain_mix
+            .unwrap();
+        assert_eq!(mix.velocity, [10, 100]);
+        assert!(apply(
+            &mut set,
+            id::RACK_CHAIN_ZONE,
+            Some(&format!("{track} 0 0 0 200 0 127"))
+        )
+        .is_err());
     }
 
     #[test]

@@ -88,7 +88,20 @@ impl App {
     /// start it at the transport position; on stop, silence it.
     fn drive_audio(&mut self) {
         self.drive_recording();
+        let preview = self.shell.preview.take();
         let Some(out) = &self.audio else { return };
+        // A Browser preview plays the file alone while the transport is stopped.
+        if let Some(path) = preview.filter(|_| !self.shell.playing) {
+            if let Ok(file) = ableton_audio::read_wav(&path) {
+                let rate = out.info.sample_rate;
+                let left = ableton_audio::resample_linear(&file.left, file.sample_rate, rate);
+                let right = ableton_audio::resample_linear(&file.right, file.sample_rate, rate);
+                if let Ok(mut player) = out.player.lock() {
+                    player.set_loop(None);
+                    player.load(left, right, 0);
+                }
+            }
+        }
         let playing = self.shell.playing;
         if playing && !self.was_playing {
             let set = self.shell.set.clone();

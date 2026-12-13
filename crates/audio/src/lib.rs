@@ -383,6 +383,10 @@ fn render_clips_map(
         .iter()
         .find(|d| d.id == "drumrack" && !d.chain.is_empty())
         .map(|rack| rack.chain.as_slice());
+    let zoned_rack = track
+        .devices
+        .iter()
+        .find(|d| d.id == "instrrack" && d.chain.iter().any(|c| c.chain_mix.is_some()));
     let sampled_pads: Vec<_> = pad_chain
         .map(|chain| chain.iter().map(sample_instrument).collect())
         .unwrap_or_default();
@@ -441,6 +445,44 @@ fn render_clips_map(
                     .map(|(i, n)| event(i, n, n.pitch))
                     .collect();
                 sampler::render(params, audio, &notes, &mut mix, gains);
+                continue;
+            }
+            if let Some(rack) = zoned_rack {
+                // Instrument Rack with chain zones: every chain whose key and velocity
+                // zones hold a note plays it, through the chain's volume and balance.
+                for entry in &rack.chain {
+                    let Some(chain_voice) = voice_from_device(entry) else {
+                        continue;
+                    };
+                    let zone = entry.chain_mix.unwrap_or_default();
+                    let notes: Vec<_> = clip
+                        .notes
+                        .iter()
+                        .filter(|n| zone.plays(n.pitch, n.velocity))
+                        .cloned()
+                        .collect();
+                    if notes.is_empty() {
+                        continue;
+                    }
+                    let layer = Clip {
+                        notes,
+                        ..clip.clone()
+                    };
+                    let level = track.volume * 10f32.powf(zone.volume_db / 20.0);
+                    let pan = zone.pan.clamp(-1.0, 1.0);
+                    let balance = [(1.0 - pan).min(1.0), (1.0 + pan).min(1.0)];
+                    render_notes(
+                        &layer,
+                        &mut mix,
+                        frames,
+                        sample_rate,
+                        tempo,
+                        [level * balance[0], level * balance[1]],
+                        chain_voice,
+                        None,
+                        None,
+                    );
+                }
                 continue;
             }
             if let Some(chain) = pad_chain {
@@ -4910,6 +4952,7 @@ mod tests {
                     volume_db,
                     pan,
                     choke,
+                    ..ChainMix::default()
                 };
                 set.set_chain_mix(track, 0, pad, mix).unwrap();
             }
@@ -8178,6 +8221,59 @@ mod tests {
         assert_ne!(squelch_fb.left, squelch_plain.left);
         assert!(squelch_fb.peak() > 0.02);
         assert!(squelch_fb.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn instrrack_chain_zones_split_the_keyboard() {
+        use ableton_devices::default_state;
+        use ableton_model::{ChainMix, Note, TrackKind};
+        // Chain 0 holds the low keys, chain 1 the high keys; `quiet` mutes one chain.
+        let build = |quiet: usize, low_velocity: [u8; 2]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Split", 4.0).unwrap();
+            for (pitch, start) in [(48, 0.0), (72, 0.5)] {
+                set.add_note(
+                    clip,
+                    Note {
+                        pitch,
+                        start,
+                        duration: 0.4,
+                        velocity: 100,
+                    },
+                )
+                .unwrap();
+            }
+            set.add_device(track, default_state("instrrack").unwrap())
+                .unwrap();
+            for _ in 0..2 {
+                set.add_rack_device(track, 0, default_state("analog").unwrap())
+                    .unwrap();
+            }
+            for (chain, key) in [(0, [0, 59]), (1, [60, 127])] {
+                let mix = ChainMix {
+                    volume_db: if chain == quiet { -70.0 } else { 0.0 },
+                    key,
+                    velocity: if chain == 0 { low_velocity } else { [0, 127] },
+                    ..ChainMix::default()
+                };
+                set.set_chain_mix(track, 0, chain, mix).unwrap();
+            }
+            render_set(&set, 1.0, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let (a, b) = ((from * 44_100.0) as usize, (to * 44_100.0) as usize);
+            (m.left[a..b].iter().map(|x| x * x).sum::<f32>() / (b - a) as f32).sqrt()
+        };
+        let high_muted = build(1, [0, 127]);
+        let low_muted = build(0, [0, 127]);
+        assert!(rms(&high_muted, 0.05, 0.35) > 0.01);
+        assert!(rms(&high_muted, 0.55, 0.85) < rms(&high_muted, 0.05, 0.35) * 0.01);
+        assert!(rms(&low_muted, 0.55, 0.85) > 0.01);
+        assert!(rms(&low_muted, 0.05, 0.35) < rms(&low_muted, 0.55, 0.85) * 0.01);
+        // A velocity zone that excludes velocity 100 silences the low chain.
+        let soft_only = build(1, [0, 63]);
+        assert!(rms(&soft_only, 0.05, 0.35) < 1e-4);
     }
 
     #[test]
