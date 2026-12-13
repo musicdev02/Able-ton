@@ -1500,8 +1500,12 @@ fn meld_osc(
             // (half-span = 1 + ceil(octaves)), and the bell width
             // (sigma = octaves/2, replacing the fixed sigma=1): narrow
             // ranges get a tight bell, wide ranges a broad one.
+            // Octaves uses a square curve for finer low-end control:
+            // endpoints 1/5 octaves unchanged, midpoint now 2 octaves
+            // instead of 3.
             let speed = (m1 as f64 - 50.0) / 50.0 * 2.0;
-            let octaves = 1.0 + (m2 as f64 / 100.0) * 4.0;
+            let oct_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let octaves = 1.0 + oct_raw * oct_raw * 4.0;
             // Bell travel = time term (Rate direction/speed) plus an
             // LFO-driven offset scaled by Rate/50 octaves: at Rate 50
             // the bell is static only when the LFO value is 0, and
@@ -9794,6 +9798,55 @@ mod tests {
             (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
         };
         assert!(rms(&seq[3000..]) > 0.1);
+    }
+
+    #[test]
+    fn meld_shepard_octaves_curve_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        8,
+                        50.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let voice_amp = |v: &[f64], k: i32| -> f64 {
+            let f = 440.0 * 2f64.powi(k);
+            let s: f64 = v
+                .iter()
+                .enumerate()
+                .map(|(i, y)| y * (TAU * f * i as f64 / 44_100.0).sin())
+                .sum();
+            (2.0 * s / v.len() as f64).abs()
+        };
+        // Static bell (Rate 50, LFO 0) centers at -octaves with
+        // sigma = octaves/2. Square curve: m2=50 -> 2 octaves
+        // (sigma 1, center voice -2), so voice -1 sits at
+        // exp(-0.5) ~0.607 of center; the previous linear 3-octave
+        // midpoint put voice -1 at ~0.41 of its center voice -3.
+        let mid = seq(50.0, 44_100);
+        let r_mid = voice_amp(&mid, -1) / voice_amp(&mid, -2).max(1e-9);
+        assert!(
+            (0.52..0.69).contains(&r_mid),
+            "shepard octaves50 ratio {r_mid}"
+        );
+        // m2=71 -> ~3.02 octaves (sigma ~1.51, center near voice
+        // -3), so voice -2 sits at ~0.80 of center.
+        let at71 = seq(71.0, 44_100);
+        let r71 = voice_amp(&at71, -2) / voice_amp(&at71, -3).max(1e-9);
+        assert!((0.72..0.88).contains(&r71), "shepard octaves71 ratio {r71}");
+        assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(mid, at71);
     }
 
     #[test]
