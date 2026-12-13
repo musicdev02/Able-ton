@@ -1253,6 +1253,15 @@ fn meld_simple_fm_ratio(m2: f32) -> f64 {
     snap_ratio(raw, &[0.5, 1.0, 1.5, 2.0])
 }
 
+/// Square Sync frequency multiplier (v1 quantization, consistent with
+/// the FM ratios): log sweep 0.5x..4x snapped to simple ratios
+/// {0.5, 1, 1.5, 2, 3, 4}. Endpoints land on 0.5/4 exactly (previously
+/// a linear 0.5..3.5 map); knob 50 snaps to 1.5 (was continuous 2.0).
+fn meld_sync_mult(m: f32) -> f64 {
+    let raw = 0.5 * 8f64.powf((m.clamp(0.0, 100.0) / 100.0) as f64);
+    snap_ratio(raw, &[0.5, 1.0, 1.5, 2.0, 3.0, 4.0])
+}
+
 /// Nearest candidate to `raw` by log distance.
 fn snap_ratio(raw: f64, candidates: &[f64]) -> f64 {
     candidates
@@ -1371,9 +1380,10 @@ fn meld_osc(
         6 => {
             // Square Sync: osc2 hard-syncs to osc1 — its phase resets
             // every osc1 cycle. Macros are the two frequency
-            // multipliers (0.5x..3.5x the note frequency).
-            let f1 = freq * (0.5 + (m1 as f64 / 100.0) * 3.0);
-            let f2 = freq * (0.5 + (m2 as f64 / 100.0) * 3.0);
+            // multipliers, log-swept 0.5x..4x snapped to simple ratios
+            // (see meld_sync_mult).
+            let f1 = freq * meld_sync_mult(m1);
+            let f2 = freq * meld_sync_mult(m2);
             let sq1 = if (f1 * t).fract() < 0.5 { 1.0 } else { -1.0 };
             let cycle_start = (f1 * t).floor() / f1;
             let lt = t - cycle_start;
@@ -4897,7 +4907,7 @@ mod tests {
         let mut prev = sine.left.clone();
         for (kind, m1, m2, name) in [
             (6.0f32, 50.0f32, 50.0f32, "Square Sync"),
-            (7.0, 100.0, 50.0, "Square 5th amt100"),
+            (7.0, 100.0, 25.0, "Square 5th amt100"),
             (8.0, 100.0, 50.0, "Shepard rising"),
             (9.0, 50.0, 0.0, "Bitgrunge many subs"),
             (10.0, 50.0, 100.0, "Crackle"),
@@ -6935,19 +6945,26 @@ mod tests {
             "chip slow crossings {c_slow} fast {c_fast}"
         );
         assert!(chip_slow.peak() > 0.02 && chip_fast.peak() > 0.02);
-        // Square Sync at equal multipliers (both 2x at m=50): the
-        // synced pair is a 2x-frequency square — roughly double the
-        // crossings of the plain square Sub type 2 at morph 100
-        // (square at 1x). At unequal multipliers it still sounds and
-        // differs.
+        // Square Sync at equal multipliers (both snap to 1.5x at m=50
+        // under the log sweep): the synced pair is a 1.5x-frequency
+        // square — crossings ~1.5x the plain square Sub type 2 at
+        // morph 100 (square at 1x). At unequal multipliers it still
+        // sounds and differs. Multiplier endpoints/anchors:
+        assert_eq!(meld_sync_mult(0.0), 0.5);
+        assert_eq!(meld_sync_mult(50.0), 1.5);
+        assert_eq!(meld_sync_mult(100.0), 4.0);
         let sync_eq = build(6.0, 50.0, 50.0);
         let square1x = build(2.0, 100.0, 0.0);
         let c_sync = crossings(&sync_eq.left);
         let c_sq = crossings(&square1x.left);
         assert!(
-            c_sync > c_sq * 3 / 2 && c_sync < c_sq * 5 / 2,
+            c_sync > c_sq * 13 / 10 && c_sync < c_sq * 17 / 10,
             "sync crossings {c_sync} square1x {c_sq}"
         );
+        // Snap zone: m=55 snaps to the same 1.5x as m=50 on both
+        // macros, so the renders are bit-identical.
+        assert_eq!(meld_sync_mult(55.0), 1.5);
+        assert_eq!(build(6.0, 55.0, 55.0).left, sync_eq.left);
         let sync_uneq = build(6.0, 50.0, 0.0);
         assert_ne!(sync_uneq.left, sync_eq.left);
         assert!(sync_uneq.peak() > 0.02);
