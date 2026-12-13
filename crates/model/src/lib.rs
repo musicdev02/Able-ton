@@ -219,6 +219,30 @@ pub struct DeviceState {
     /// For a hosted plugin device: saved plugin state, hex-encoded.
     #[serde(default)]
     pub state_hex: Option<String>,
+    /// For a device on a rack chain (a Drum Rack pad): the chain's mixer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_mix: Option<ChainMix>,
+}
+
+/// A rack chain's own mixer (devices catalog §4b, Chain list).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChainMix {
+    /// Chain volume in dB.
+    pub volume_db: f32,
+    /// Balance, -1 (left) ..= 1 (right).
+    pub pan: f32,
+    /// Choke group 1..=16; 0 is none.
+    pub choke: u8,
+}
+
+impl Default for ChainMix {
+    fn default() -> Self {
+        Self {
+            volume_db: 0.0,
+            pan: 0.0,
+            choke: 0,
+        }
+    }
 }
 
 /// One automation point: time in seconds from the Set start, value in the target's unit.
@@ -1184,6 +1208,41 @@ impl LiveSet {
     }
 
     /// Put a device inside a rack on the track.
+    /// Set the mixer of chain `chain` inside the rack at `rack_index`.
+    pub fn set_chain_mix(
+        &mut self,
+        track_id: u64,
+        rack_index: usize,
+        chain: usize,
+        mix: ChainMix,
+    ) -> Result<(), ModelError> {
+        let rack = self
+            .state
+            .device_track(track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?
+            .devices
+            .get(rack_index)
+            .ok_or(ModelError::DeviceNotFound(rack_index))?;
+        if rack.chain.get(chain).is_none() {
+            return Err(ModelError::DeviceNotFound(chain));
+        }
+        let mix = ChainMix {
+            volume_db: mix.volume_db.clamp(-70.0, 6.0),
+            pan: mix.pan.clamp(-1.0, 1.0),
+            choke: mix.choke.min(16),
+        };
+        self.edit(|s| {
+            if let Some(device) = s
+                .device_track_mut(track_id)
+                .and_then(|t| t.devices.get_mut(rack_index))
+                .and_then(|r| r.chain.get_mut(chain))
+            {
+                device.chain_mix = Some(mix);
+            }
+        });
+        Ok(())
+    }
+
     pub fn add_rack_device(
         &mut self,
         track_id: u64,
@@ -1867,6 +1926,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            chain_mix: None,
         };
         assert_eq!(set.add_device(id, device).unwrap(), 0);
         set.set_device_param(id, 0, 0, -6.0).unwrap();
@@ -1917,6 +1977,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            chain_mix: None,
         };
         set.add_device(track, rack).unwrap();
         let effect = DeviceState {
@@ -1927,6 +1988,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            chain_mix: None,
         };
         set.add_rack_device(track, 0, effect).unwrap();
         assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
@@ -1942,6 +2004,7 @@ mod tests {
                     chain: Vec::new(),
                     source: None,
                     state_hex: None,
+                    chain_mix: None,
                 }
             )
             .is_err());
@@ -1959,6 +2022,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            chain_mix: None,
         };
         set.add_device(track, device).unwrap();
         let mac = set.add_macro(track, "Tone").unwrap();
@@ -2162,6 +2226,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            chain_mix: None,
         };
         set.add_device(track, device).unwrap();
         set.map_macro_curve(

@@ -46,6 +46,7 @@ pub mod id {
     pub const AUTOMATION_ADD: &str = "automation.add";
     pub const AUTOMATION_CAPTURE: &str = "automation.capture";
     pub const RACK_DEVICE_ADD: &str = "rack.device.add";
+    pub const RACK_CHAIN_MIX: &str = "rack.chain_mix";
     pub const MODULATION_ADD: &str = "modulation.add";
     pub const MACRO_ADD: &str = "macro.add";
     pub const MACRO_MAP: &str = "macro.map";
@@ -308,6 +309,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: id::RACK_DEVICE_ADD,
         label: "Add Device to Rack",
+        shortcut: "",
+        section: "Racks",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::RACK_CHAIN_MIX,
+        label: "Set Chain Volume, Pan and Choke",
         shortcut: "",
         section: "Racks",
         scope: Scope::Model,
@@ -993,6 +1001,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 chain: Vec::new(),
                 source: Some(path.to_string()),
                 state_hex: None,
+                chain_mix: None,
             };
             let index = set.add_device(track, state).map_err(err)?;
             note(format!("device {index}"))
@@ -1176,6 +1185,25 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .ok_or_else(|| format!("unknown device {device}"))?;
             let index = set.add_rack_device(track, rack, state).map_err(err)?;
             note(format!("device {index} added to rack {rack}"))
+        }
+        id::RACK_CHAIN_MIX => {
+            const USAGE: &str = "rack.chain_mix needs \"track rack chain volume-db pan choke\"";
+            let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
+            let [track, rack, chain, volume, pan, choke] = parts.as_slice() else {
+                return Err(USAGE.to_string());
+            };
+            let number = |text: &str| text.parse::<f32>().map_err(|_| USAGE.to_string());
+            let index = |text: &str| text.parse::<usize>().map_err(|_| USAGE.to_string());
+            let track: u64 = track.parse().map_err(|_| USAGE.to_string())?;
+            let choke: u8 = choke.parse().map_err(|_| USAGE.to_string())?;
+            let mix = ableton_model::ChainMix {
+                volume_db: number(volume)?,
+                pan: number(pan)?,
+                choke,
+            };
+            set.set_chain_mix(track, index(rack)?, index(chain)?, mix)
+                .map_err(err)?;
+            note(format!("chain {chain} mix set"))
         }
         id::MACRO_ADD => {
             let (track, name) = split_id_text(arg)?;
@@ -1512,6 +1540,50 @@ mod tests {
         apply(&mut set, id::DEVICE_REMOVE, Some(&format!("{track} 0"))).unwrap();
         assert!(set.state().tracks[0].devices.is_empty());
         assert!(apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} nope"))).is_err());
+    }
+
+    #[test]
+    fn rack_chain_mix_sets_a_pads_mixer_with_undo() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(ableton_model::TrackKind::Midi);
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} drumrack"))).unwrap();
+        apply(
+            &mut set,
+            id::RACK_DEVICE_ADD,
+            Some(&format!("{track} 0 drumsynth")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::RACK_CHAIN_MIX,
+            Some(&format!("{track} 0 0 -6 0.5 1")),
+        )
+        .unwrap();
+        let mix = set.state().device_track(track).unwrap().devices[0].chain[0].chain_mix;
+        assert_eq!(
+            mix,
+            Some(ableton_model::ChainMix {
+                volume_db: -6.0,
+                pan: 0.5,
+                choke: 1
+            })
+        );
+        assert!(apply(
+            &mut set,
+            id::RACK_CHAIN_MIX,
+            Some(&format!("{track} 0 5 0 0 0"))
+        )
+        .is_err());
+        assert!(apply(
+            &mut set,
+            id::RACK_CHAIN_MIX,
+            Some(&format!("{track} 0 0 x 0 0"))
+        )
+        .is_err());
+        set.undo();
+        assert!(set.state().device_track(track).unwrap().devices[0].chain[0]
+            .chain_mix
+            .is_none());
     }
 
     #[test]

@@ -369,11 +369,13 @@ fn render_clips_map(
         .iter()
         .find(|d| voice_from_device(d).is_some())
         .and_then(sample_instrument);
-    let sampled_pads: Vec<_> = track
+    let pad_chain = track
         .devices
         .iter()
-        .find(|d| d.id == "drumrack")
-        .map(|rack| rack.chain.iter().map(sample_instrument).collect())
+        .find(|d| d.id == "drumrack" && !d.chain.is_empty())
+        .map(|rack| rack.chain.as_slice());
+    let sampled_pads: Vec<_> = pad_chain
+        .map(|chain| chain.iter().map(sample_instrument).collect())
         .unwrap_or_default();
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
@@ -422,29 +424,29 @@ fn render_clips_map(
                 sampler::render(params, audio, &notes, &mut mix, gains);
                 continue;
             }
-            let pad_of = |pitch: u8| {
-                let k = pitch.checked_sub(FIRST_PAD_NOTE)? as usize;
-                sampled_pads.get(k)?.as_ref()
-            };
-            let mut rest = None;
-            if sampled_pads.iter().any(Option::is_some) {
-                // Pads hold their own sample players; a pad sends its note as C3.
-                for (i, note) in clip.notes.iter().enumerate() {
-                    if let Some((params, audio)) = pad_of(note.pitch) {
-                        sampler::render(params, audio, &[event(i, note, 60)], &mut mix, gains);
-                    }
-                }
-                let mut others = clip.clone();
-                others.notes.retain(|n| pad_of(n.pitch).is_none());
-                rest = Some(others);
+            if let Some(chain) = pad_chain {
+                render_pads(
+                    clip,
+                    chain,
+                    &sampled_pads,
+                    &mut mix,
+                    &PadRender {
+                        gains,
+                        tempo,
+                        voice,
+                        robin: robin.as_deref(),
+                        pads: pads.as_deref(),
+                    },
+                );
+                continue;
             }
             render_notes(
-                rest.as_ref().unwrap_or(clip),
+                clip,
                 &mut mix,
                 frames,
                 sample_rate,
                 tempo,
-                [track.volume, track.volume],
+                gains,
                 voice,
                 robin.as_deref(),
                 pads.as_deref(),
@@ -991,6 +993,115 @@ fn pad_voices(track: &Track) -> Option<Vec<Option<Voice>>> {
         .iter()
         .find(|d| d.id == "drumrack" && !d.chain.is_empty())?;
     Some(rack.chain.iter().map(voice_from_device).collect())
+}
+
+struct PadRender<'a> {
+    gains: [f32; 2],
+    tempo: f64,
+    voice: Voice,
+    robin: Option<&'a [Voice]>,
+    pads: Option<&'a [Option<Voice>]>,
+}
+
+/// A Drum Rack clip: each pad's notes render on their own and mix through the
+/// pad chain's mixer (volume, balance). A note on a pad in a choke group is cut
+/// when any pad of that group plays next. Pads holding a sampler play at C3.
+fn render_pads(
+    clip: &Clip,
+    chain: &[ableton_model::DeviceState],
+    sampled_pads: &[Option<(sampler::SampleParams, Mixdown)>],
+    mix: &mut Mixdown,
+    r: &PadRender,
+) {
+    let (frames, sample_rate) = (mix.frames(), mix.sample_rate);
+    let step_sec = if r.tempo > 0.0 { 15.0 / r.tempo } else { 0.125 };
+    let pad_of = |pitch: u8| {
+        pitch
+            .checked_sub(FIRST_PAD_NOTE)
+            .map(usize::from)
+            .filter(|&k| k < chain.len())
+    };
+    let choke_of = |pitch: u8| {
+        pad_of(pitch)
+            .and_then(|k| chain[k].chain_mix)
+            .map_or(0, |m| m.choke)
+    };
+    // Groove moves into the note times, so splitting by pad keeps each note's offset.
+    let mut notes: Vec<ableton_model::Note> = clip
+        .notes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| ableton_model::Note {
+            start: n.start + groove_offset(i, clip.groove_amount, step_sec),
+            ..n.clone()
+        })
+        .collect();
+    let starts: Vec<(f64, u8)> = notes.iter().map(|n| (n.start, choke_of(n.pitch))).collect();
+    for note in &mut notes {
+        let group = choke_of(note.pitch);
+        if group == 0 {
+            continue;
+        }
+        let next = starts
+            .iter()
+            .filter(|&&(start, g)| g == group && start > note.start)
+            .map(|&(start, _)| start)
+            .fold(f64::INFINITY, f64::min);
+        note.duration = note.duration.min(next - note.start);
+    }
+    // One group per pad, then the notes no pad answers (they play the rack's voice).
+    let mut groups = vec![Vec::new(); chain.len() + 1];
+    for note in notes {
+        groups[pad_of(note.pitch).unwrap_or(chain.len())].push(note);
+    }
+    for (k, group) in groups.into_iter().enumerate() {
+        if group.is_empty() {
+            continue;
+        }
+        let mut part = Mixdown::with_capacity(sample_rate, frames);
+        part.left.resize(frames, 0.0);
+        part.right.resize(frames, 0.0);
+        match sampled_pads.get(k).and_then(Option::as_ref) {
+            Some((params, audio)) => {
+                let events: Vec<_> = group
+                    .iter()
+                    .map(|n| sampler::NoteEvent {
+                        start: clip.start + n.start,
+                        duration: n.duration,
+                        pitch: 60,
+                        velocity: n.velocity,
+                    })
+                    .collect();
+                sampler::render(params, audio, &events, &mut part, r.gains);
+            }
+            None => {
+                let sub = Clip {
+                    notes: group,
+                    groove_amount: 0.0,
+                    ..clip.clone()
+                };
+                render_notes(
+                    &sub,
+                    &mut part,
+                    frames,
+                    sample_rate,
+                    r.tempo,
+                    r.gains,
+                    r.voice,
+                    r.robin,
+                    r.pads,
+                );
+            }
+        }
+        let m = chain.get(k).and_then(|d| d.chain_mix).unwrap_or_default();
+        let g = db_gain(m.volume_db);
+        let p = m.pan.clamp(-1.0, 1.0);
+        let (gl, gr) = (g * (1.0 - p).min(1.0), g * (1.0 + p).min(1.0));
+        for f in 0..frames {
+            mix.left[f] += part.left[f] * gl;
+            mix.right[f] += part.right[f] * gr;
+        }
+    }
 }
 
 /// Run a track's MIDI-effect devices over a clip's notes, in chain order.
@@ -4648,6 +4759,56 @@ mod tests {
     }
 
     #[test]
+    fn drum_rack_chokes_and_pad_mixers_shape_the_pads() {
+        use ableton_model::{ChainMix, Note, TrackKind};
+        // Pad C1 rings long; pad C#1 plays 0.1 s later.
+        let build = |choke: u8, volume_db: f32, pan: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Hats", 1.0).unwrap();
+            for (pitch, start, duration) in [(36, 0.0, 0.6), (37, 0.1, 0.05)] {
+                let note = Note {
+                    pitch,
+                    start,
+                    duration,
+                    velocity: 127,
+                };
+                set.add_note(clip, note).unwrap();
+            }
+            set.add_device(track, ableton_devices::default_state("drumrack").unwrap())
+                .unwrap();
+            let mut open = ableton_devices::default_state("drumsynth").unwrap();
+            open.values[0] = 2.0;
+            let closed = ableton_devices::default_state("drumsynth").unwrap();
+            set.add_rack_device(track, 0, open).unwrap();
+            set.add_rack_device(track, 0, closed).unwrap();
+            for pad in 0..2 {
+                let mix = ChainMix {
+                    volume_db,
+                    pan,
+                    choke,
+                };
+                set.set_chain_mix(track, 0, pad, mix).unwrap();
+            }
+            render_set(&set, 0.6, 44_100)
+        };
+        let tail = |m: &Mixdown| {
+            m.left[(0.3 * 44_100.0) as usize..]
+                .iter()
+                .fold(0.0f32, |a, s| a.max(s.abs()))
+        };
+        let free = build(0, 0.0, 0.0);
+        let choked = build(1, 0.0, 0.0);
+        assert!(tail(&free) > 0.01, "open pad rings: {}", tail(&free));
+        assert!(tail(&choked) < 1e-4, "choked pad stops: {}", tail(&choked));
+        // -6 dB pad volume halves the level; full right pan silences the left.
+        let quiet = build(0, -6.0, 0.0);
+        assert!((quiet.peak() / free.peak() - 0.501).abs() < 0.02);
+        let right = build(0, 0.0, 1.0);
+        assert!(right.left.iter().all(|s| s.abs() < 1e-6) && right.peak() > 0.01);
+    }
+
+    #[test]
     fn drum_rack_pads_route_notes_to_their_own_instruments() {
         use ableton_model::{Note, TrackKind};
         // Pad 0 (C1) is a low sine drum, pad 1 (C#1) a noise hat.
@@ -4882,6 +5043,7 @@ mod tests {
                     chain: Vec::new(),
                     source: Some(library.to_string_lossy().to_string()),
                     state_hex: state_hex.map(str::to_string),
+                    chain_mix: None,
                 },
             )
             .unwrap();

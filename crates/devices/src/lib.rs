@@ -1312,6 +1312,7 @@ pub fn default_state(id: &str) -> Option<DeviceState> {
         chain: Vec::new(),
         source: None,
         state_hex: None,
+        chain_mix: None,
     })
 }
 
@@ -5013,6 +5014,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            chain_mix: None,
             id: "nope".to_string(),
             name: "Nope".to_string(),
             values: vec![],
