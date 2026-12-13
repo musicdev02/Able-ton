@@ -45,9 +45,17 @@ pub struct Player {
     right: Vec<f32>,
     position: usize,
     playing: bool,
+    /// The Arrangement loop brace in frames, `[start, end)`: the read head wraps there.
+    loop_range: Option<(usize, usize)>,
 }
 
 impl Player {
+    /// Follow the loop brace: when the read head reaches `end` it returns to `start`.
+    /// `None`, or an empty range, plays straight through.
+    pub fn set_loop(&mut self, range: Option<(usize, usize)>) {
+        self.loop_range = range.filter(|(start, end)| end > start);
+    }
+
     /// Replace the buffer and start playing from `position` frames.
     pub fn load(&mut self, left: Vec<f32>, right: Vec<f32>, position: usize) {
         self.left = left;
@@ -80,6 +88,11 @@ impl Player {
             let (l, r) = if self.playing && self.position < len {
                 let pair = (self.left[self.position], self.right[self.position]);
                 self.position += 1;
+                if let Some((start, end)) = self.loop_range {
+                    if self.position >= end && start < len {
+                        self.position = start;
+                    }
+                }
                 pair
             } else {
                 (0.0, 0.0)
@@ -473,6 +486,24 @@ mod tests {
         buf.push_mono(&[9.0]);
         buf.clear();
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn player_wraps_at_the_loop_brace() {
+        let mut player = Player::default();
+        let ramp: Vec<f32> = (0..10).map(|i| i as f32).collect();
+        player.load(ramp.clone(), ramp, 0);
+        player.set_loop(Some((2, 5)));
+        let mut out = vec![0.0f32; 16];
+        player.fill(&mut out, 2);
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        assert_eq!(left, [0.0, 1.0, 2.0, 3.0, 4.0, 2.0, 3.0, 4.0]);
+        assert!(player.is_playing());
+        player.set_loop(None);
+        let mut out = vec![0.0f32; 16];
+        player.fill(&mut out, 2);
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        assert_eq!(left, [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
     }
 
     #[test]

@@ -100,7 +100,8 @@ impl App {
                 .flat_map(|t| t.clips.iter())
                 .map(|c| c.start + c.length)
                 .fold(1.0f64, f64::max)
-                .max(self.shell.transport.seconds() + 1.0);
+                .max(self.shell.transport.seconds() + 1.0)
+                .max(self.loop_seconds().map_or(0.0, |(_, end)| end));
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let _ = tx.send(ableton_audio::render_set(&set, length, sample_rate));
@@ -113,6 +114,14 @@ impl App {
             }
         }
         self.was_playing = playing;
+        // The read head follows the loop brace, also when it moves during playback.
+        let range = self.loop_seconds().map(|(start, end)| {
+            let rate = out.info.sample_rate as f64;
+            ((start * rate) as usize, (end * rate) as usize)
+        });
+        if let Ok(mut player) = out.player.lock() {
+            player.set_loop(range);
+        }
         let ready = self.pending.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(mix) = ready {
             self.pending = None;
@@ -126,6 +135,19 @@ impl App {
 }
 
 impl App {
+    /// The enabled loop brace as (start, end) seconds at the Set tempo.
+    fn loop_seconds(&self) -> Option<(f64, f64)> {
+        let brace = self.shell.set.state().loop_brace;
+        let tempo = self.shell.set.state().tempo;
+        (brace.enabled && brace.length_beats > 0.0 && tempo > 0.0).then(|| {
+            let beat = 60.0 / tempo;
+            (
+                brace.start_beats * beat,
+                (brace.start_beats + brace.length_beats) * beat,
+            )
+        })
+    }
+
     /// Capture live input while recording and playing; when either stops,
     /// write the take into a new clip on every armed audio track with a
     /// routed input.
