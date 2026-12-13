@@ -1361,14 +1361,38 @@ fn meld_osc(
             // Noise Loop: short hashed-noise grains loop under the note
             // (Rate/m2 = grains/sec), each grain advancing at the pitch
             // ratio freq/440 so the loop tracks pitch; Amount/m1 fades
-            // between the grain loop and raw per-sample noise. (The
-            // per-sample index previously hard-coded 44100; it now uses
-            // the render sample rate.)
+            // between the grain loop and raw per-sample noise. Grain
+            // content is 4-sample-averaged hash noise (linearly
+            // interpolated), and grains overlap-add crossfade over the
+            // last 25% of each grain instead of hard-switching hash
+            // values at fragment boundaries (which clicked).
             let frag_hz = 2.0 + (m2 as f64 / 100.0) * 48.0;
-            let frag_idx = (t * frag_hz).floor();
-            let local = (t * frag_hz).fract() / frag_hz;
-            let j = (local * sr * (freq / 440.0)).floor() as i64;
-            let stepped = noise_at(frag_idx as i64 * 1_000_003 + j);
+            let ratio = freq / 440.0;
+            let grain_len = (sr / frag_hz * ratio).max(2.0);
+            let fade_len = (grain_len * 0.25).max(1.0);
+            let hop = (grain_len - fade_len).max(1.0);
+            let grain_val = |g: f64, xx: f64| -> f64 {
+                let base = g as i64 * 1_000_003;
+                let i = xx.floor() as i64;
+                let f = xx - xx.floor();
+                let avg = |start: i64| -> f64 {
+                    (noise_at(start)
+                        + noise_at(start + 1)
+                        + noise_at(start + 2)
+                        + noise_at(start + 3))
+                        * 0.25
+                };
+                avg(base + i) * (1.0 - f) + avg(base + i + 1) * f
+            };
+            let u = t * sr * ratio;
+            let g = (u / hop).floor();
+            let x = u - g * hop;
+            let stepped = if x < hop {
+                grain_val(g, x)
+            } else {
+                let w = ((x - hop) / fade_len).clamp(0.0, 1.0);
+                grain_val(g, x) * (1.0 - w) + grain_val(g + 1.0, x - hop) * w
+            };
             let per_sample = noise_at((t * sr).round() as i64);
             let fade = m1 as f64 / 100.0;
             stepped * (1.0 - fade) + per_sample * fade
@@ -8294,6 +8318,42 @@ mod tests {
         // Center voice dominates in both cases.
         assert!(voice_amp(&at25, 0.0) > voice_amp(&at25, 75.0));
         assert!(voice_amp(&at50, 0.0) > voice_amp(&at50, 150.0));
+    }
+
+    #[test]
+    fn meld_noise_loop_grain_crossfade_behaves() {
+        let mut state = 0.0f64;
+        let seq: Vec<f64> = (0..4410)
+            .map(|i| {
+                meld_osc(
+                    4,
+                    0.0,
+                    50.0,
+                    440.0,
+                    i as f64 / 44_100.0,
+                    69,
+                    44_100.0,
+                    0.0,
+                    &mut state,
+                )
+            })
+            .collect();
+        // Grain content is bounded (4-sample averaged hash noise).
+        assert!(seq.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // No click at the first fragment boundary (hop = 1272 samples
+        // at 26 grains/s, ratio 1): steps around it stay within the
+        // smoothed-content step bound instead of jumping hash values.
+        let boundary = 1272usize;
+        for idx in (boundary - 2)..=(boundary + 2) {
+            let step = (seq[idx] - seq[idx - 1]).abs();
+            assert!(step < 0.65, "boundary step at {idx}: {step}");
+        }
+        // Content is still noise-like later in the buffer (grains
+        // advance and change), not a frozen DC value.
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        assert!(rms(&seq[3000..]) > 0.1);
     }
 
     #[test]
