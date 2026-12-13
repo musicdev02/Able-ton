@@ -1195,7 +1195,17 @@ fn meld_lfo_slew(prev: f64, w: f64, max_delta: f64) -> f64 {
 /// 16 Squelch, 17 Simple Fm, 18 Tarp, 19 Extratone, 20 Filtered Noise,
 /// 21 Chord — every type named in manual §31.8.3; Swarm covers its four
 /// waveform variants with sine copies).
-fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -> f64 {
+#[allow(clippy::too_many_arguments)]
+fn meld_osc(
+    kind: u8,
+    m1: f32,
+    m2: f32,
+    freq: f64,
+    t: f64,
+    pitch: u8,
+    sr: f64,
+    fb_state: &mut f64,
+) -> f64 {
     let phase = TAU * freq * t;
     let frac = (freq * t).fract();
     // Basic Shapes morph (sine -> triangle -> saw -> square by pos),
@@ -1384,15 +1394,15 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
             basic_wave(shape, 0.5, mod_ph, mfrac)
         }
         16 => {
-            // Squelch: feedback FM approximated statelessly by two
-            // fixed-point iterations: y1 = sin(phase + index*sin(phase)
-            // + fb*sin(phase/2)), y2 = sin(phase + index*sin(phase)
-            // + fb*y1). True stateful feedback (per-voice state) is a
-            // recorded gap; at fb=0/index=0 this is a plain sine.
+            // Squelch: true feedback FM with per-voice state — the
+            // previous output sample feeds back into the carrier phase
+            // (classic bright-saw feedback FM). Bounded by the sine, so
+            // stable at any feedback; fb=0 is plain sine FM.
             let index = (m1 as f64 / 100.0) * 10.0;
             let fb = (m2 as f64 / 100.0) * 3.0;
-            let y1 = (phase + index * phase.sin() + fb * (phase * 0.5).sin()).sin();
-            (phase + index * phase.sin() + fb * y1).sin()
+            let y = (phase + index * phase.sin() + fb * *fb_state).sin();
+            *fb_state = y;
+            y
         }
         17 => {
             // Simple Fm: sine FM, gentler index/ratio ranges than Harmonic Fm.
@@ -1970,6 +1980,9 @@ fn render_notes(
         // LFO1 FX slot-1 state (slew previous value / lag state).
         let mut meld_lfo_fx_a = 0.0f64;
         let mut meld_lfo_fx_b = 0.0f64;
+        // Squelch feedback-FM state, per stacked voice per engine.
+        let mut meld_fb_a = [0.0f64; 4];
+        let mut meld_fb_b = [0.0f64; 4];
         // Per-note physical-model state (pluck line, drift low-pass).
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
@@ -2899,8 +2912,26 @@ fn render_notes(
                         } else {
                             t
                         };
-                        let oa_v = meld_osc(a_type, a_m1, a_m2, fa_v, ta, note.pitch, sr);
-                        let ob_v = meld_osc(b_type, b_m1, b_m2, fb_v, tb, note.pitch, sr);
+                        let oa_v = meld_osc(
+                            a_type,
+                            a_m1,
+                            a_m2,
+                            fa_v,
+                            ta,
+                            note.pitch,
+                            sr,
+                            &mut meld_fb_a[vi],
+                        );
+                        let ob_v = meld_osc(
+                            b_type,
+                            b_m1,
+                            b_m2,
+                            fb_v,
+                            tb,
+                            note.pitch,
+                            sr,
+                            &mut meld_fb_b[vi],
+                        );
                         let fa_filt = meld_filter(
                             a_ftype,
                             oa_v as f32,
@@ -7056,6 +7087,58 @@ mod tests {
             m2 > m1 * 1.2,
             "muted-first step2 square {m2} step1 chirp {m1}"
         );
+    }
+
+    #[test]
+    fn meld_squelch_feedback_is_stateful() {
+        // Direct oscillator-level proof: with feedback on, carrying
+        // the state across samples changes the output vs resetting it
+        // every sample; with feedback 0 the state is ignored.
+        let run_seq = |m1: f32, m2: f32, carried: bool| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..200)
+                .map(|i| {
+                    let mut st = if carried { state } else { 0.0 };
+                    let y = meld_osc(
+                        16,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut st,
+                    );
+                    if carried {
+                        state = st;
+                    }
+                    y
+                })
+                .collect()
+        };
+        let carried_fb = run_seq(50.0, 100.0, true);
+        let fresh_fb = run_seq(50.0, 100.0, false);
+        assert_ne!(carried_fb, fresh_fb);
+        assert!(carried_fb.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        let carried_no_fb = run_seq(50.0, 0.0, true);
+        let fresh_no_fb = run_seq(50.0, 0.0, false);
+        assert_eq!(carried_no_fb, fresh_no_fb);
+        // Brightness: feedback raises the high-frequency content
+        // (successive-sample difference energy relative to signal RMS).
+        let hf_ratio = |v: &[f64]| -> f64 {
+            let rms = (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
+            let diff: f64 =
+                v.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f64>() / (v.len() - 1) as f64;
+            diff.sqrt() / rms.max(1e-9)
+        };
+        assert!(
+            hf_ratio(&carried_fb) > hf_ratio(&carried_no_fb) * 1.3,
+            "fb hf {} no-fb {}",
+            hf_ratio(&carried_fb),
+            hf_ratio(&carried_no_fb)
+        );
+        // Deterministic: same carried sequence twice is identical.
+        assert_eq!(run_seq(50.0, 100.0, true), carried_fb);
     }
 
     #[test]
