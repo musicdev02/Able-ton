@@ -1188,6 +1188,25 @@ fn meld_lfo_slew(prev: f64, w: f64, max_delta: f64) -> f64 {
     prev + (w - prev).clamp(-max_delta.max(0.0), max_delta.max(0.0))
 }
 
+/// Harmonic FM modulator ratio (manual §31.8.3 Ratio macro, v1
+/// quantization): the knob sweeps log-scale 0.5x..8x and snaps to the
+/// nearest simple ratio (0.5, 1, 1.5, 2, 3, 4, 5, 6, 7, 8 by log
+/// distance), so musical ratios land exactly and neighboring knob
+/// positions in the same snap zone render identically.
+fn meld_fm_ratio(m2: f32) -> f64 {
+    let raw = 0.5 * 16f64.powf((m2.clamp(0.0, 100.0) / 100.0) as f64);
+    let candidates: [f64; 10] = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    candidates
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            (a.ln() - raw.ln())
+                .abs()
+                .total_cmp(&(b.ln() - raw.ln()).abs())
+        })
+        .unwrap_or(1.0)
+}
+
 /// One Meld macro-oscillator engine type (v3: 0 Basic Shapes morph,
 /// 1 Harmonic FM, 2 Sub, 3 Swarm, 4 Noise Loop, 5 Chip, 6 Square Sync,
 /// 7 Square 5th, 8 Shepard's Pi, 9 Bitgrunge, 10 Crackle, 11 Rain,
@@ -1229,7 +1248,11 @@ fn meld_osc(
     };
     match kind {
         1 => {
-            let ratio = 0.1 + (m2 as f64 / 100.0) * 3.9;
+            // Harmonic Fm: Amount (m1) = modulation index, Ratio (m2)
+            // log-swept 0.5x..8x snapped to simple ratios (see
+            // meld_fm_ratio). Default m2=50 lands exactly on 2.0,
+            // replacing the previous continuous 2.05.
+            let ratio = meld_fm_ratio(m2);
             let index = (m1 as f64 / 100.0) * 10.0;
             (phase + index * (TAU * freq * ratio * t).sin()).sin()
         }
@@ -7194,6 +7217,63 @@ mod tests {
         let folded_sq = seq(100.0, 100.0, 4000);
         assert!(folded_sq.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         assert_ne!(folded_sq, folded);
+    }
+
+    #[test]
+    fn meld_harmonic_fm_ratio_quantization_behaves() {
+        // Endpoints and musical anchors of the log sweep.
+        assert_eq!(meld_fm_ratio(0.0), 0.5);
+        assert_eq!(meld_fm_ratio(25.0), 1.0);
+        assert_eq!(meld_fm_ratio(50.0), 2.0);
+        assert_eq!(meld_fm_ratio(75.0), 4.0);
+        assert_eq!(meld_fm_ratio(100.0), 8.0);
+        // Every output is a simple ratio, monotonic non-decreasing.
+        let mut prev = 0.0;
+        for m2 in 0..=100 {
+            let r = meld_fm_ratio(m2 as f32);
+            assert!(
+                [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0].contains(&r),
+                "m2 {m2} ratio {r}"
+            );
+            assert!(r >= prev, "monotonic at {m2}");
+            prev = r;
+        }
+        // Snap zones: neighboring knob positions around the 2.0 anchor
+        // render bit-identically at high index; a different zone (4.0)
+        // differs.
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |m2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[0] = 1.0;
+            state.values[1] = 80.0;
+            state.values[2] = m2;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let at50 = build(50.0);
+        let at55 = build(55.0);
+        assert_eq!(meld_fm_ratio(55.0), 2.0);
+        assert_eq!(at50.left, at55.left);
+        let at75 = build(75.0);
+        assert_ne!(at75.left, at50.left);
+        assert!(at75.peak() > 0.02);
+        assert!(at75.left.iter().all(|x| x.is_finite()));
     }
 
     #[test]
