@@ -829,6 +829,10 @@ enum Voice {
         b_slope: f32,
         a_mod_slope: f32,
         b_mod_slope: f32,
+        mod_own_a_amt: f32,
+        mod_own_a_dest: u8,
+        mod_own_b_amt: f32,
+        mod_own_b_dest: u8,
     },
 }
 
@@ -985,6 +989,10 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_slope: value(86).clamp(0.25, 4.0),
             a_mod_slope: value(87).clamp(0.25, 4.0),
             b_mod_slope: value(88).clamp(0.25, 4.0),
+            mod_own_a_amt: value(89).clamp(0.0, 100.0) / 100.0,
+            mod_own_a_dest: value(90).round().clamp(0.0, 3.0) as u8,
+            mod_own_b_amt: value(91).clamp(0.0, 100.0) / 100.0,
+            mod_own_b_dest: value(92).round().clamp(0.0, 3.0) as u8,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -2021,6 +2029,10 @@ fn render_notes(
                     b_slope,
                     a_mod_slope,
                     b_mod_slope,
+                    mod_own_a_amt,
+                    mod_own_a_dest,
+                    mod_own_b_amt,
+                    mod_own_b_dest,
                     ..
                 } => {
                     // Legato (Mono): envelopes/LFOs/oscillator phase run
@@ -2343,36 +2355,58 @@ fn render_notes(
                         .clamp(-4.0, 4.0);
                     let m_ab_src = if matrix_ab_dest == 0 { src_ab } else { 0.0 };
                     let m_ba_src = if matrix_ba_dest == 0 { src_ba } else { 0.0 };
-                    let a_det_x = if matrix_ba_dest == 1 {
+                    // Own-envelope targets (§31.8.6 v1): each engine's mod
+                    // envelope can also drive its own destinations,
+                    // summed with the cross-engine terms per destination.
+                    // Amount 0 defaults keep every term bit-identical.
+                    let own_a = mod_own_a_amt * mod_a;
+                    let own_b = mod_own_b_amt * mod_b;
+                    let m_own_a_src = if mod_own_a_dest == 0 { own_a } else { 0.0 };
+                    let m_own_b_src = if mod_own_b_dest == 0 { own_b } else { 0.0 };
+                    let a_det_x = (if matrix_ba_dest == 1 {
                         src_ba as f64 * 50.0
                     } else {
                         0.0
-                    };
-                    let b_det_x = if matrix_ab_dest == 1 {
+                    }) + (if mod_own_a_dest == 1 {
+                        own_a as f64 * 50.0
+                    } else {
+                        0.0
+                    });
+                    let b_det_x = (if matrix_ab_dest == 1 {
                         src_ab as f64 * 50.0
                     } else {
                         0.0
-                    };
-                    let a_cut_x = if matrix_ba_dest == 2 {
+                    }) + (if mod_own_b_dest == 1 {
+                        own_b as f64 * 50.0
+                    } else {
+                        0.0
+                    });
+                    let a_cut_x = (if matrix_ba_dest == 2 {
                         2f64.powf(src_ba as f64)
                     } else {
                         1.0
-                    };
-                    let b_cut_x = if matrix_ab_dest == 2 {
+                    }) * (if mod_own_a_dest == 2 {
+                        2f64.powf(own_a as f64)
+                    } else {
+                        1.0
+                    });
+                    let b_cut_x = (if matrix_ab_dest == 2 {
                         2f64.powf(src_ab as f64)
                     } else {
                         1.0
-                    };
-                    let a_morph_x = if matrix_ba_dest == 3 {
-                        (a_morph + src_ba).clamp(0.0, 1.0)
+                    }) * (if mod_own_b_dest == 2 {
+                        2f64.powf(own_b as f64)
                     } else {
-                        a_morph
-                    };
-                    let b_morph_x = if matrix_ab_dest == 3 {
-                        (b_morph + src_ab).clamp(0.0, 1.0)
-                    } else {
-                        b_morph
-                    };
+                        1.0
+                    });
+                    let a_morph_x = (a_morph
+                        + (if matrix_ba_dest == 3 { src_ba } else { 0.0 })
+                        + (if mod_own_a_dest == 3 { own_a } else { 0.0 }))
+                    .clamp(0.0, 1.0);
+                    let b_morph_x = (b_morph
+                        + (if matrix_ab_dest == 3 { src_ab } else { 0.0 })
+                        + (if mod_own_b_dest == 3 { own_b } else { 0.0 }))
+                    .clamp(0.0, 1.0);
                     let fa = f_now
                         * 2f64.powf(
                             (a_detune as f64
@@ -2484,13 +2518,15 @@ fn render_notes(
                         * (1.0
                             + a_lfo_level * lfo_a as f32
                             + a_lfo2_level * lfo2_a as f32
-                            + m_ba_src)
+                            + m_ba_src
+                            + m_own_a_src)
                             .max(0.0);
                     let level_b = b_gain
                         * (1.0
                             + b_lfo_level * lfo_b as f32
                             + b_lfo2_level * lfo2_b as f32
-                            + m_ab_src)
+                            + m_ab_src
+                            + m_own_b_src)
                             .max(0.0);
 
                     let mixed = filt_a * level_a + filt_b * level_b;
@@ -5546,6 +5582,118 @@ mod tests {
             peak(&linked, 0.015, 0.03),
             peak(&unlinked, 0.015, 0.03)
         );
+    }
+
+    #[test]
+    fn meld_own_envelope_matrix_targets_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[12] = 0.0; // Drive 0
+            state.values[18] = 100.0;
+            state.values[22] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // A sounding alone (B -35 dB). A mod-env: Initial 0, Peak 100,
+        // Final 0, decay 200 ms — early loud, late back to unity.
+        let a_own = |extra: &[(usize, f32)]| {
+            let mut v: Vec<(usize, f32)> = vec![
+                (9, -35.0),
+                (4, -12.0),
+                (60, 200.0),
+                (61, 0.0),
+                (63, 0.0),
+                (64, 100.0),
+            ];
+            v.extend_from_slice(extra);
+            build(&v)
+        };
+        // Defaults identity: explicit own amounts 0 == plain render.
+        let plain = a_own(&[]);
+        let explicit = a_own(&[(89, 0.0), (91, 0.0)]);
+        assert_eq!(plain.left, explicit.left);
+        // Own Level (dest 0): early window ~2x late window.
+        let own_level = a_own(&[(89, 100.0), (90, 0.0)]);
+        assert!(
+            peak(&own_level, 0.02, 0.05) > peak(&own_level, 0.4, 0.5) * 1.4,
+            "own level early {} late {}",
+            peak(&own_level, 0.02, 0.05),
+            peak(&own_level, 0.4, 0.5)
+        );
+        assert_ne!(own_level.left, plain.left);
+        // Own Detune (dest 1) differs from Level and from plain.
+        let own_detune = a_own(&[(89, 100.0), (90, 1.0)]);
+        assert_ne!(own_detune.left, own_level.left);
+        assert_ne!(own_detune.left, plain.left);
+        // Own Cutoff (dest 2): SVF on A at 300 Hz swept +/-1 octave by
+        // A's own mod envelope.
+        let own_cut = a_own(&[(33, 1.0), (10, 300.0), (89, 100.0), (90, 2.0)]);
+        let cut_static = a_own(&[(33, 1.0), (10, 300.0), (89, 0.0), (90, 2.0)]);
+        assert_ne!(own_cut.left, cut_static.left);
+        // Own Morph (dest 3): SVF L-B-H-N morph swept by A's mod env.
+        let own_morph = a_own(&[(33, 1.0), (10, 800.0), (89, 100.0), (90, 3.0)]);
+        let morph_static = a_own(&[(33, 1.0), (10, 800.0), (89, 0.0), (90, 3.0)]);
+        assert_ne!(own_morph.left, morph_static.left);
+        // Bipolar constant -100 own envelope on Level mutes A.
+        let muted = a_own(&[
+            (61, -100.0),
+            (63, -100.0),
+            (64, -100.0),
+            (89, 100.0),
+            (90, 0.0),
+        ]);
+        assert!(
+            peak(&muted, 0.05, 0.45) < 0.005,
+            "own-muted peak {}",
+            peak(&muted, 0.05, 0.45)
+        );
+        // B own Level: B sounding (A -35 dB), B mod-env drives B early.
+        let b_own = build(&[
+            (4, -35.0),
+            (9, -12.0),
+            (66, 200.0),
+            (67, 0.0),
+            (69, 0.0),
+            (70, 100.0),
+            (91, 100.0),
+            (92, 0.0),
+        ]);
+        assert!(
+            peak(&b_own, 0.02, 0.05) > peak(&b_own, 0.4, 0.5) * 1.4,
+            "B own level early {} late {}",
+            peak(&b_own, 0.02, 0.05),
+            peak(&b_own, 0.4, 0.5)
+        );
+        // Own + cross sum: own Level and cross B->A Level (matrix 32)
+        // both on A: combined early peak exceeds either alone's trend
+        // (buffers all distinct, own+cross differs from own alone).
+        let both = a_own(&[(89, 100.0), (90, 0.0), (28, 2.0), (32, 100.0), (58, 0.0)]);
+        assert_ne!(both.left, own_level.left);
     }
 
     #[test]
