@@ -1417,7 +1417,13 @@ fn meld_osc(
             // the bell's tails at every setting instead of a fixed 5).
             let speed = (m1 as f64 - 50.0) / 50.0 * 2.0;
             let octaves = 1.0 + (m2 as f64 / 100.0) * 4.0;
-            let center = ((t * speed) % (2.0 * octaves)) - octaves;
+            // Bell travel = time term (Rate direction/speed) plus an
+            // LFO-driven offset scaled by Rate/50 octaves: at Rate 50
+            // the bell is static only when the LFO value is 0, and
+            // otherwise follows the engine LFO; at Rate 0 the LFO
+            // term vanishes and the bell simply falls.
+            let travel = t * speed + lfo_value * (m1 as f64 / 50.0);
+            let center = travel.rem_euclid(2.0 * octaves) - octaves;
             let half_span = 1 + octaves.ceil() as i32;
             let mut sum = 0.0;
             let mut norm = 0.0;
@@ -8154,6 +8160,43 @@ mod tests {
         let shifted = seq(100.0, &|_| 1.0, 4410);
         assert_ne!(shifted, still);
         assert_ne!(shifted, wobbling);
+    }
+
+    #[test]
+    fn meld_shepard_lfo_driven_bell_behaves() {
+        let seq = |m1: f32, m2: f32, lfo: &dyn Fn(f64) -> f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    meld_osc(8, m1, m2, 440.0, t, 69, 44_100.0, lfo(t), &mut state)
+                })
+                .collect()
+        };
+        // At Rate 50 with a zero LFO value the bell is static (the
+        // pre-LFO behavior): identical to the pre-change formula is
+        // not asserted, but early/late RMS stay close.
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        let still = seq(50.0, 100.0, &|_| 0.0, 44_100);
+        let e = rms(&still[..11_025]);
+        let l = rms(&still[33_075..]);
+        assert!((l - e).abs() < e * 0.25, "static shepard {e} {l}");
+        // A 0.5 Hz LFO at Rate 50 now moves the bell: differs from
+        // static, still bounded/normalized.
+        let driven = seq(50.0, 100.0, &|t| (TAU * 0.5 * t).sin(), 44_100);
+        assert_ne!(driven, still);
+        assert!(driven.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // At Rate 0 the LFO term vanishes (depth 0): driven == falling
+        // base travel regardless of LFO input.
+        let fall_a = seq(0.0, 50.0, &|t| (TAU * 0.5 * t).sin(), 4410);
+        let fall_b = seq(0.0, 50.0, &|_| 0.0, 4410);
+        assert_eq!(fall_a, fall_b);
+        // Rising (Rate 100) with LFO differs from LFO-zero rising.
+        let rising = seq(100.0, 50.0, &|t| (TAU * 0.5 * t).sin(), 4410);
+        let rising_still = seq(100.0, 50.0, &|_| 0.0, 4410);
+        assert_ne!(rising, rising_still);
     }
 
     #[test]
