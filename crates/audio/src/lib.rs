@@ -10,6 +10,7 @@ use std::path::Path;
 pub mod analog;
 pub mod device;
 pub mod drift;
+pub mod electric;
 pub mod operator;
 pub mod sampler;
 pub mod wavetable;
@@ -852,6 +853,7 @@ enum Voice {
         gain: f32,
     },
     Electric {
+        params: electric::ElectricParams,
         gain: f32,
     },
     Drift {
@@ -1291,9 +1293,20 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             feedback: 0.99 - (value(0).clamp(0.0, 100.0) / 100.0) * 0.05,
             gain: db_gain(value(1)),
         }),
-        "electric" => Some(Voice::Electric {
-            gain: db_gain(value(0)),
-        }),
+        "electric" => {
+            let params = electric::ElectricParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::ELECTRIC_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Electric {
+                gain: params.gain,
+                params,
+            })
+        }
         "drift" => {
             let params = drift::DriftParams::from_values(|i| {
                 device.values.get(i).copied().unwrap_or_else(|| {
@@ -2749,6 +2762,8 @@ fn render_notes(
             length + params.release_frames(sr)
         } else if let Voice::Drift { params, .. } = voice {
             length + params.release_frames(sr)
+        } else if let Voice::Electric { params, .. } = voice {
+            length + params.release_frames(sr)
         } else if let Voice::Wavetable { params, .. } = voice {
             length + params.release_frames(sr)
         } else {
@@ -2757,6 +2772,7 @@ fn render_notes(
         let held_frames = (note_len * sr).round() as usize;
         let mut wavetable_note = wavetable::WavetableNote::new(0x7ab1e ^ note.pitch as u64);
         let mut drift_note = drift::DriftNote::new(0xd71f ^ note.pitch as u64);
+        let mut electric_note = electric::ElectricNote::new(0xe1ec ^ note.pitch as u64);
         let mut operator_note = operator::OperatorNote::new(0x0b5 ^ note.pitch as u64);
         let mut analog_note =
             analog::AnalogNote::new(0xa7a1 ^ (note_index as u64) << 8 ^ note.pitch as u64);
@@ -3097,13 +3113,9 @@ fn render_notes(
                     pluck_pos = (pluck_pos + 1) % len;
                     v * 2.0 * amp * env
                 }
-                Voice::Electric { .. } => {
-                    let ph = TAU * freq * i as f64 / sr;
-                    let t = i as f64 / sr;
-                    let v = ph.sin()
-                        + 0.6 * (ph * 3.9).sin() * (-4.0 * t).exp()
-                        + 0.3 * (ph * 8.9).sin() * (-9.0 * t).exp();
-                    (v / 1.9) as f32 * amp * env
+                Voice::Electric { params, .. } => {
+                    let vel = note.velocity as f64 / 127.0;
+                    electric_note.sample(&params, note.pitch, vel, i, held_frames, sr) * amp
                 }
                 Voice::Drift { params, .. } => {
                     let [l, r] = drift_note.sample(

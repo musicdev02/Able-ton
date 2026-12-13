@@ -470,7 +470,31 @@ pub const COLLISION_PARAMS: &[ParamSpec] = &[
     p("Volume", "dB", -35.0, 6.0, 0.0),
 ];
 
-pub const ELECTRIC_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+/// Electric (§1j). Index 0 keeps its v1 meaning; ranges are ours (unknown 14).
+pub const ELECTRIC_PARAMS: &[ParamSpec] = &[
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Stiffness", "%", 0.0, 100.0, 40.0),
+    p("Force", "%", 0.0, 100.0, 60.0),
+    p("Noise", "%", 0.0, 100.0, 20.0),
+    p("Noise Pitch", "Hz", 100.0, 15000.0, 3000.0),
+    p("Noise Decay", "ms", 1.0, 1000.0, 30.0),
+    p("Tine Color", "%", 0.0, 100.0, 50.0),
+    p("Tine Decay", "ms", 10.0, 20000.0, 2500.0),
+    p("Tone", "%", 0.0, 100.0, 40.0),
+    p("Tone Decay", "ms", 10.0, 20000.0, 4000.0),
+    p("Release", "ms", 1.0, 5000.0, 120.0),
+    p("Symmetry", "%", 0.0, 100.0, 50.0),
+    p("Distance", "%", 0.0, 100.0, 50.0),
+    p("Pickup Type", "", 0.0, 1.0, 0.0),
+    p("Input", "%", 0.0, 100.0, 30.0),
+    p("Output", "dB", -24.0, 24.0, 0.0),
+    p("Damper Tone", "%", 0.0, 100.0, 40.0),
+    p("Damper Level", "%", 0.0, 100.0, 20.0),
+    p("Att/Rel", "", -100.0, 100.0, 0.0),
+    p("Semi", "st", -48.0, 48.0, 0.0),
+    p("Detune", "ct", -50.0, 50.0, 0.0),
+    p("Stretch", "%", -100.0, 100.0, 0.0),
+];
 
 /// Drift (catalog devices.md §1d). Indices 0 and 1 keep their v1 meaning.
 pub const DRIFT_PARAMS: &[ParamSpec] = &[
