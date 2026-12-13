@@ -436,6 +436,12 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("B ModEnv Peak", "%", -100.0, 100.0, 100.0),
     p("A ModEnv->B Amt", "%", 0.0, 100.0, 0.0),
     p("B ModEnv->A Amt", "%", 0.0, 100.0, 0.0),
+    p("Vel->B Amt", "%", 0.0, 100.0, 0.0),
+    p("Vel->A Amt", "%", 0.0, 100.0, 0.0),
+    p("Pitch->B Amt", "%", 0.0, 100.0, 0.0),
+    p("Pitch->A Amt", "%", 0.0, 100.0, 0.0),
+    p("Random->B Amt", "%", 0.0, 100.0, 0.0),
+    p("Random->A Amt", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[

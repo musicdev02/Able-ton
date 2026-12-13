@@ -811,6 +811,12 @@ enum Voice {
         b_mod_peak: f32,
         mod_ab_amt: f32,
         mod_ba_amt: f32,
+        vel_ab_amt: f32,
+        vel_ba_amt: f32,
+        pitch_ab_amt: f32,
+        pitch_ba_amt: f32,
+        rand_ab_amt: f32,
+        rand_ba_amt: f32,
     },
 }
 
@@ -951,6 +957,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_mod_peak: value(70).clamp(-100.0, 100.0) / 100.0,
             mod_ab_amt: value(71).clamp(0.0, 100.0) / 100.0,
             mod_ba_amt: value(72).clamp(0.0, 100.0) / 100.0,
+            vel_ab_amt: value(73).clamp(0.0, 100.0) / 100.0,
+            vel_ba_amt: value(74).clamp(0.0, 100.0) / 100.0,
+            pitch_ab_amt: value(75).clamp(0.0, 100.0) / 100.0,
+            pitch_ba_amt: value(76).clamp(0.0, 100.0) / 100.0,
+            rand_ab_amt: value(77).clamp(0.0, 100.0) / 100.0,
+            rand_ba_amt: value(78).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1873,6 +1885,12 @@ fn render_notes(
                     b_mod_peak,
                     mod_ab_amt,
                     mod_ba_amt,
+                    vel_ab_amt,
+                    vel_ba_amt,
+                    pitch_ab_amt,
+                    pitch_ba_amt,
+                    rand_ab_amt,
+                    rand_ba_amt,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -2061,12 +2079,32 @@ fn render_notes(
                     // A destination other than Level removes the level term.
                     // Generalized matrix source per direction: the
                     // cross-engine LFO term plus the source engine's
-                    // modulation envelope term, summed (clamped to
-                    // +/-2), then routed by the destination selector.
-                    // With mod-env amounts at their 0 defaults this is
-                    // exactly the v7 LFO-only matrix.
-                    let src_ab = (matrix_ab * lfo_a as f32 + mod_ab_amt * mod_a).clamp(-2.0, 2.0);
-                    let src_ba = (matrix_ba * lfo_b as f32 + mod_ba_amt * mod_b).clamp(-2.0, 2.0);
+                    // modulation envelope term plus the per-note MIDI
+                    // sources (Velocity/Pitch/Random, §31.8.7 v1), summed
+                    // (clamped to +/-4) then routed by the destination
+                    // selector. MIDI sources are constant for the note:
+                    // Velocity bipolar (0..1 -> -1..1), Pitch centred on
+                    // C4 (60) over +/-60 st, Random a deterministic hash
+                    // of pitch/velocity/start. With all amounts at their
+                    // 0 defaults this is exactly the v7 LFO-only matrix.
+                    let vel_src = (note.velocity as f32 / 127.0) * 2.0 - 1.0;
+                    let pitch_src = ((note.pitch as f32 - 60.0) / 60.0).clamp(-1.0, 1.0);
+                    let rand_seed = ((note.pitch as u64) << 16)
+                        ^ ((note.velocity as u64) << 8)
+                        ^ ((note.start * 1000.0) as u64);
+                    let rand_src = (hash01(rand_seed ^ 0xC0FFEE) * 2.0 - 1.0) as f32;
+                    let src_ab = (matrix_ab * lfo_a as f32
+                        + mod_ab_amt * mod_a
+                        + vel_ab_amt * vel_src
+                        + pitch_ab_amt * pitch_src
+                        + rand_ab_amt * rand_src)
+                        .clamp(-4.0, 4.0);
+                    let src_ba = (matrix_ba * lfo_b as f32
+                        + mod_ba_amt * mod_b
+                        + vel_ba_amt * vel_src
+                        + pitch_ba_amt * pitch_src
+                        + rand_ba_amt * rand_src)
+                        .clamp(-4.0, 4.0);
                     let m_ab_src = if matrix_ab_dest == 0 { src_ab } else { 0.0 };
                     let m_ba_src = if matrix_ba_dest == 0 { src_ba } else { 0.0 };
                     let a_det_x = if matrix_ba_dest == 1 {
@@ -4568,6 +4606,138 @@ mod tests {
             tail_early > tail_late * 1.25,
             "modenv release early {tail_early} late {tail_late}"
         );
+    }
+
+    #[test]
+    fn meld_midi_matrix_sources_drive_destinations() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |pitch: u8, vel: u8, start: f64, values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 16.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start,
+                    duration: 0.5,
+                    velocity: vel,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[18] = 100.0;
+            state.values[22] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, start + 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, note_start: f64| {
+            let a = ((note_start + 0.1) * 44_100.0) as usize;
+            let b = ((note_start + 0.3) * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Defaults identity: explicit zero MIDI amounts == plain render.
+        let plain = build(69, 127, 0.0, &[(4, -35.0)]);
+        let explicit = build(
+            69,
+            127,
+            0.0,
+            &[
+                (4, -35.0),
+                (73, 0.0),
+                (74, 0.0),
+                (75, 0.0),
+                (76, 0.0),
+                (77, 0.0),
+                (78, 0.0),
+            ],
+        );
+        assert_eq!(plain.left, explicit.left);
+        assert!(peak(&plain, 0.0) > 0.03);
+        // Velocity -> B (Level): vel 127 is bipolar +1, so amount 100
+        // doubles B's level vs the same note with amount 0. Vel 64 sits
+        // at the bipolar midpoint (~0), so amount 100 changes ~nothing.
+        let vel127_on = build(69, 127, 0.0, &[(4, -35.0), (73, 100.0), (57, 0.0)]);
+        let vel127_off = build(69, 127, 0.0, &[(4, -35.0), (73, 0.0)]);
+        assert!(
+            peak(&vel127_on, 0.0) > peak(&vel127_off, 0.0) * 1.5,
+            "vel127 on {} off {}",
+            peak(&vel127_on, 0.0),
+            peak(&vel127_off, 0.0)
+        );
+        let vel64_on = build(69, 64, 0.0, &[(4, -35.0), (73, 100.0)]);
+        let vel64_off = build(69, 64, 0.0, &[(4, -35.0), (73, 0.0)]);
+        let ratio64 = peak(&vel64_on, 0.0) / peak(&vel64_off, 0.0).max(1e-9);
+        assert!(
+            (0.85..=1.18).contains(&ratio64),
+            "vel64 midpoint ratio {ratio64}"
+        );
+        // Pitch -> B (Level): centred on C4 (60). Pitch 108 => +0.8
+        // (loud), pitch 60 => 0 (unity), pitch 12 => -0.8 (quiet),
+        // each vs the same pitch with amount 0.
+        let p108_on = build(108, 127, 0.0, &[(4, -35.0), (75, 100.0)]);
+        let p108_off = build(108, 127, 0.0, &[(4, -35.0), (75, 0.0)]);
+        assert!(
+            peak(&p108_on, 0.0) > peak(&p108_off, 0.0) * 1.4,
+            "pitch108 on {} off {}",
+            peak(&p108_on, 0.0),
+            peak(&p108_off, 0.0)
+        );
+        let p60_on = build(60, 127, 0.0, &[(4, -35.0), (75, 100.0)]);
+        let p60_off = build(60, 127, 0.0, &[(4, -35.0), (75, 0.0)]);
+        assert_eq!(p60_on.left, p60_off.left);
+        let p12_on = build(12, 127, 0.0, &[(4, -35.0), (75, 100.0)]);
+        let p12_off = build(12, 127, 0.0, &[(4, -35.0), (75, 0.0)]);
+        assert!(
+            peak(&p12_on, 0.0) < peak(&p12_off, 0.0) * 0.45,
+            "pitch12 on {} off {}",
+            peak(&p12_on, 0.0),
+            peak(&p12_off, 0.0)
+        );
+        // Random -> B (Level): deterministic per note and matches the
+        // hash-derived source value used by the render.
+        let rand_src = |pitch: u8, vel: u8, start: f64| -> f32 {
+            let seed = ((pitch as u64) << 16) ^ ((vel as u64) << 8) ^ ((start * 1000.0) as u64);
+            (hash01(seed ^ 0xC0FFEE) * 2.0 - 1.0) as f32
+        };
+        let r1 = build(69, 127, 0.0, &[(4, -35.0), (77, 100.0)]);
+        let r2 = build(69, 127, 0.0, &[(4, -35.0), (77, 100.0)]);
+        assert_eq!(r1.left, r2.left);
+        let expected = (1.0 + rand_src(69, 127, 0.0)).max(0.0);
+        let actual = peak(&r1, 0.0) / peak(&plain, 0.0).max(1e-9);
+        assert!(
+            (actual - expected).abs() < 0.25,
+            "random factor actual {actual} expected {expected} (src {})",
+            rand_src(69, 127, 0.0)
+        );
+        // A later note gets a different random draw.
+        assert_ne!(rand_src(69, 127, 0.0), rand_src(69, 127, 1.0));
+        // Destination routing: Velocity->B Detune differs from Level and
+        // from plain; Pitch->A Detune (B silent) differs from plain A.
+        let vel_detune = build(69, 127, 0.0, &[(4, -35.0), (73, 100.0), (57, 1.0)]);
+        assert_ne!(vel_detune.left, vel127_on.left);
+        assert_ne!(vel_detune.left, plain.left);
+        let pitch_a = build(96, 127, 0.0, &[(9, -35.0), (76, 100.0), (58, 1.0)]);
+        let plain_a = build(96, 127, 0.0, &[(9, -35.0)]);
+        assert_ne!(pitch_a.left, plain_a.left);
+        // Velocity->A Level with vel 127 doubles A vs amount 0.
+        let vel_a_on = build(
+            69,
+            127,
+            0.0,
+            &[(4, -12.0), (9, -35.0), (74, 100.0), (58, 0.0)],
+        );
+        let vel_a_off = build(69, 127, 0.0, &[(4, -12.0), (9, -35.0), (74, 0.0)]);
+        assert!(peak(&vel_a_on, 0.0) > peak(&vel_a_off, 0.0) * 1.5);
+        // Random->A Amount at the same note changes A (destination 0).
+        let rand_a = build(69, 127, 0.0, &[(9, -35.0), (78, 100.0), (58, 0.0)]);
+        assert_ne!(rand_a.left, vel_a_off.left);
     }
 
     #[test]
