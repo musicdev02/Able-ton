@@ -1557,8 +1557,10 @@ fn meld_osc(
             // 8 ms decay; dense pops shorten toward one fifth of
             // their spacing instead of overlapping into a wash.
             // Pops overlap analytically (sum over the last 4 pops,
-            // scaled by 0.5).
-            let density = 1.0 + (m1 as f64 / 100.0) * 49.0;
+            // scaled by 0.5). Density is a log sweep 1..50 pops/s
+            // (50^Density; ~7.1/s at midpoint instead of linear 25.5/s),
+            // matching Meld's other rate sweeps.
+            let density = 50f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
             let tau = (0.2 / density).clamp(0.003, 0.008);
             let cur = (t * density).floor() as i64;
             let mut sum = 0.0;
@@ -8261,6 +8263,54 @@ mod tests {
         // Tone 0 remains the clean lag (no grit residual).
         let zero_residual: Vec<f64> = clean.iter().map(|y| y - y).collect();
         assert_eq!(rms(&zero_residual), 0.0);
+    }
+
+    #[test]
+    fn meld_crackle_density_log_sweep_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        10,
+                        m1,
+                        100.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // At densities where tau caps at 8 ms (density <= 25/s), the
+        // first pop renders identically regardless of Density until
+        // the second pop arrives. Log sweep second-pop times:
+        // Density 50 -> 141 ms, 75 -> ~53 ms (100 -> 20 ms, but tau
+        // also shortens there). The previous linear sweep put the
+        // Density-50 second pop at ~39 ms.
+        let slow = seq(0.0, 4410);
+        let mid = seq(50.0, 4410);
+        assert_eq!(
+            mid, slow,
+            "log density 50 still identical through the first pop"
+        );
+        let quarter = seq(25.0, 4410);
+        assert_eq!(quarter, slow, "log density 25 second pop is later still");
+        let three_quarter = seq(75.0, 4410);
+        assert_eq!(
+            three_quarter[..2205],
+            slow[..2205],
+            "log density 75 identical until its ~53 ms second pop"
+        );
+        assert_ne!(
+            three_quarter[3528..4410],
+            slow[3528..4410],
+            "log density 75 second pop has arrived by 80-100 ms"
+        );
+        assert!(mid.iter().all(|y| y.is_finite()));
     }
 
     #[test]
