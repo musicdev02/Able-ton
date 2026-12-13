@@ -469,6 +469,15 @@ fn process_clap_device(device: &ableton_model::DeviceState, plugin_id: &str, mix
 
 /// Apply pan, volume automation and the device chain to a stereo mix.
 pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
+    process_track_corr(track, mix, sample_rate, None);
+}
+
+fn process_track_corr(
+    track: &Track,
+    mix: &mut Mixdown,
+    sample_rate: u32,
+    correction: Option<&[(f64, f64, f64, f64)]>,
+) {
     let frames = mix.frames();
     let volume_lane = track.automation.iter().find(|l| l.target == "volume");
     let pan_lane = track.automation.iter().find(|l| l.target == "pan");
@@ -493,6 +502,11 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
         let Some(mut processor) = Processor::new(device) else {
             continue;
         };
+        if device.id == "autoshift" {
+            if let Some(notes) = correction {
+                processor.set_correction(notes.to_vec());
+            }
+        }
         let lanes: Vec<(usize, &ableton_model::AutomationLane)> = track
             .automation
             .iter()
@@ -569,7 +583,7 @@ pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
 
 /// Render one track: lay its clips, then apply pan, automation and the device chain.
 pub fn render_track(track: &Track, frames: usize, sample_rate: u32, tempo: f64) -> Mixdown {
-    render_track_map(track, frames, sample_rate, tempo, &[], None)
+    render_track_map(track, frames, sample_rate, tempo, &[], None, None)
 }
 
 fn render_track_map(
@@ -579,6 +593,7 @@ fn render_track_map(
     tempo: f64,
     tempo_points: &[ableton_model::TempoPoint],
     monitor_input: Option<&[f32]>,
+    correction: Option<&[(f64, f64, f64, f64)]>,
 ) -> Mixdown {
     let mut mix = Mixdown::with_capacity(sample_rate, frames);
     mix.left.resize(frames, 0.0);
@@ -609,12 +624,12 @@ fn render_track_map(
                     }
                 }
             }
-            process_track(track, &mut mix, sample_rate);
+            process_track_corr(track, &mut mix, sample_rate, correction);
         }
         return mix;
     }
     mix = render_clips_map(track, frames, sample_rate, tempo, tempo_points);
-    process_track(track, &mut mix, sample_rate);
+    process_track_corr(track, &mut mix, sample_rate, correction);
     mix
 }
 
@@ -2129,6 +2144,36 @@ pub fn render_set(set: &LiveSet, seconds: f64, sample_rate: u32) -> Mixdown {
     render_set_with_input(set, seconds, sample_rate, None)
 }
 
+/// Build the MIDI-correction timeline for a track's Auto Shift device in
+/// MIDI mode: (start s, end s, midi, velocity) from the source track's
+/// notes, sorted by start. `None` when the track has no such device.
+fn correction_timeline(
+    state: &ableton_model::SetState,
+    track: &Track,
+) -> Option<Vec<(f64, f64, f64, f64)>> {
+    let device = track.devices.iter().find(|d| d.id == "autoshift")?;
+    let mode_midi = device.values.get(7).copied().unwrap_or(0.0) > 0.5;
+    if !mode_midi {
+        return None;
+    }
+    let source_idx = device.values.get(8).copied().unwrap_or(0.0).round() as usize;
+    let source = state.tracks.get(source_idx)?;
+    let mut notes: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for clip in &source.clips {
+        for note in &clip.notes {
+            let start = clip.start + note.start;
+            notes.push((
+                start,
+                start + note.duration,
+                note.pitch as f64,
+                note.velocity as f64 / 127.0,
+            ));
+        }
+    }
+    notes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Some(notes)
+}
+
 /// Like [`render_set`], but armed empty audio tracks monitor `monitor_input`
 /// (mono live samples from the input device) instead of the generated-tone
 /// fallback. `Some(&[])` means a live device that has delivered nothing yet:
@@ -2163,6 +2208,7 @@ pub fn render_set_with_input(
         if !audible {
             continue;
         }
+        let timeline = correction_timeline(set.state(), track);
         let part = render_track_map(
             track,
             frames,
@@ -2170,6 +2216,7 @@ pub fn render_set_with_input(
             tempo,
             &set.state().tempo_points,
             monitor_input,
+            timeline.as_deref(),
         );
         // Output routing "None" removes the direct path; sends below still feed returns.
         if track.output != "None" {
@@ -3941,6 +3988,78 @@ mod tests {
         let snapped = snap_freq(277.18263, 0, 1.0);
         assert!((snapped - 261.6256).abs() < 0.01, "snapped {snapped}");
         assert_eq!(snap_freq(277.18263, 0, 0.0), 277.18263);
+    }
+
+    #[test]
+    fn autoshift_midi_mode_corrects_to_source_notes() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join("ableton-autoshift-midi");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone_path = write_tone_fixture("ableton-autoshift-in.wav", 2.0);
+        let build = |attack_ms: f32, latch: f32| {
+            let mut set = LiveSet::new();
+            let audio = set.state().tracks[0].id;
+            let clip = set.add_clip(audio, "Tone", 2.0).unwrap();
+            set.set_clip_source(clip, Some(tone_path.to_string_lossy().to_string()))
+                .unwrap();
+            set.set_clip_warp(clip, 120.0).unwrap();
+            let midi_track = set.add_track(TrackKind::Midi);
+            let mclip = set.add_clip(midi_track, "Guide", 2.0).unwrap();
+            // Guide: A4 for 0.5 s, then E5 (76) from 0.5 s to 1.0 s.
+            set.add_note(
+                mclip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            set.add_note(
+                mclip,
+                Note {
+                    pitch: 76,
+                    start: 0.5,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("autoshift").unwrap();
+            state.values[7] = 1.0; // MIDI mode
+            state.values[8] = 1.0; // source track index 1
+            state.values[11] = attack_ms;
+            state.values[10] = latch;
+            set.add_device(audio, state).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let at = |sec: f64| (sec * 44_100.0) as usize;
+        // Fast attack: second half (target E5 659 Hz) crosses ~1.5x the
+        // first half (A4 440 Hz) rate.
+        let fast = build(10.0, 0.0);
+        let c1 = crossings(&fast.left[at(0.1)..at(0.3)]);
+        let c2 = crossings(&fast.left[at(0.7)..at(0.9)]);
+        assert!(c2 > c1 * 13 / 10, "fast attack c1 {c1} c2 {c2}");
+        // Slow attack (800 ms): second half still mostly near A4 rate.
+        let slow = build(800.0, 0.0);
+        let s1 = crossings(&slow.left[at(0.1)..at(0.3)]);
+        let s2 = crossings(&slow.left[at(0.7)..at(0.9)]);
+        assert!(
+            s2 < c2 * 9 / 10,
+            "slow attack should lag: s2 {s2} fast c2 {c2}"
+        );
+        let _ = s1;
+        // Latch: after the guide ends at 1.0 s the E5 correction holds
+        // (crossings stay high at 1.2-1.4 s); without latch it falls back.
+        let latched = build(10.0, 1.0);
+        let unlatched = build(10.0, 0.0);
+        let l1 = crossings(&latched.left[at(1.2)..at(1.4)]);
+        let u1 = crossings(&unlatched.left[at(1.2)..at(1.4)]);
+        assert!(l1 > u1 * 12 / 10, "latched {l1} unlatched {u1}");
+        let _ = std::fs::remove_file(&tone_path);
     }
 
     #[test]

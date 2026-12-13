@@ -426,6 +426,13 @@ pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[
     p("Vibrato Depth", "ct", 0.0, 200.0, 0.0),
     p("Vibrato Rate", "Hz", 2.0, 15.0, 5.0),
     p("Dry/Wet", "%", 0.0, 100.0, 100.0),
+    p("Mode", "", 0.0, 1.0, 0.0),
+    p("Source Track", "", 0.0, 63.0, 0.0),
+    p("Voice Mode", "", 0.0, 1.0, 0.0),
+    p("Note Latch", "", 0.0, 1.0, 0.0),
+    p("Attack", "ms", 0.0, 1000.0, 10.0),
+    p("Release", "ms", 0.0, 5000.0, 100.0),
+    p("Voice Count", "", 0.0, 2.0, 0.0),
 ];
 
 pub const ROAR_PARAMS: &[ParamSpec] = &[
@@ -1004,6 +1011,9 @@ pub struct Processor {
     ring_pos: usize,
     est_freq: f32,
     est_counter: usize,
+    correction_notes: Vec<(f64, f64, f64, f64)>,
+    corr_time: f64,
+    corr_smooth: f64,
 }
 
 impl Processor {
@@ -1033,6 +1043,9 @@ impl Processor {
             ring_pos: 0,
             est_freq: 0.0,
             est_counter: 0,
+            correction_notes: Vec::new(),
+            corr_time: 0.0,
+            corr_smooth: 1.0,
         })
     }
 
@@ -1042,6 +1055,14 @@ impl Processor {
 
     pub fn id(&self) -> &'static str {
         self.id
+    }
+
+    /// Supply MIDI correction notes (start, end, midi, velocity) for
+    /// Auto Shift's MIDI mode.
+    pub fn set_correction(&mut self, notes: Vec<(f64, f64, f64, f64)>) {
+        self.correction_notes = notes;
+        self.corr_time = 0.0;
+        self.corr_smooth = 1.0;
     }
 
     /// Change one parameter while the device runs, for automation.
@@ -1966,7 +1987,46 @@ impl Processor {
                     }
                 }
             }
-            let correction = if self.est_freq > 10.0 {
+            // MIDI-correction mode (manual §29.4.3): target the active
+            // source-track note instead of the scale; correction glides
+            // with Attack while a note is active, Release when none is.
+            let midi_mode = self.values.get(7).copied().unwrap_or(0.0) > 0.5;
+            let correction = if midi_mode {
+                let t_now = self.corr_time;
+                self.corr_time += 1.0 / sr;
+                if self.est_freq > 10.0 {
+                    let midi = 69.0 + 12.0 * (self.est_freq as f64 / 440.0).log2();
+                    let latch = self.values.get(10).copied().unwrap_or(0.0) > 0.5;
+                    let poly = self.values.get(9).copied().unwrap_or(0.0) > 0.5;
+                    let active = if poly {
+                        self.correction_notes
+                            .iter()
+                            .filter(|(s, e, _, _)| t_now >= *s && (t_now < *e || latch))
+                            .map(|n| n.2)
+                            .max_by(|a, b| a.total_cmp(b))
+                    } else {
+                        self.correction_notes
+                            .iter()
+                            .rev()
+                            .find(|(s, e, _, _)| t_now >= *s && (t_now < *e || latch))
+                            .map(|n| n.2)
+                    };
+                    let target_ratio = active
+                        .map(|m| 2f64.powf((m - midi) * strength as f64 / 12.0))
+                        .unwrap_or(1.0);
+                    let tau_ms = if active.is_some() {
+                        self.values.get(11).copied().unwrap_or(10.0)
+                    } else {
+                        self.values.get(12).copied().unwrap_or(100.0)
+                    };
+                    let coeff = 1.0 - (-1.0 / ((tau_ms as f64 / 1000.0) * sr).max(1.0)).exp();
+                    self.corr_smooth += (target_ratio - self.corr_smooth) * coeff;
+                    self.corr_smooth
+                } else {
+                    1.0
+                }
+            } else if self.est_freq > 10.0 {
+                self.corr_time += 1.0 / sr;
                 let midi = 69.0 + 12.0 * (self.est_freq as f64 / 440.0).log2();
                 let mut target = midi.round();
                 let mut best = f64::INFINITY;
@@ -1982,6 +2042,7 @@ impl Processor {
                 }
                 2f64.powf((target - midi) * strength as f64 / 12.0)
             } else {
+                self.corr_time += 1.0 / sr;
                 1.0
             };
             let vibrato = 1.0 + vib_depth as f64 * (self.phase as f64).sin();
