@@ -1442,9 +1442,10 @@ fn meld_osc(
         8 => {
             // Shepard's Pi: octave-spaced components under a moving bell.
             // Rate 50 is static; below falls, above rises (manual §31.8.3).
-            // Octaves (m2) sets both the bell travel range and the voice
-            // span (half-span = 1 + ceil(octaves), so edge voices sit in
-            // the bell's tails at every setting instead of a fixed 5).
+            // Octaves (m2) sets the bell travel range, the voice span
+            // (half-span = 1 + ceil(octaves)), and the bell width
+            // (sigma = octaves/2, replacing the fixed sigma=1): narrow
+            // ranges get a tight bell, wide ranges a broad one.
             let speed = (m1 as f64 - 50.0) / 50.0 * 2.0;
             let octaves = 1.0 + (m2 as f64 / 100.0) * 4.0;
             // Bell travel = time term (Rate direction/speed) plus an
@@ -1457,8 +1458,9 @@ fn meld_osc(
             let half_span = 1 + octaves.ceil() as i32;
             let mut sum = 0.0;
             let mut norm = 0.0;
+            let sigma = octaves * 0.5;
             for k in -half_span..=half_span {
-                let gain = (-((k as f64 - center).powi(2)) / 2.0).exp();
+                let gain = (-0.5 * ((k as f64 - center) / sigma).powi(2)).exp();
                 sum += gain * (TAU * freq * 2f64.powi(k) * t).sin();
                 norm += gain;
             }
@@ -8372,6 +8374,57 @@ mod tests {
             (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
         };
         assert!(rms(&seq[3000..]) > 0.1);
+    }
+
+    #[test]
+    fn meld_shepard_bell_width_behaves() {
+        // Measure voice amplitudes by correlation at each octave
+        // component (static bell at Rate 50, LFO 0: center = -octaves).
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        8,
+                        50.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let voice_amp = |v: &[f64], k: i32| -> f64 {
+            let f = 440.0 * 2f64.powi(k);
+            let s: f64 = v
+                .iter()
+                .enumerate()
+                .map(|(i, y)| y * (TAU * f * i as f64 / 44_100.0).sin())
+                .sum();
+            (2.0 * s / v.len() as f64).abs()
+        };
+        // Octaves=1 (m2=0, sigma=0.5, center=-1): voice -2 sits at
+        // exp(-2)=0.135 of the center voice -1 (fixed sigma=1 gave 0.61).
+        let narrow = seq(0.0, 44_100);
+        let r_narrow = voice_amp(&narrow, -2) / voice_amp(&narrow, -1).max(1e-9);
+        assert!(
+            (0.05..0.3).contains(&r_narrow),
+            "shepard narrow bell ratio {r_narrow}"
+        );
+        // Octaves=5 (m2=100, sigma=2.5, center=-5): voice -3 sits at
+        // exp(-0.32)=0.73 of the center voice -5 (fixed sigma=1: 0.135).
+        let wide = seq(100.0, 44_100);
+        let r_wide = voice_amp(&wide, -3) / voice_amp(&wide, -5).max(1e-9);
+        assert!(
+            (0.55..0.9).contains(&r_wide),
+            "shepard wide bell ratio {r_wide}"
+        );
+        assert!(narrow.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert!(wide.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
