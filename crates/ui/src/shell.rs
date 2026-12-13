@@ -1282,8 +1282,20 @@ impl Shell {
                 fraction,
             } => match self.set.state().tracks.get(track as usize) {
                 Some(found) => {
-                    let arg = format!("{} {} {:.3}", found.id, send, fraction.clamp(0.0, 1.0));
-                    self.run_model(ableton_commands::id::SEND_SET, Some(&arg));
+                    let track_id = found.id;
+                    let value = fraction.clamp(0.0, 1.0);
+                    let arg = format!("{track_id} {send} {value:.3}");
+                    // Capture Automation (Live 13 row 4): with capture
+                    // on, a send tweak during a pass also writes a
+                    // `send:{i}` automation point at the transport
+                    // position, mirroring device-parameter capture.
+                    if self.run_model(ableton_commands::id::SEND_SET, Some(&arg))
+                        && self.capture_automation
+                    {
+                        let t = self.transport.seconds();
+                        let point = format!("{track_id} send:{send} {t:.3} {value:.3}");
+                        self.run_model(ableton_commands::id::AUTOMATION_ADD, Some(&point));
+                    }
                 }
                 None => self.info_text = "No such track for that send.".to_string(),
             },
@@ -3923,6 +3935,56 @@ mod tests {
         assert_eq!(lanes[0].target, "device:0:0");
         assert_eq!(lanes[0].points[0].time, 1.0);
         assert_eq!(lanes[0].points[0].value, 35.0);
+    }
+
+    #[test]
+    fn capture_automation_writes_send_points_during_playback() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        s.set.add_track(ableton_model::TrackKind::Return);
+        // Capture off: send drag applies but writes no lane.
+        s.transport.position = 44_100;
+        s.apply(Action::SetSendFromDrag {
+            track: 0,
+            send: 0,
+            fraction: 0.5,
+        });
+        assert_eq!(s.set.state().tracks[0].sends, [0.5]);
+        assert!(s.set.state().tracks[0].automation.is_empty());
+        // Capture on: drags at successive transport positions write
+        // successive `send:0` points (a captured pass, not retracing).
+        s.apply(Action::ToggleCapture);
+        assert!(s.capture_automation);
+        s.apply(Action::SetSendFromDrag {
+            track: 0,
+            send: 0,
+            fraction: 0.25,
+        });
+        s.transport.position = 88_200;
+        s.apply(Action::SetSendFromDrag {
+            track: 0,
+            send: 0,
+            fraction: 0.75,
+        });
+        assert_eq!(s.set.state().tracks[0].sends, [0.75]);
+        let lanes = &s.set.state().tracks[0].automation;
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].target, "send:0");
+        assert_eq!(lanes[0].points.len(), 2);
+        assert_eq!(lanes[0].points[0].time, 1.0);
+        assert_eq!(lanes[0].points[0].value, 0.25);
+        assert_eq!(lanes[0].points[1].time, 2.0);
+        assert_eq!(lanes[0].points[1].value, 0.75);
+        // Capture back off: no further points.
+        s.apply(Action::ToggleCapture);
+        s.transport.position = 132_300;
+        s.apply(Action::SetSendFromDrag {
+            track: 0,
+            send: 0,
+            fraction: 0.1,
+        });
+        assert_eq!(s.set.state().tracks[0].automation[0].points.len(), 2);
+        let _ = track;
     }
 
     #[test]

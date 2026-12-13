@@ -3243,11 +3243,24 @@ pub fn render_set_with_input(
             }
         }
         for (index, send) in track.sends.iter().enumerate().take(returns.len()) {
-            if *send <= 0.0 {
+            // Send automation lanes (`send:{i}`, written by Capture
+            // Automation): per-frame interpolated level replaces the
+            // static send where a lane exists.
+            let lane = track
+                .automation
+                .iter()
+                .find(|l| l.target == format!("send:{index}"))
+                .filter(|l| !l.points.is_empty());
+            if *send <= 0.0 && lane.is_none() {
                 continue;
             }
-            let level = send * returns[index].volume;
+            let return_volume = returns[index].volume;
             for frame in 0..frames {
+                let send_level = match lane {
+                    Some(l) => value_at(l, frame as f64 / sample_rate as f64).max(0.0),
+                    None => *send,
+                };
+                let level = send_level * return_volume;
                 buses[index].left[frame] += part.left[frame] * level;
                 buses[index].right[frame] += part.right[frame] * level;
             }
@@ -7071,6 +7084,69 @@ mod tests {
             .unwrap();
         let muted = render_set(&set, 0.5, 44_100).peak();
         assert!((muted - dry).abs() < 1e-6, "dry {dry}, muted {muted}");
+    }
+
+    #[test]
+    fn send_automation_lane_is_rendered() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Hook", 1.0).unwrap();
+        set.add_note(
+            clip,
+            ableton_model::Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        let ret = set.add_track(TrackKind::Return);
+        set.add_device(ret, ableton_devices::default_state("utility").unwrap())
+            .unwrap();
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Static send 0 + captured lane ramping 0 -> 1 by 0.25 s:
+        // early window is dry-only, late window carries the return.
+        set.add_automation_point(track, "send:0", 0.0, 0.0).unwrap();
+        set.add_automation_point(track, "send:0", 0.25, 1.0)
+            .unwrap();
+        set.set_send(track, 0, 0.0).unwrap(); // create the send slot
+        let automated = render_set(&set, 0.5, 44_100);
+        assert!(
+            peak(&automated, 0.35, 0.45) > peak(&automated, 0.02, 0.06) * 1.4,
+            "automated late {} early {}",
+            peak(&automated, 0.35, 0.45),
+            peak(&automated, 0.02, 0.06)
+        );
+        // A constant-zero lane overrides a static send of 1.
+        let mut set2 = LiveSet::new();
+        let track2 = set2.add_track(TrackKind::Midi);
+        let clip2 = set2.add_clip(track2, "Hook", 1.0).unwrap();
+        set2.add_note(
+            clip2,
+            ableton_model::Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            },
+        )
+        .unwrap();
+        let ret2 = set2.add_track(TrackKind::Return);
+        set2.add_device(ret2, ableton_devices::default_state("utility").unwrap())
+            .unwrap();
+        set2.set_send(track2, 0, 1.0).unwrap();
+        let wet = render_set(&set2, 0.5, 44_100).peak();
+        set2.add_automation_point(track2, "send:0", 0.0, 0.0)
+            .unwrap();
+        let zeroed = render_set(&set2, 0.5, 44_100).peak();
+        assert!(zeroed < wet * 0.75, "zeroed lane peak {zeroed} wet {wet}");
     }
 
     #[test]
