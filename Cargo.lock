@@ -53,6 +53,7 @@ version = "0.1.0"
 dependencies = [
  "ableton-clap-host",
  "ableton-devices",
+ "ableton-midi",
  "ableton-model",
  "cpal",
 ]
