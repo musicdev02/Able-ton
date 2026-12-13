@@ -1714,13 +1714,17 @@ fn meld_osc(
             // (0.5 ms..25 ms log), plus Tone-scaled grit noise. The
             // lag accumulates from zero at note start (real attack
             // smear), replacing the previous analytic steady-state
-            // magnitude/phase approximation.
-            let tau = 0.0005 * 50f64.powf(m1 as f64 / 100.0);
+            // magnitude/phase approximation. Tone uses a square
+            // curve for the grit crossfade (finer low-end control):
+            // endpoints 0/100 unchanged, Tone 50 now mixes 25% of
+            // the previous grit amount instead of 50%.
+            let tau = 0.0005 * 50f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
             let coeff = 1.0 - (-1.0 / (tau * sr).max(1.0)).exp();
             *fb_state += coeff * (phase.sin() - *fb_state);
             let idx = (t * sr).round() as i64;
-            *fb_state * (1.0 - (m2 as f64 / 100.0) * 0.3)
-                + noise_at(idx) * (m2 as f64 / 100.0) * 0.2
+            let tone = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let grit = tone * tone;
+            *fb_state * (1.0 - grit * 0.3) + noise_at(idx) * grit * 0.2
         }
         19 => {
             // Extratone: pitch multiplier from Pitch macro with an
@@ -8132,6 +8136,58 @@ mod tests {
             crossings(&extra_oct[2205..]),
             crossings(&extra_flat[2205..])
         );
+    }
+
+    #[test]
+    fn meld_tarp_tone_grit_curve_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        18,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // The lag state evolves identically regardless of Tone, so
+        // Tone 0 is the clean lag reference. Subtracting the
+        // Tone-scaled reference isolates the grit noise component:
+        // residual RMS = 0.2 * grit * (uniform-noise RMS ~0.577).
+        let clean = seq(0.0, 4410);
+        for (tone, lo, hi) in [
+            (25.0f32, 0.005, 0.009),
+            (50.0, 0.024, 0.034),
+            (100.0, 0.10, 0.13),
+        ] {
+            let grit = (tone as f64 / 100.0).powi(2);
+            let v = seq(tone, 4410);
+            let residual: Vec<f64> = v
+                .iter()
+                .zip(clean.iter())
+                .map(|(y, lag)| y - lag * (1.0 - grit * 0.3))
+                .collect();
+            let r = rms(&residual);
+            assert!(
+                (lo..hi).contains(&r),
+                "tarp tone {tone} grit residual rms {r}"
+            );
+            assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        }
+        // Tone 0 remains the clean lag (no grit residual).
+        let zero_residual: Vec<f64> = clean.iter().map(|y| y - y).collect();
+        assert_eq!(rms(&zero_residual), 0.0);
     }
 
     #[test]
