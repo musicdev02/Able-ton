@@ -2261,11 +2261,11 @@ impl Processor {
         for i in 0..frames {
             // Formant shelf per channel (low at 800 Hz split).
             let mut pre = [0.0f32; 2];
-            for ch in 0..2 {
+            for (ch, out) in pre.iter_mut().enumerate() {
                 let input = if ch == 0 { left[i] } else { right[i] };
                 let lp = &mut self.filt_state[ch][0];
                 *lp += a_shelf * (input - *lp);
-                pre[ch] = *lp * (1.0 - formant * 0.5) + (input - *lp) * (1.0 + formant * 0.5);
+                *out = *lp * (1.0 - formant * 0.5) + (input - *lp) * (1.0 + formant * 0.5);
             }
             let mono = (pre[0] + pre[1]) * 0.5;
             self.ring[self.ring_pos] = mono;
@@ -3073,13 +3073,13 @@ impl Processor {
         ];
         let sr = sample_rate as f32;
         let q = 1.0f32;
-        for band in 0..8 {
+        for (band, freq) in FREQS.iter().enumerate() {
             let db = self.values.get(band).copied().unwrap_or(0.0);
             if db.abs() < 1e-4 {
                 continue;
             }
             let big_a = 10f32.powf(db / 40.0);
-            let w = std::f32::consts::TAU * FREQS[band] / sr;
+            let w = std::f32::consts::TAU * freq / sr;
             let alpha = w.sin() / (2.0 * q);
             let cos_w = w.cos();
             let b0 = 1.0 + alpha * big_a;

@@ -37,14 +37,85 @@ pub fn probe() -> Result<DeviceInfo, String> {
     })
 }
 
-/// A running output stream that plays silence. The handle keeps the stream alive.
+/// What the output stream plays: a rendered stereo buffer and a read head.
+/// The output callback pulls from it; the UI loads, seeks and stops it.
+#[derive(Debug, Default)]
+pub struct Player {
+    left: Vec<f32>,
+    right: Vec<f32>,
+    position: usize,
+    playing: bool,
+}
+
+impl Player {
+    /// Replace the buffer and start playing from `position` frames.
+    pub fn load(&mut self, left: Vec<f32>, right: Vec<f32>, position: usize) {
+        self.left = left;
+        self.right = right;
+        self.position = position;
+        self.playing = true;
+    }
+
+    pub fn stop(&mut self) {
+        self.playing = false;
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    /// Fill interleaved `out` with `channels` channels. Channel 0 gets left,
+    /// channel 1 right, further channels the mono mix. Past the end of the
+    /// buffer, or when stopped, the output is silence.
+    pub fn fill(&mut self, out: &mut [f32], channels: usize) {
+        if channels == 0 {
+            return;
+        }
+        let len = self.left.len().min(self.right.len());
+        for frame in out.chunks_mut(channels) {
+            let (l, r) = if self.playing && self.position < len {
+                let pair = (self.left[self.position], self.right[self.position]);
+                self.position += 1;
+                pair
+            } else {
+                (0.0, 0.0)
+            };
+            for (ch, sample) in frame.iter_mut().enumerate() {
+                *sample = match ch {
+                    0 => l,
+                    1 => r,
+                    _ => 0.5 * (l + r),
+                };
+            }
+        }
+        if self.position >= len {
+            self.playing = false;
+        }
+    }
+}
+
+fn fill_shared(player: &Mutex<Player>, out: &mut [f32], channels: usize) {
+    match player.try_lock() {
+        Ok(mut guard) => guard.fill(out, channels),
+        // The UI holds the lock for a moment while loading: play silence for this block.
+        Err(_) => out.fill(0.0),
+    }
+}
+
+/// A running output stream that plays whatever its [`Player`] holds
+/// (silence until something is loaded). The handle keeps the stream alive.
 pub struct Output {
     _stream: cpal::Stream,
+    pub player: Arc<Mutex<Player>>,
     pub info: DeviceInfo,
 }
 
 impl Output {
-    /// Open the default output and start a silent stream.
+    /// Open the default output and start the stream.
     pub fn open() -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host
@@ -58,27 +129,53 @@ impl Output {
             .map_err(|err| format!("no output config: {err}"))?;
         let sample_rate = supported.sample_rate().0;
         let channels = supported.channels();
+        let ch = channels as usize;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
+        let player = Arc::new(Mutex::new(Player::default()));
+        let err = |err: cpal::StreamError| eprintln!("audio: stream error: {err}");
         let stream = match format {
-            cpal::SampleFormat::F32 => device.build_output_stream(
-                &config,
-                move |data: &mut [f32], _| data.fill(0.0),
-                |err| eprintln!("audio: stream error: {err}"),
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_output_stream(
-                &config,
-                move |data: &mut [i16], _| data.fill(0),
-                |err| eprintln!("audio: stream error: {err}"),
-                None,
-            ),
-            cpal::SampleFormat::U16 => device.build_output_stream(
-                &config,
-                move |data: &mut [u16], _| data.fill(u16::MAX / 2),
-                |err| eprintln!("audio: stream error: {err}"),
-                None,
-            ),
+            cpal::SampleFormat::F32 => {
+                let player = player.clone();
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| fill_shared(&player, data, ch),
+                    err,
+                    None,
+                )
+            }
+            cpal::SampleFormat::I16 => {
+                let player = player.clone();
+                let mut scratch = Vec::new();
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [i16], _| {
+                        scratch.resize(data.len(), 0.0);
+                        fill_shared(&player, &mut scratch, ch);
+                        for (d, s) in data.iter_mut().zip(&scratch) {
+                            *d = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        }
+                    },
+                    err,
+                    None,
+                )
+            }
+            cpal::SampleFormat::U16 => {
+                let player = player.clone();
+                let mut scratch = Vec::new();
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [u16], _| {
+                        scratch.resize(data.len(), 0.0);
+                        fill_shared(&player, &mut scratch, ch);
+                        for (d, s) in data.iter_mut().zip(&scratch) {
+                            *d = ((s.clamp(-1.0, 1.0) + 1.0) * 32767.5) as u16;
+                        }
+                    },
+                    err,
+                    None,
+                )
+            }
             other => return Err(format!("unsupported sample format: {other:?}")),
         }
         .map_err(|err| format!("cannot open the output stream: {err}"))?;
@@ -87,6 +184,7 @@ impl Output {
             .map_err(|err| format!("cannot start the output stream: {err}"))?;
         Ok(Self {
             _stream: stream,
+            player,
             info: DeviceInfo {
                 name,
                 sample_rate,
@@ -295,6 +393,22 @@ mod tests {
         buf.push_mono(&[9.0]);
         buf.clear();
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn player_plays_the_buffer_then_falls_silent() {
+        let mut player = Player::default();
+        let mut out = [1.0f32; 6];
+        player.fill(&mut out, 3);
+        assert!(out.iter().all(|s| *s == 0.0), "stopped player is silent");
+        player.load(vec![0.1, 0.2, 0.3], vec![-0.1, -0.2, -0.3], 1);
+        let mut out = [0.0f32; 9];
+        player.fill(&mut out, 3);
+        // Starts at the seek position; third channel is the mono mix; past the end is silence.
+        assert_eq!(&out[..3], &[0.2, -0.2, 0.0]);
+        assert_eq!(&out[3..6], &[0.3, -0.3, 0.0]);
+        assert!(out[6..].iter().all(|s| *s == 0.0));
+        assert!(!player.is_playing());
     }
 
     #[test]

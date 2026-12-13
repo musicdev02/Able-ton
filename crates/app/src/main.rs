@@ -13,6 +13,9 @@ struct App {
     shell: Shell,
     shot: Option<screenshot::Shot>,
     frames: u32,
+    audio: Option<ableton_audio::device::Output>,
+    was_playing: bool,
+    pending: Option<std::sync::mpsc::Receiver<ableton_audio::Mixdown>>,
 }
 
 impl App {
@@ -48,8 +51,14 @@ impl App {
             shell.library_query = args.library_query.clone();
             shell = shell.with_library(items);
         }
-        let audio = match ableton_audio::device::probe() {
-            Ok(info) => format!("audio: {} {} Hz", info.name, info.sample_rate),
+        // Screenshots and the a11y dump stay deterministic: no sound card for them.
+        let output = if args.screenshot.is_none() && !args.a11y {
+            ableton_audio::device::Output::open()
+        } else {
+            Err("audio off for this run".to_string())
+        };
+        let audio = match &output {
+            Ok(out) => format!("audio: {} {} Hz", out.info.name, out.info.sample_rate),
             Err(_) => "no audio device".to_string(),
         };
         shell.status = format!("{} · {audio}", shell.status);
@@ -57,6 +66,48 @@ impl App {
             shell,
             shot: args.screenshot.clone().map(screenshot::Shot::new),
             frames: 0,
+            audio: output.ok(),
+            was_playing: false,
+            pending: None,
+        }
+    }
+
+    /// Feed the output stream: on play, render the Set off the UI thread and
+    /// start it at the transport position; on stop, silence it.
+    fn drive_audio(&mut self) {
+        let Some(out) = &self.audio else { return };
+        let playing = self.shell.playing;
+        if playing && !self.was_playing {
+            let set = self.shell.set.clone();
+            let sample_rate = out.info.sample_rate;
+            let length = set
+                .state()
+                .tracks
+                .iter()
+                .flat_map(|t| t.clips.iter())
+                .map(|c| c.start + c.length)
+                .fold(1.0f64, f64::max)
+                .max(self.shell.transport.seconds() + 1.0);
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(ableton_audio::render_set(&set, length, sample_rate));
+            });
+            self.pending = Some(rx);
+        } else if !playing && self.was_playing {
+            self.pending = None;
+            if let Ok(mut player) = out.player.lock() {
+                player.stop();
+            }
+        }
+        self.was_playing = playing;
+        let ready = self.pending.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(mix) = ready {
+            self.pending = None;
+            // Join the visual clock where it is now, since rendering took time.
+            let seek = (self.shell.transport.seconds() * out.info.sample_rate as f64) as usize;
+            if let Ok(mut player) = out.player.lock() {
+                player.load(mix.left, mix.right, seek);
+            }
         }
     }
 }
@@ -64,6 +115,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shell.ui(ctx);
+        self.drive_audio();
         self.frames += 1;
 
         if let Some(shot) = &mut self.shot {
