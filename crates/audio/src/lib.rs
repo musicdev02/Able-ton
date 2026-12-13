@@ -1606,11 +1606,15 @@ fn meld_osc(
             // and lengthens its lifetime to 1..2 event spacings
             // (1 + Spread), so the previous droplet genuinely
             // overlaps the next instead of ending exactly at the
-            // boundary. Spread 0 keeps the previous one-spacing
-            // envelope. Bubbles overlap analytically (sum over the
-            // last 4, scaled by 0.5) like Rain.
+            // boundary. Both effects use a square Spread curve for
+            // finer low-end control: endpoints 0/100 unchanged,
+            // midpoint now 1.25 spacings at quarter excursion.
+            // Bubbles overlap analytically (sum over the last 4,
+            // scaled by 0.5) like Rain.
             let density = 1.0 + (m1 as f64 / 100.0) * 29.0;
-            let lifetime_spacings = 1.0 + (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let spread_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let spread_amt = spread_raw * spread_raw;
+            let lifetime_spacings = 1.0 + spread_amt;
             let cur = (t * density).floor() as i64;
             let mut sum = 0.0;
             for e in (cur - 3)..=cur {
@@ -1619,8 +1623,8 @@ fn meld_osc(
                 }
                 let age = t - e as f64 / density;
                 let p = (age * density / lifetime_spacings).clamp(0.0, 1.0);
-                let spread = 0.5
-                    + hash01(((pitch as u64) << 32) | (e as u64 ^ 0xbb66)) * (m2 as f64 / 100.0);
+                let spread =
+                    0.5 + hash01(((pitch as u64) << 32) | (e as u64 ^ 0xbb66)) * spread_amt;
                 let chirp = 1.0 + p * spread;
                 let env = (std::f64::consts::PI * p).sin();
                 sum += (TAU * freq * chirp * age).sin() * env;
@@ -8445,13 +8449,20 @@ mod tests {
         assert!(r_still < 0.1, "spread0 pre-boundary rms {r_still}");
         assert_eq!(still[0], 0.0);
 
-        // Spread 50/100 lengthens the bubble to 1.5/2 spacings, so
-        // the same pre-boundary window is still near the envelope
-        // peak instead of faded out.
+        // Square Spread curve: Spread 25/50 lengthen the bubble to
+        // 1.0625/1.25 spacings (instead of linear 1.25/1.5), so the
+        // pre-boundary RMS lands near 0.12/0.24 rather than the
+        // previous linear ~0.24/~0.32.
+        let quarter = seq(31.0, 25.0, 8820);
+        let r_quarter = pre_boundary(&quarter);
+        assert!(
+            (0.10..0.14).contains(&r_quarter),
+            "spread25 pre-boundary rms {r_quarter}"
+        );
         let mid = seq(31.0, 50.0, 8820);
         let r_mid = pre_boundary(&mid);
         assert!(
-            (0.26..0.38).contains(&r_mid),
+            (0.22..0.27).contains(&r_mid),
             "spread50 pre-boundary rms {r_mid}"
         );
         let wide = seq(31.0, 100.0, 8820);
