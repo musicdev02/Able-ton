@@ -822,6 +822,7 @@ enum Voice {
         voice_mono: bool,
         poly_voices: usize,
         legato: bool,
+        stack_phase: f32,
     },
 }
 
@@ -971,6 +972,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             voice_mono: value(79).round() > 0.5,
             poly_voices: value(80).round().clamp(0.0, 10.0) as usize + 2,
             legato: value(81).round() > 0.5,
+            stack_phase: value(82).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1752,16 +1754,18 @@ fn render_notes(
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
         let mut drift_lp = 0.0f32;
-        let mut meld_svf_a = [0.0f32; 2];
-        let mut meld_svf_b = [0.0f32; 2];
-        let mut meld_ph_a = [0.0f32; 6];
-        let mut meld_ph_b = [0.0f32; 6];
-        let mut meld_eq_a = [0.0f32; 4];
-        let mut meld_eq_b = [0.0f32; 4];
-        let mut meld_eq2_a = [0.0f32; 4];
-        let mut meld_eq2_b = [0.0f32; 4];
-        let mut meld_modal_a = [[0.0f32; 4]; 32];
-        let mut meld_modal_b = [[0.0f32; 4]; 32];
+        // Per-stacked-voice filter state (index 0..4 = stacked voice):
+        // each stacked copy runs through its own filter instance.
+        let mut meld_svf_a = [[0.0f32; 2]; 4];
+        let mut meld_svf_b = [[0.0f32; 2]; 4];
+        let mut meld_ph_a = [[0.0f32; 6]; 4];
+        let mut meld_ph_b = [[0.0f32; 6]; 4];
+        let mut meld_eq_a = [[0.0f32; 4]; 4];
+        let mut meld_eq_b = [[0.0f32; 4]; 4];
+        let mut meld_eq2_a = [[0.0f32; 4]; 4];
+        let mut meld_eq2_b = [[0.0f32; 4]; 4];
+        let mut meld_modal_a = [[[0.0f32; 4]; 32]; 4];
+        let mut meld_modal_b = [[[0.0f32; 4]; 32]; 4];
         let (comb_len_a, comb_len_b) = if let Voice::Meld {
             a_cutoff, b_cutoff, ..
         } = voice
@@ -1773,8 +1777,8 @@ fn render_notes(
         } else {
             (1, 1)
         };
-        let mut meld_comb_a = vec![0.0f32; comb_len_a];
-        let mut meld_comb_b = vec![0.0f32; comb_len_b];
+        let mut meld_comb_a: Vec<Vec<f32>> = vec![vec![0.0f32; comb_len_a]; 4];
+        let mut meld_comb_b: Vec<Vec<f32>> = vec![vec![0.0f32; comb_len_b]; 4];
         for i in 0..length {
             let out = start + i;
             if out >= frames {
@@ -1998,6 +2002,7 @@ fn render_notes(
                     pitch_ba_amt,
                     rand_ab_amt,
                     rand_ba_amt,
+                    stack_phase,
                     ..
                 } => {
                     // Legato (Mono): envelopes/LFOs/oscillator phase run
@@ -2100,14 +2105,18 @@ fn render_notes(
                             }
                         }
                     };
-                    let (ea, eb) = if link_env {
-                        let e = adsr(t, a_atk, a_dec, a_sus, a_rel, a_mode);
-                        (e, e)
-                    } else {
-                        (
-                            adsr(t, a_atk, a_dec, a_sus, a_rel, a_mode),
-                            adsr(t, b_atk, b_dec, b_sus, b_rel, b_mode),
-                        )
+                    // Per-voice envelope evaluation (stacked voices may
+                    // run on phase-shifted voice clocks, see below).
+                    let env_pair = |tt: f64| -> (f32, f32) {
+                        if link_env {
+                            let e = adsr(tt, a_atk, a_dec, a_sus, a_rel, a_mode);
+                            (e, e)
+                        } else {
+                            (
+                                adsr(tt, a_atk, a_dec, a_sus, a_rel, a_mode),
+                                adsr(tt, b_atk, b_dec, b_sus, b_rel, b_mode),
+                            )
+                        }
                     };
                     // Modulation envelopes (§31.8.4 v1): bipolar piecewise
                     // Initial -> (attack) -> Peak -> (decay) -> Final while
@@ -2278,19 +2287,6 @@ fn render_notes(
                     } else {
                         fb
                     };
-                    // Stacked voices: duplicate both engines detuned by the
-                    // spread step (filters/env shared in this v1).
-                    let mut oa = 0.0f64;
-                    let mut ob = 0.0f64;
-                    for vi in 0..stack_n {
-                        let cents =
-                            (vi as f64 - (stack_n as f64 - 1.0) / 2.0) * stack_spread as f64 * 50.0;
-                        let mult = 2f64.powf(cents / 1200.0);
-                        oa += meld_osc(a_type, a_m1, a_m2, fa * mult, t, note.pitch, sr);
-                        ob += meld_osc(b_type, b_m1, b_m2, fb * mult, t, note.pitch, sr);
-                    }
-                    let oa = oa / stack_n.max(1) as f64;
-                    let ob = ob / stack_n.max(1) as f64;
                     let a_cut_eff = if matches!(a_ftype, 15 | 16) {
                         snap_freq(a_cutoff as f64, scale_root, filter_scale_amt as f64) as f32
                     } else {
@@ -2303,47 +2299,80 @@ fn render_notes(
                     };
                     let a_cut_eff = a_cut_eff * a_cut_x as f32;
                     let b_cut_eff = b_cut_eff * b_cut_x as f32;
-                    let filt_a = meld_filter(
-                        a_ftype,
-                        oa as f32,
-                        a_cut_eff,
-                        a_morph_x,
-                        a_fdrive,
-                        sr,
-                        t,
-                        &mut meld_svf_a,
-                        &mut meld_ph_a,
-                        &mut meld_eq_a,
-                        &mut meld_eq2_a,
-                        &mut meld_modal_a,
-                        &mut meld_comb_a,
-                        i,
-                    );
-                    let filt_b = meld_filter(
-                        b_ftype,
-                        ob as f32,
-                        b_cut_eff,
-                        b_morph_x,
-                        b_fdrive,
-                        sr,
-                        t,
-                        &mut meld_svf_b,
-                        &mut meld_ph_b,
-                        &mut meld_eq_b,
-                        &mut meld_eq2_b,
-                        &mut meld_modal_b,
-                        &mut meld_comb_b,
-                        i,
-                    );
+                    // Stacked voices (v2): each stacked copy runs its own
+                    // oscillator (spread-detuned, phase-shifted by
+                    // vi * Stack Phase cycles), its own filter instance,
+                    // and its own envelope evaluation on that shifted
+                    // voice clock; the per-voice filtered/enveloped
+                    // outputs are averaged. With Stack Phase 0 and
+                    // Spread 0 this is bit-identical to one voice.
+                    let mut filt_a = 0.0f32;
+                    let mut filt_b = 0.0f32;
+                    for vi in 0..stack_n {
+                        let vi = vi as usize;
+                        let cents =
+                            (vi as f64 - (stack_n as f64 - 1.0) / 2.0) * stack_spread as f64 * 50.0;
+                        let mult = 2f64.powf(cents / 1200.0);
+                        let fa_v = fa * mult;
+                        let fb_v = fb * mult;
+                        let ta = if fa_v > 0.0 {
+                            t + vi as f64 * stack_phase as f64 / fa_v
+                        } else {
+                            t
+                        };
+                        let tb = if fb_v > 0.0 {
+                            t + vi as f64 * stack_phase as f64 / fb_v
+                        } else {
+                            t
+                        };
+                        let oa_v = meld_osc(a_type, a_m1, a_m2, fa_v, ta, note.pitch, sr);
+                        let ob_v = meld_osc(b_type, b_m1, b_m2, fb_v, tb, note.pitch, sr);
+                        let fa_filt = meld_filter(
+                            a_ftype,
+                            oa_v as f32,
+                            a_cut_eff,
+                            a_morph_x,
+                            a_fdrive,
+                            sr,
+                            ta,
+                            &mut meld_svf_a[vi],
+                            &mut meld_ph_a[vi],
+                            &mut meld_eq_a[vi],
+                            &mut meld_eq2_a[vi],
+                            &mut meld_modal_a[vi],
+                            &mut meld_comb_a[vi],
+                            i,
+                        );
+                        let fb_filt = meld_filter(
+                            b_ftype,
+                            ob_v as f32,
+                            b_cut_eff,
+                            b_morph_x,
+                            b_fdrive,
+                            sr,
+                            tb,
+                            &mut meld_svf_b[vi],
+                            &mut meld_ph_b[vi],
+                            &mut meld_eq_b[vi],
+                            &mut meld_eq2_b[vi],
+                            &mut meld_modal_b[vi],
+                            &mut meld_comb_b[vi],
+                            i,
+                        );
+                        let (ea_v, _) = env_pair(ta);
+                        let (_, eb_v) = env_pair(tb);
+                        filt_a += fa_filt * ea_v;
+                        filt_b += fb_filt * eb_v;
+                    }
+                    let filt_a = filt_a / stack_n.max(1) as f32;
+                    let filt_b = filt_b / stack_n.max(1) as f32;
                     let level_a = a_gain
-                        * ea
                         * (1.0
                             + a_lfo_level * lfo_a as f32
                             + a_lfo2_level * lfo2_a as f32
                             + m_ba_src)
                             .max(0.0);
                     let level_b = b_gain
-                        * eb
                         * (1.0
                             + b_lfo_level * lfo_b as f32
                             + b_lfo2_level * lfo2_b as f32
@@ -5066,6 +5095,86 @@ mod tests {
         );
         // Before the third note starts both caps render identically.
         assert!((rms(&cap12, 0.02, 0.09) / rms(&cap2, 0.02, 0.09).max(1e-9) - 1.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn meld_stacked_voice_filters_and_phase_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        // Defaults identity: explicit Stack Phase 0 == plain render.
+        let plain = build(&[]);
+        let explicit = build(&[(82, 0.0)]);
+        assert_eq!(plain.left, explicit.left);
+        // Spread 0 with duplicates still identical to one voice (each
+        // per-voice filter sees the identical signal from silence).
+        let stacked_flat = build(&[(51, 3.0), (52, 0.0), (82, 0.0)]);
+        assert_eq!(stacked_flat.left, plain.left);
+        // Phase spread: voice 2 shifted half a cycle cancels voice 1
+        // (same pitch, spread 0) — RMS collapses vs phase 0 stacking.
+        let phased = build(&[(51, 1.0), (52, 0.0), (82, 50.0)]);
+        let unphased = build(&[(51, 1.0), (52, 0.0), (82, 0.0)]);
+        assert!(
+            rms(&phased, 0.1, 0.4) < rms(&unphased, 0.1, 0.4) * 0.35,
+            "phased {} unphased {}",
+            rms(&phased, 0.1, 0.4),
+            rms(&unphased, 0.1, 0.4)
+        );
+        // Quarter-cycle shift: partial cancellation (RMS between the
+        // cancelled and constructive cases).
+        let quarter = build(&[(51, 1.0), (52, 0.0), (82, 25.0)]);
+        assert!(rms(&quarter, 0.1, 0.4) > rms(&phased, 0.1, 0.4));
+        assert!(rms(&quarter, 0.1, 0.4) < rms(&unphased, 0.1, 0.4));
+        // Nonlinear per-voice filter (MS2 LP type 2 with +18 dB drive)
+        // on detuned stacks: saturating each copy separately changes
+        // the crest vs the linear one-pole (type 0) at matched settings.
+        let ms2_stack = build(&[(51, 3.0), (52, 100.0), (33, 2.0), (37, 18.0), (10, 2000.0)]);
+        let lp_stack = build(&[(51, 3.0), (52, 100.0), (33, 0.0), (10, 2000.0)]);
+        assert_ne!(ms2_stack.left, lp_stack.left);
+        assert!(ms2_stack.peak() > 0.02 && lp_stack.peak() > 0.02);
+        assert!(ms2_stack.left.iter().all(|x| x.is_finite()));
+        // Per-voice filters with the resonant Plate bank: detuned stacks
+        // excite the modes differently per copy and still ring.
+        let plate_stack = build(&[
+            (51, 3.0),
+            (52, 60.0),
+            (33, 15.0),
+            (35, 80.0),
+            (10, 220.0),
+            (19, 4000.0),
+        ]);
+        let plate_single = build(&[(33, 15.0), (35, 80.0), (10, 220.0), (19, 4000.0)]);
+        assert_ne!(plate_stack.left, plate_single.left);
+        assert!(plate_stack.peak() > 0.02);
+        assert!(plate_stack.left.iter().all(|x| x.is_finite()));
     }
 
     #[test]

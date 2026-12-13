@@ -445,6 +445,7 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("Voice Mode", "", 0.0, 1.0, 0.0),
     p("Poly Voices", "", 0.0, 10.0, 10.0),
     p("Legato", "", 0.0, 1.0, 0.0),
+    p("Stack Phase", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[
