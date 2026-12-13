@@ -1318,6 +1318,30 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
 /// 10 LP Crunch, 11 LP Switched Res, 12 Filther, 13 Redux resampling,
 /// 14 Vowel formant morph, 15 Plate Resonator, 16 Membrane Resonator.
 /// `morph` is the morph/Q macro (0..1); `drive_db` pre-saturates SVF/MS2.
+/// Plate/Membrane modal ratios for the 32-mode resonator banks
+/// (manual §31.8.9 counts 32 modes). The first 8 ratios are the v1
+/// bank values (preserved so low modes render as before); modes 9–32
+/// continue the sequence with geometrically decaying spacing
+/// (×0.95 per step), an approximation — the exact modal ratios are
+/// not in our catalog (unknown #8).
+fn meld_modal_ratios(plate: bool) -> [f64; 32] {
+    let base: [f64; 8] = if plate {
+        [1.0, 2.32, 4.16, 5.43, 6.79, 8.21, 9.69, 11.4]
+    } else {
+        [1.0, 2.295, 3.598, 4.903, 5.863, 6.706, 7.5, 8.27]
+    };
+    let mut ratios = [0.0f64; 32];
+    ratios[..8].copy_from_slice(&base);
+    let mut inc = base[7] - base[6];
+    let mut r = base[7];
+    for slot in &mut ratios[8..] {
+        inc *= 0.95;
+        r += inc;
+        *slot = r;
+    }
+    ratios
+}
+
 #[allow(clippy::too_many_arguments)]
 fn meld_filter(
     kind: u8,
@@ -1331,7 +1355,7 @@ fn meld_filter(
     ph: &mut [f32; 6],
     eq: &mut [f32; 4],
     eq2: &mut [f32; 4],
-    modal: &mut [[f32; 4]; 8],
+    modal: &mut [[f32; 4]; 32],
     comb: &mut [f32],
     comb_pos: usize,
 ) -> f32 {
@@ -1541,14 +1565,10 @@ fn meld_filter(
             peak(after_f1, f2, eq2)
         }
         15 | 16 => {
-            // Plate / Membrane modal resonators (v1): a bank of peaking
+            // Plate / Membrane modal resonators: a bank of peaking
             // biquads at modal ratios around the Cutoff fundamental; Morph
-            // sets their Q. Manual modes run to 32 partials; we use 8.
-            let ratios: [f64; 8] = if kind == 15 {
-                [1.0, 2.32, 4.16, 5.43, 6.79, 8.21, 9.69, 11.4]
-            } else {
-                [1.0, 2.295, 3.598, 4.903, 5.863, 6.706, 7.5, 8.27]
-            };
+            // sets their Q. 32 modes (see meld_modal_ratios).
+            let ratios = meld_modal_ratios(kind == 15);
             let q = 0.7 + morph.clamp(0.0, 1.0) as f64 * 8.0;
             let mut sum = 0.0f32;
             for (mode, state) in modal.iter_mut().enumerate() {
@@ -1740,8 +1760,8 @@ fn render_notes(
         let mut meld_eq_b = [0.0f32; 4];
         let mut meld_eq2_a = [0.0f32; 4];
         let mut meld_eq2_b = [0.0f32; 4];
-        let mut meld_modal_a = [[0.0f32; 4]; 8];
-        let mut meld_modal_b = [[0.0f32; 4]; 8];
+        let mut meld_modal_a = [[0.0f32; 4]; 32];
+        let mut meld_modal_b = [[0.0f32; 4]; 32];
         let (comb_len_a, comb_len_b) = if let Voice::Meld {
             a_cutoff, b_cutoff, ..
         } = voice
@@ -3924,6 +3944,92 @@ mod tests {
         let loud = crackle.left.iter().filter(|x| x.abs() > 0.05).count();
         let frac = loud as f64 / crackle.left.len() as f64;
         assert!(frac > 0.001 && frac < 0.5, "crackle density frac {frac}");
+    }
+
+    #[test]
+    fn meld_modal_ratios_extend_to_32_modes() {
+        let plate = meld_modal_ratios(true);
+        let membrane = meld_modal_ratios(false);
+        // First 8 ratios preserved from the v1 8-mode banks.
+        assert_eq!(
+            &plate[..8],
+            &[1.0, 2.32, 4.16, 5.43, 6.79, 8.21, 9.69, 11.4]
+        );
+        assert_eq!(
+            &membrane[..8],
+            &[1.0, 2.295, 3.598, 4.903, 5.863, 6.706, 7.5, 8.27]
+        );
+        // Strictly increasing, spacing decaying, plate tops out higher
+        // than membrane (its observed spacings are wider throughout).
+        for ratios in [&plate, &membrane] {
+            assert!(ratios.windows(2).all(|w| w[1] > w[0]));
+            let first_inc = ratios[8] - ratios[7];
+            let last_inc = ratios[31] - ratios[30];
+            assert!(
+                last_inc < first_inc * 0.5,
+                "spacing decay {first_inc} -> {last_inc}"
+            );
+        }
+        assert!(plate[31] > membrane[31]);
+        assert!((25.0..45.0).contains(&plate[31]), "plate top {}", plate[31]);
+        assert!(
+            (12.0..30.0).contains(&membrane[31]),
+            "membrane top {}",
+            membrane[31]
+        );
+    }
+
+    #[test]
+    fn meld_32mode_resonators_sound_across_cutoffs() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |ftype: f32, cutoff: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[19] = 4000.0; // long amp release: filter tail audible
+            state.values[33] = ftype;
+            state.values[10] = cutoff;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let tail = |m: &Mixdown| -> f32 {
+            m.left[39_690..44_100]
+                .iter()
+                .fold(0.0f32, |a, b| a.max(b.abs()))
+        };
+        // At a 100 Hz fundamental all 32 plate modes sit below ~3.5 kHz
+        // and ring into the tail; at 3000 Hz only the lowest few modes
+        // are below Nyquist and the render changes character.
+        let plate_low = build(15.0, 100.0);
+        let plate_high = build(15.0, 3000.0);
+        let memb_low = build(16.0, 100.0);
+        let memb_high = build(16.0, 3000.0);
+        assert_ne!(plate_low.left, plate_high.left);
+        assert_ne!(memb_low.left, memb_high.left);
+        assert_ne!(plate_low.left, memb_low.left);
+        for m in [&plate_low, &plate_high, &memb_low, &memb_high] {
+            assert!(m.peak() > 0.02);
+            assert!(m.left.iter().all(|x| x.is_finite()));
+        }
+        assert!(tail(&plate_low) > 0.005, "plate tail {}", tail(&plate_low));
+        assert!(tail(&memb_low) > 0.005, "membrane tail {}", tail(&memb_low));
+        // Resonators differ from the plain one-pole lowpass (type 0).
+        let plain = build(0.0, 100.0);
+        assert_ne!(plate_low.left, plain.left);
     }
 
     #[test]
