@@ -819,6 +819,9 @@ enum Voice {
         pitch_ba_amt: f32,
         rand_ab_amt: f32,
         rand_ba_amt: f32,
+        voice_mono: bool,
+        poly_voices: usize,
+        legato: bool,
     },
 }
 
@@ -965,6 +968,9 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             pitch_ba_amt: value(76).clamp(0.0, 100.0) / 100.0,
             rand_ab_amt: value(77).clamp(0.0, 100.0) / 100.0,
             rand_ba_amt: value(78).clamp(0.0, 100.0) / 100.0,
+            voice_mono: value(79).round() > 0.5,
+            poly_voices: value(80).round().clamp(0.0, 10.0) as usize + 2,
+            legato: value(81).round() > 0.5,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1592,6 +1598,72 @@ fn render_notes(
     let release = (0.02 * sr).max(1.0);
     let step_sec = if tempo > 0.0 { 15.0 / tempo } else { 0.125 };
     let mut prev_freq: Option<f64> = None;
+    // Meld voice management (§31.8.11 v1): precompute per-note plans —
+    // a truncation time when the note is voice-stolen (steps-model:
+    // when a new note starts while `cap` voices are still sounding,
+    // the oldest is cut) and a legato time offset continuing the
+    // previous voice's envelope clock in Mono+Legato. Mono is cap 1.
+    // Non-Meld voices (and Poly at the default 12 voices with no
+    // overlap beyond it) keep empty plans = current behaviour.
+    let meld_plans: Vec<(Option<f64>, f64)> = {
+        let mut plans = vec![(None, 0.0f64); clip.notes.len()];
+        if let Voice::Meld {
+            voice_mono,
+            poly_voices,
+            legato,
+            a_rel,
+            b_rel,
+            link_env,
+            ..
+        } = voice
+        {
+            let cap = if voice_mono {
+                1usize
+            } else {
+                poly_voices.max(1)
+            };
+            let rel_ms = if link_env { a_rel } else { a_rel.max(b_rel) } as f64 / 1000.0;
+            let mut entries: Vec<(usize, f64, f64, f64)> = clip
+                .notes
+                .iter()
+                .enumerate()
+                .map(|(idx, n)| {
+                    let groove = groove_offset(idx, clip.groove_amount, step_sec);
+                    let start = (clip.start + n.start + groove).max(0.0);
+                    let end_dur = start + n.duration.max(0.01);
+                    (idx, start, end_dur, end_dur + rel_ms)
+                })
+                .collect();
+            entries.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let mut active: std::collections::VecDeque<(usize, f64)> =
+                std::collections::VecDeque::new();
+            let mut chain_start: Option<f64> = None;
+            let mut prev_end_dur = f64::NEG_INFINITY;
+            for (idx, start, end_dur, end_rel) in entries {
+                while matches!(active.front(), Some(&(_, end)) if end <= start) {
+                    active.pop_front();
+                }
+                if active.len() >= cap {
+                    if let Some((stolen_idx, _)) = active.pop_front() {
+                        plans[stolen_idx].0 = Some(start);
+                    }
+                }
+                let mut t_offset = 0.0;
+                if voice_mono && legato {
+                    match chain_start {
+                        Some(cs) if start <= prev_end_dur + 1e-9 => {
+                            t_offset = start - cs;
+                        }
+                        _ => chain_start = Some(start),
+                    }
+                }
+                plans[idx].1 = t_offset;
+                active.push_back((idx, end_rel));
+                prev_end_dur = end_dur;
+            }
+        }
+        plans
+    };
     for (note_index, note) in clip.notes.iter().enumerate() {
         let (skip, span, gain) = match voice {
             Voice::Sine => (0.0, 1.0, 1.0),
@@ -1631,6 +1703,19 @@ fn render_notes(
         {
             let rel = if link_env { a_rel } else { a_rel.max(b_rel) };
             length + ((rel as f64 / 1000.0) * sr).round() as usize
+        } else {
+            length
+        };
+        // Voice-stealing truncation (Meld plans; empty for other voices).
+        let (trunc_end_sec, t_offset_sec) =
+            meld_plans.get(note_index).copied().unwrap_or((None, 0.0));
+        let length = if let Some(te) = trunc_end_sec {
+            let end_frame = (te * sr).round() as usize;
+            if end_frame > start {
+                length.min(end_frame - start)
+            } else {
+                0
+            }
         } else {
             length
         };
@@ -1895,13 +1980,19 @@ fn render_notes(
                     rand_ba_amt,
                     ..
                 } => {
-                    let t = i as f64 / sr;
+                    // Legato (Mono): envelopes/LFOs/oscillator phase run
+                    // on the continuing voice clock (t_offset past the
+                    // takeover), while pitch glide still keys off the
+                    // takeover instant (t_local).
+                    let t_local = i as f64 / sr;
+                    let t = t_local + t_offset_sec;
+                    let note_len = note_len + t_offset_sec;
                     // Portamento: pitch glides from the previous note over
                     // Glide ms (exponential approach, tau = glide/3).
                     let f_now = if glide_ms > 0.0 {
                         if let Some(prev) = prev_freq {
                             let tau = (glide_ms as f64 / 1000.0 / 3.0).max(1e-4);
-                            let k = (-t / tau).exp();
+                            let k = (-t_local / tau).exp();
                             base_freq * (prev / base_freq).powf(k)
                         } else {
                             base_freq
@@ -4773,6 +4864,102 @@ mod tests {
         let synced120 = build(120.0, true, 9.0);
         assert_ne!(synced120.left, synced60.left);
         let _ = std::fs::remove_file(&tone_path);
+    }
+
+    #[test]
+    fn meld_mono_poly_voice_management_behaves() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |notes: &[(u8, f64, f64)], values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            for (pitch, start, dur) in notes {
+                set.add_note(
+                    clip,
+                    Note {
+                        pitch: *pitch,
+                        start: *start,
+                        duration: *dur,
+                        velocity: 127,
+                    },
+                )
+                .unwrap();
+            }
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0; // B silent, A sounding
+            state.values[18] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        let two_notes = [(69u8, 0.0f64, 1.0f64), (76, 0.25, 1.0)];
+        // Defaults identity: explicit Poly/12/No-legato == plain render.
+        let plain = build(&two_notes, &[]);
+        let explicit = build(&two_notes, &[(79, 0.0), (80, 10.0), (81, 0.0)]);
+        assert_eq!(plain.left, explicit.left);
+        // Poly (default): both notes sound in the overlap window.
+        // Mono: the first note is stolen at 0.25 s, only the second
+        // sounds — lower RMS in the overlap, identical before takeover.
+        let mono = build(&two_notes, &[(79, 1.0)]);
+        assert!(
+            rms(&plain, 0.3, 0.45) > rms(&mono, 0.3, 0.45) * 1.25,
+            "poly overlap {} mono {}",
+            rms(&plain, 0.3, 0.45),
+            rms(&mono, 0.3, 0.45)
+        );
+        let pre_poly = rms(&plain, 0.05, 0.2);
+        let pre_mono = rms(&mono, 0.05, 0.2);
+        assert!(
+            (pre_poly / pre_mono.max(1e-9) - 1.0).abs() < 0.1,
+            "pre-takeover poly {pre_poly} mono {pre_mono}"
+        );
+        // Mono ignores the Poly Voices cap knob (still 1 voice).
+        let mono_cap12 = build(&two_notes, &[(79, 1.0), (80, 10.0)]);
+        assert_eq!(mono.left, mono_cap12.left);
+        // Legato: with a slow 200 ms attack, a retriggered mono takeover
+        // dips (envelope restarts) while legato sustains the voice clock.
+        let slow_atk = [(16usize, 200.0f32), (17, 0.0)];
+        let mut retrig_vals: Vec<(usize, f32)> = vec![(79, 1.0), (81, 0.0)];
+        retrig_vals.extend_from_slice(&slow_atk);
+        let mut legato_vals: Vec<(usize, f32)> = vec![(79, 1.0), (81, 1.0)];
+        legato_vals.extend_from_slice(&slow_atk);
+        let retriggered = build(&two_notes, &retrig_vals);
+        let legato = build(&two_notes, &legato_vals);
+        assert!(
+            rms(&legato, 0.27, 0.33) > rms(&retriggered, 0.27, 0.33) * 1.3,
+            "legato {} retriggered {}",
+            rms(&legato, 0.27, 0.33),
+            rms(&retriggered, 0.27, 0.33)
+        );
+        // Legato only applies while the previous note is held: with a
+        // gap before the second note it retriggers like plain Mono.
+        let gapped = [(69u8, 0.0f64, 0.2f64), (76, 0.5, 1.0)];
+        let gap_legato = build(&gapped, &legato_vals);
+        let gap_mono = build(&gapped, &retrig_vals);
+        assert_eq!(gap_legato.left, gap_mono.left);
+        // Poly cap 2 of three overlapping notes: the oldest (69) is
+        // stolen when the third starts at 0.2 s, so the late window has
+        // two voices instead of three (lower RMS than the 12-voice cap).
+        let three = [(69u8, 0.0f64, 1.0f64), (72, 0.1, 1.0), (76, 0.2, 1.0)];
+        let cap2 = build(&three, &[(80, 0.0)]);
+        let cap12 = build(&three, &[(80, 10.0)]);
+        assert!(
+            rms(&cap12, 0.35, 0.5) > rms(&cap2, 0.35, 0.5) * 1.12,
+            "cap12 {} cap2 {}",
+            rms(&cap12, 0.35, 0.5),
+            rms(&cap2, 0.35, 0.5)
+        );
+        // Before the third note starts both caps render identically.
+        assert!((rms(&cap12, 0.02, 0.09) / rms(&cap2, 0.02, 0.09).max(1e-9) - 1.0).abs() < 0.1);
     }
 
     #[test]
