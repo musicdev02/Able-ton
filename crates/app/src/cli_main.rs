@@ -1420,6 +1420,7 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     build_fortieth_demo(root.join("fortieth-demo.ablt"))?;
     build_forty_first_demo(root.join("forty-first-demo.ablt"))?;
     build_forty_second_demo(root.join("forty-second-demo.ablt"))?;
+    build_forty_third_demo(root.join("forty-third-demo.ablt"))?;
     Ok(())
 }
 
@@ -10597,6 +10598,241 @@ fn build_forty_second_demo(path: PathBuf) -> Result<String, String> {
     ))
 }
 
+/// Forty-third demo Set (Core Library depth): a 128 BPM
+/// progressive house piece — synthesized four-on-the-floor
+/// drums with offbeat open hats and claps, offbeat pumping
+/// eighth-note Operator bass, sustained Wavetable pads, a
+/// sung-style MIDI pluck melody, the riser texture render,
+/// and a delay return.
+fn build_forty_third_demo(path: PathBuf) -> Result<String, String> {
+    use ableton_model::{Note, TrackKind};
+    let sr = ableton_audio::SAMPLE_RATE;
+    let tempo = 128.0;
+    let beat = 60.0 / tempo;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let noise_at = |i: usize, seed: u64| -> f32 {
+        let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        (((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
+    };
+    let loop_seconds = beat * 8.0;
+    let frames = (loop_seconds * sr as f64).round() as usize;
+    let mut drums = ableton_audio::Mixdown::with_capacity(sr, frames);
+    drums.left.resize(frames, 0.0);
+    drums.right.resize(frames, 0.0);
+    let add_burst = |drums: &mut ableton_audio::Mixdown,
+                     at: f64,
+                     dur: f64,
+                     freq: f64,
+                     amp: f32,
+                     tau: f64,
+                     noise_amt: f32| {
+        let s0 = (at * sr as f64) as usize;
+        let n = (dur * sr as f64) as usize;
+        for i in 0..n {
+            if s0 + i >= drums.left.len() {
+                break;
+            }
+            let t = i as f64 / sr as f64;
+            let v = (2.0 * std::f64::consts::PI * freq * t).sin() as f32
+                * amp
+                * (-t / tau).exp() as f32
+                + noise_at(s0 + i, 0x51a5) * noise_amt * (-t / (tau * 0.6)).exp() as f32;
+            drums.left[s0 + i] += v;
+            drums.right[s0 + i] += v;
+        }
+    };
+    for bar in 0..2 {
+        let bar_start = bar as f64 * beat * 4.0;
+        for b in 0..4 {
+            add_burst(
+                &mut drums,
+                bar_start + b as f64 * beat,
+                0.2,
+                100.0,
+                0.85,
+                0.08,
+                0.05,
+            );
+            add_burst(
+                &mut drums,
+                bar_start + b as f64 * beat + beat / 2.0,
+                0.3,
+                0.0,
+                0.0,
+                0.2,
+                0.45,
+            );
+            if b == 1 || b == 3 {
+                add_burst(
+                    &mut drums,
+                    bar_start + b as f64 * beat,
+                    0.15,
+                    215.0,
+                    0.2,
+                    0.03,
+                    0.75,
+                );
+            }
+        }
+        for sixteenth in 0..16 {
+            add_burst(
+                &mut drums,
+                bar_start + sixteenth as f64 * beat / 4.0,
+                0.04,
+                0.0,
+                0.0,
+                0.012,
+                if sixteenth % 4 == 0 { 0.45 } else { 0.28 },
+            );
+        }
+    }
+    let drums_path = dir.join("progressivehouse-drums.wav");
+    ableton_audio::write_wav(&drums_path, &drums).map_err(|e| e.to_string())?;
+
+    let mut set = LiveSet::new();
+    set.set_tempo(tempo).map_err(|e| e.to_string())?;
+    set.edit(|s| s.name = "Progressive House Demo".to_string());
+    set.set_loop(true, 0.0, 32.0).map_err(|e| e.to_string())?;
+
+    let drums_track = set.add_track(TrackKind::Audio);
+    set.rename_track(drums_track, "Progressive Drums")
+        .map_err(|e| e.to_string())?;
+    let drums_clip = set
+        .add_clip(drums_track, "Four Floor", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(drums_clip, Some(drums_path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    set.set_clip_warp(drums_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let bass = set.add_track(TrackKind::Midi);
+    set.rename_track(bass, "Progressive Bass")
+        .map_err(|e| e.to_string())?;
+    let bass_clip = set
+        .add_clip(bass, "Offbeat Pump", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for i in 0..16usize {
+        let root = [41u8, 44, 46, 43][i % 4];
+        set.add_note(
+            bass_clip,
+            Note {
+                pitch: root,
+                start: (i as f64 + 0.5) * beat / 2.0,
+                duration: beat * 0.42,
+                velocity: if i % 2 == 0 { 108 } else { 86 },
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut op) = ableton_devices::default_state("operator") {
+        op.values[0] = 0.5;
+        op.values[1] = 3.0;
+        set.add_device(bass, op).map_err(|e| e.to_string())?;
+    }
+
+    let pad = set.add_track(TrackKind::Midi);
+    set.rename_track(pad, "Progressive Pad")
+        .map_err(|e| e.to_string())?;
+    let pad_clip = set
+        .add_clip(pad, "Sustained Chords", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (start_beat, chord) in [(0.0f64, [53u8, 57, 60]), (4.0, [55, 58, 62])] {
+        for p in chord {
+            set.add_note(
+                pad_clip,
+                Note {
+                    pitch: p,
+                    start: start_beat * beat,
+                    duration: beat * 3.8,
+                    velocity: 70,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 60.0;
+        }
+        set.add_device(pad, wt).map_err(|e| e.to_string())?;
+    }
+
+    let lead = set.add_track(TrackKind::Midi);
+    set.rename_track(lead, "Progressive Lead")
+        .map_err(|e| e.to_string())?;
+    let lead_clip = set
+        .add_clip(lead, "Sung Melody", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (start_beat, dur_beats, pitch) in [
+        (0.0f64, 1.0f64, 74u8),
+        (1.0, 0.5, 77),
+        (1.5, 0.5, 81),
+        (2.0, 1.0, 79),
+        (3.0, 1.0, 77),
+        (4.0, 1.0, 75),
+        (5.0, 0.5, 79),
+        (5.5, 0.5, 81),
+        (6.0, 2.0, 79),
+    ] {
+        set.add_note(
+            lead_clip,
+            Note {
+                pitch,
+                start: start_beat * beat,
+                duration: dur_beats * beat * 0.9,
+                velocity: 92,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 65.0;
+        }
+        set.add_device(lead, wt).map_err(|e| e.to_string())?;
+    }
+
+    let texture = set.add_track(TrackKind::Audio);
+    set.rename_track(texture, "Riser Texture")
+        .map_err(|e| e.to_string())?;
+    let texture_clip = set
+        .add_clip(texture, "Riser", 2.0)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(
+        texture_clip,
+        Some(dir.join("riser.wav").to_string_lossy().to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    set.set_clip_warp(texture_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let ret = set.add_track(TrackKind::Return);
+    set.rename_track(ret, "Progressive Delay")
+        .map_err(|e| e.to_string())?;
+    if let Some(state) = ableton_devices::default_state("delay") {
+        set.add_device(ret, state).map_err(|e| e.to_string())?;
+    }
+    set.set_send(lead, 0, 0.3).map_err(|e| e.to_string())?;
+    set.set_send(pad, 0, 0.2).map_err(|e| e.to_string())?;
+
+    write_set(path.clone(), &set)?;
+    Ok(format!(
+        "forty-third demo song, {} tracks, written to {} (drums {})",
+        set.state().tracks.len(),
+        path.display(),
+        drums_path.display()
+    ))
+}
+
 /// Build the demo song: a generated drums loop, a MIDI bass line, a pad tone,
 /// a return reverb send, a volume fade and a 4-bar loop brace. All audio is
 /// synthesised here; no samples ship with the project.
@@ -10788,7 +11024,7 @@ mod tests {
             "presets {}",
             count(ItemKind::Preset)
         );
-        assert!(count(ItemKind::Set) >= 42, "sets {}", count(ItemKind::Set));
+        assert!(count(ItemKind::Set) >= 43, "sets {}", count(ItemKind::Set));
         // Rack preset carries a two-device chain; drum rack four pads.
         let rack_text = std::fs::read_to_string(dir.join("Presets/rack-preset.ablt")).unwrap();
         let rack: ableton_model::DeviceState = serde_json::from_str(&rack_text).unwrap();
@@ -11162,6 +11398,15 @@ mod tests {
         assert!(
             forty_second_text.contains("Melbourne Bass"),
             "forty-second demo has Melbourne Bass track"
+        );
+        let forty_third_text = std::fs::read_to_string(dir.join("forty-third-demo.ablt")).unwrap();
+        assert!(
+            forty_third_text.contains("Progressive House Demo"),
+            "forty-third demo named"
+        );
+        assert!(
+            forty_third_text.contains("Progressive Bass"),
+            "forty-third demo has Progressive Bass track"
         );
         let _ = &second;
         // Groove template: swing stretches the first interval and
