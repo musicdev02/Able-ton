@@ -1564,28 +1564,67 @@ impl Shell {
                         Vec2::new(170.0, body.height() - 16.0 - strip_h),
                     );
                     if let Some(spec) = ableton_devices::spec(&device.id) {
-                        let mut py = cell.top() + 28.0;
-                        for (param_index, _) in spec.params.iter().enumerate() {
-                            if py + 20.0 > cell.bottom() {
-                                break;
+                        if device.id == "phaser" {
+                            // Custom panel (row 29): knob hits for
+                            // Rate/Depth, slider-bar hits below.
+                            for param_index in 0..spec.params.len() {
+                                let (rect, span) = if param_index < 2 {
+                                    let center = phaser_knob_center(cell, param_index);
+                                    let knob = Rect::from_min_size(
+                                        Pos2::new(center.x - 22.0, center.y - 22.0),
+                                        Vec2::new(44.0, 44.0),
+                                    );
+                                    if knob.bottom() > cell.bottom() {
+                                        continue;
+                                    }
+                                    (knob, knob)
+                                } else {
+                                    let bar = phaser_bar_rect(cell, param_index);
+                                    if bar.bottom() > cell.bottom() {
+                                        continue;
+                                    }
+                                    (
+                                        Rect::from_min_size(
+                                            Pos2::new(bar.left(), bar.top() - 5.0),
+                                            Vec2::new(bar.width(), 14.0),
+                                        ),
+                                        bar,
+                                    )
+                                };
+                                out.push(DragHit {
+                                    rect,
+                                    span,
+                                    kind: DragKind::DeviceParam {
+                                        track: self.selected_track as u16,
+                                        device: device_index as u8,
+                                        param: param_index as u8,
+                                    },
+                                });
                             }
-                            let bar = Rect::from_min_size(
-                                Pos2::new(cell.left() + 8.0, py + 12.0),
-                                Vec2::new(cell.width() - 16.0, 3.0),
-                            );
-                            out.push(DragHit {
-                                rect: Rect::from_min_size(
-                                    Pos2::new(bar.left(), bar.top() - 5.0),
-                                    Vec2::new(bar.width(), 14.0),
-                                ),
-                                span: bar,
-                                kind: DragKind::DeviceParam {
-                                    track: self.selected_track as u16,
-                                    device: device_index as u8,
-                                    param: param_index as u8,
-                                },
-                            });
-                            py += 22.0;
+                        } else {
+                            let mut py = cell.top() + 28.0;
+                            for (param_index, _) in spec.params.iter().enumerate() {
+                                if py + 20.0 > cell.bottom() {
+                                    break;
+                                }
+                                let bar = Rect::from_min_size(
+                                    Pos2::new(cell.left() + 8.0, py + 12.0),
+                                    Vec2::new(cell.width() - 16.0, 3.0),
+                                );
+                                out.push(DragHit {
+                                    rect: Rect::from_min_size(
+                                        Pos2::new(bar.left(), bar.top() - 5.0),
+                                        Vec2::new(bar.width(), 14.0),
+                                    ),
+                                    span: bar,
+                                    kind: DragKind::DeviceParam {
+                                        track: self.selected_track as u16,
+                                        device: device_index as u8,
+                                        param: param_index as u8,
+                                    },
+                                });
+                                py += 22.0;
+                            }
                         }
                     }
                     x += 178.0;
@@ -3137,40 +3176,123 @@ impl Shell {
                             },
                         );
                         if let Some(spec) = ableton_devices::spec(&device.id) {
-                            let mut py = cell.top() + 28.0;
-                            for (index, param) in spec.params.iter().enumerate() {
-                                if py + 20.0 > cell.bottom() {
-                                    break;
+                            if device.id == "phaser" {
+                                // Custom Phaser-Flanger panel (Live 13
+                                // delta row 29 v1): Rate/Depth needle
+                                // knobs on top, Feedback/Dry-Wet slider
+                                // bars with thumbs below. Geometry is
+                                // shared with the drag hits.
+                                for (index, param) in spec.params.iter().take(2).enumerate() {
+                                    let value =
+                                        device.values.get(index).copied().unwrap_or(param.default);
+                                    let span = param.max - param.min;
+                                    let norm = if span > 0.0 {
+                                        ((value - param.min) / span).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    let center = phaser_knob_center(cell, index);
+                                    if center.y + 30.0 > cell.bottom() {
+                                        continue;
+                                    }
+                                    p.text(
+                                        Pos2::new(center.x, cell.top() + 36.0),
+                                        Align2::CENTER_CENTER,
+                                        param.name,
+                                        FontId::proportional(m.font_small),
+                                        c.text_dim,
+                                    );
+                                    p.circle_filled(center, 20.0, c.recessed);
+                                    p.circle_stroke(center, 20.0, Stroke::new(1.0_f32, c.line));
+                                    let tip = phaser_knob_needle(center, 15.0, norm);
+                                    p.line_segment([center, tip], Stroke::new(2.0_f32, c.accent));
+                                    let label = if index == 0 {
+                                        format!("{value:.2} Hz")
+                                    } else {
+                                        format!("{value:.0}%")
+                                    };
+                                    p.text(
+                                        Pos2::new(center.x, center.y + 27.0),
+                                        Align2::CENTER_CENTER,
+                                        label,
+                                        FontId::proportional(m.font_small),
+                                        c.text,
+                                    );
                                 }
-                                let value =
-                                    device.values.get(index).copied().unwrap_or(param.default);
-                                let span = param.max - param.min;
-                                let norm = if span > 0.0 {
-                                    ((value - param.min) / span).clamp(0.0, 1.0)
-                                } else {
-                                    0.0
-                                };
-                                p.text(
-                                    Pos2::new(cell.left() + 8.0, py + 5.0),
-                                    Align2::LEFT_CENTER,
-                                    param.name,
-                                    FontId::proportional(m.font_small),
-                                    c.text_dim,
-                                );
-                                let bar = Rect::from_min_size(
-                                    Pos2::new(cell.left() + 8.0, py + 12.0),
-                                    Vec2::new(cell.width() - 16.0, 3.0),
-                                );
-                                p.rect_filled(bar, 1.0, c.recessed);
-                                p.rect_filled(
-                                    Rect::from_min_size(
-                                        bar.min,
-                                        Vec2::new(bar.width() * norm, 3.0),
-                                    ),
-                                    1.0,
-                                    c.accent,
-                                );
-                                py += 22.0;
+                                for (index, param) in spec.params.iter().enumerate().skip(2) {
+                                    let bar = phaser_bar_rect(cell, index);
+                                    if bar.bottom() + 8.0 > cell.bottom() {
+                                        continue;
+                                    }
+                                    let value =
+                                        device.values.get(index).copied().unwrap_or(param.default);
+                                    let span = param.max - param.min;
+                                    let norm = if span > 0.0 {
+                                        ((value - param.min) / span).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    p.text(
+                                        Pos2::new(cell.left() + 8.0, bar.top() - 6.0),
+                                        Align2::LEFT_CENTER,
+                                        param.name,
+                                        FontId::proportional(m.font_small),
+                                        c.text_dim,
+                                    );
+                                    p.rect_filled(bar, 1.0, c.recessed);
+                                    p.rect_filled(
+                                        Rect::from_min_size(
+                                            bar.min,
+                                            Vec2::new(bar.width() * norm, 3.0),
+                                        ),
+                                        1.0,
+                                        c.accent,
+                                    );
+                                    let thumb = send_thumb_rect(bar, norm);
+                                    p.rect_filled(thumb, 1.0, c.window);
+                                    p.rect_stroke(
+                                        thumb,
+                                        1.0,
+                                        Stroke::new(1.0_f32, c.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                            } else {
+                                let mut py = cell.top() + 28.0;
+                                for (index, param) in spec.params.iter().enumerate() {
+                                    if py + 20.0 > cell.bottom() {
+                                        break;
+                                    }
+                                    let value =
+                                        device.values.get(index).copied().unwrap_or(param.default);
+                                    let span = param.max - param.min;
+                                    let norm = if span > 0.0 {
+                                        ((value - param.min) / span).clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    p.text(
+                                        Pos2::new(cell.left() + 8.0, py + 5.0),
+                                        Align2::LEFT_CENTER,
+                                        param.name,
+                                        FontId::proportional(m.font_small),
+                                        c.text_dim,
+                                    );
+                                    let bar = Rect::from_min_size(
+                                        Pos2::new(cell.left() + 8.0, py + 12.0),
+                                        Vec2::new(cell.width() - 16.0, 3.0),
+                                    );
+                                    p.rect_filled(bar, 1.0, c.recessed);
+                                    p.rect_filled(
+                                        Rect::from_min_size(
+                                            bar.min,
+                                            Vec2::new(bar.width() * norm, 3.0),
+                                        ),
+                                        1.0,
+                                        c.accent,
+                                    );
+                                    py += 22.0;
+                                }
                             }
                         }
                         x += 178.0;
@@ -3319,6 +3441,29 @@ fn send_thumb_rect(bar: Rect, value: f32) -> Rect {
     Rect::from_min_size(
         Pos2::new(x, bar.top() - 2.0),
         Vec2::new(3.0, bar.height() + 4.0),
+    )
+}
+
+/// Phaser-Flanger custom panel geometry (Live 13 delta row 29 v1):
+/// Rate/Depth are needle knobs, Feedback/Dry-Wet are slider bars.
+/// Shared by the painter and the drag hits so they agree.
+fn phaser_knob_center(cell: Rect, index: usize) -> Pos2 {
+    Pos2::new(cell.left() + 48.0 + index as f32 * 74.0, cell.top() + 58.0)
+}
+
+/// Needle tip for a knob at normalized `norm`: sweeps -135deg (down-left)
+/// through up (0.5) to +135deg (down-right).
+fn phaser_knob_needle(center: Pos2, radius: f32, norm: f32) -> Pos2 {
+    let a = -2.356 + 4.712 * norm.clamp(0.0, 1.0);
+    center + Vec2::new(a.sin() * radius, -a.cos() * radius)
+}
+
+/// Slider bar rect for Phaser-Flanger params 2 (Feedback) and 3 (Dry/Wet).
+fn phaser_bar_rect(cell: Rect, param_index: usize) -> Rect {
+    let row = (param_index.saturating_sub(2)) as f32;
+    Rect::from_min_size(
+        Pos2::new(cell.left() + 8.0, cell.top() + 104.0 + row * 22.0),
+        Vec2::new((cell.width() - 16.0).max(6.0), 3.0),
     )
 }
 
@@ -3805,6 +3950,70 @@ mod tests {
         assert_eq!(s.mixer_scale, 0.4);
         s.apply(Action::ResizeMixer(-1));
         assert_eq!(s.mixer_scale, 0.4);
+    }
+
+    #[test]
+    fn phaser_panel_geometry_and_hits_behave() {
+        let cell = Rect::from_min_size(Pos2::new(100.0, 200.0), Vec2::new(170.0, 300.0));
+        // Knob centers sit side by side inside the cell.
+        let c0 = phaser_knob_center(cell, 0);
+        let c1 = phaser_knob_center(cell, 1);
+        assert!(cell.contains(c0) && cell.contains(c1));
+        assert!(c1.x > c0.x);
+        // Needle sweep: down-left at 0, up at 0.5, down-right at 1.
+        let start = phaser_knob_needle(c0, 15.0, 0.0);
+        assert!(start.x < c0.x && start.y > c0.y, "start {start:?}");
+        let mid = phaser_knob_needle(c0, 15.0, 0.5);
+        assert!(
+            (mid.x - c0.x).abs() < 0.1 && mid.y < c0.y - 14.0,
+            "mid {mid:?}"
+        );
+        let end = phaser_knob_needle(c0, 15.0, 1.0);
+        assert!(end.x > c0.x && end.y > c0.y, "end {end:?}");
+        // Bar rows are below the knobs and inside the cell.
+        let b2 = phaser_bar_rect(cell, 2);
+        let b3 = phaser_bar_rect(cell, 3);
+        assert!(b2.top() > c0.y + 20.0 && b3.top() > b2.top());
+        assert!(cell.contains(b2.min) && cell.contains(b3.max));
+        // Drag hits: phaser in Device view yields knob hits for params
+        // 0/1 (tall rects containing the knob centers) and bar hits
+        // for params 2/3 at the custom rows.
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.state().tracks[0].id;
+        s.set
+            .add_device(track, ableton_devices::default_state("phaser").unwrap())
+            .unwrap();
+        s.detail_page = DetailPage::Device;
+        s.detail_open = true;
+        s.selected_track = 0;
+        let r = geometry::layout(
+            egui::vec2(1280.0, 800.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let hits = s.drag_hits(&r);
+        let knob0 = hits
+            .iter()
+            .find(|h| matches!(h.kind, DragKind::DeviceParam { param: 0, .. }))
+            .expect("rate knob hit");
+        assert!(
+            knob0.rect.height() >= 40.0,
+            "knob hit rect {:?}",
+            knob0.rect
+        );
+        let knob1 = hits
+            .iter()
+            .find(|h| matches!(h.kind, DragKind::DeviceParam { param: 1, .. }))
+            .expect("depth knob hit");
+        assert!(knob1.rect.left() > knob0.rect.left());
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.kind, DragKind::DeviceParam { param: 2, .. })));
+        assert!(hits
+            .iter()
+            .any(|h| matches!(h.kind, DragKind::DeviceParam { param: 3, .. })));
     }
 
     #[test]
