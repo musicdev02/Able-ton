@@ -363,12 +363,12 @@ pub const IMPULSE_PARAMS: &[ParamSpec] = &[
 ];
 
 pub const MELD_PARAMS: &[ParamSpec] = &[
-    p("A Type", "", 0.0, 12.0, 0.0),
+    p("A Type", "", 0.0, 21.0, 0.0),
     p("A Macro 1", "%", 0.0, 100.0, 0.0),
     p("A Macro 2", "%", 0.0, 100.0, 50.0),
     p("A Detune", "ct", -100.0, 100.0, 0.0),
     p("A Level", "dB", -35.0, 6.0, 0.0),
-    p("B Type", "", 0.0, 12.0, 1.0),
+    p("B Type", "", 0.0, 21.0, 1.0),
     p("B Macro 1", "%", 0.0, 100.0, 30.0),
     p("B Macro 2", "%", 0.0, 100.0, 50.0),
     p("B Detune", "ct", -100.0, 100.0, 0.0),

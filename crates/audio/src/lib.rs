@@ -828,12 +828,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             gain: db_gain(value(1)),
         }),
         "meld" => Some(Voice::Meld {
-            a_type: value(0).round().clamp(0.0, 12.0) as u8,
+            a_type: value(0).round().clamp(0.0, 21.0) as u8,
             a_m1: value(1).clamp(0.0, 100.0),
             a_m2: value(2).clamp(0.0, 100.0),
             a_detune: value(3).clamp(-100.0, 100.0),
             a_gain: db_gain(value(4)),
-            b_type: value(5).round().clamp(0.0, 12.0) as u8,
+            b_type: value(5).round().clamp(0.0, 21.0) as u8,
             b_m1: value(6).clamp(0.0, 100.0),
             b_m2: value(7).clamp(0.0, 100.0),
             b_detune: value(8).clamp(-100.0, 100.0),
@@ -892,13 +892,35 @@ fn hash01(seed: u64) -> f64 {
     (splitmix64(seed) >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// One Meld macro-oscillator engine type (v2 subset of the manual's 24:
-/// 0 Basic Shapes morph, 1 Harmonic FM, 2 Sub, 3 Swarm, 4 Noise Loop, 5 Chip,
-/// 6 Square Sync, 7 Square 5th, 8 Shepard's Pi, 9 Bitgrunge, 10 Crackle,
-/// 11 Rain, 12 Bubble).
-fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8) -> f64 {
+/// One Meld macro-oscillator engine type (v3: 0 Basic Shapes morph,
+/// 1 Harmonic FM, 2 Sub, 3 Swarm, 4 Noise Loop, 5 Chip, 6 Square Sync,
+/// 7 Square 5th, 8 Shepard's Pi, 9 Bitgrunge, 10 Crackle, 11 Rain,
+/// 12 Bubble, 13 Dual Basic Shapes, 14 Noisy Shapes, 15 Fold Fm,
+/// 16 Squelch, 17 Simple Fm, 18 Tarp, 19 Extratone, 20 Filtered Noise,
+/// 21 Chord — every type named in manual §31.8.3; Swarm covers its four
+/// waveform variants with sine copies).
+fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -> f64 {
     let phase = TAU * freq * t;
     let frac = (freq * t).fract();
+    // Basic Shapes morph (sine -> triangle -> saw -> square by pos),
+    // evaluated at an arbitrary phase (used by Fold Fm's shaped carrier).
+    let basic_wave = |morph: f64, pulse: f64, ph: f64, fr: f64| -> f64 {
+        let tri = 2.0 * (2.0 * fr - 1.0).abs() - 1.0;
+        let saw = 2.0 * fr - 1.0;
+        let square = if fr < pulse.clamp(0.01, 0.99) {
+            1.0
+        } else {
+            -1.0
+        };
+        let waves = [ph.sin(), tri, saw, square];
+        let pos = (morph.clamp(0.0, 1.0) * 3.0).min(2.999);
+        let idx = pos.floor() as usize;
+        let f = pos - idx as f64;
+        waves[idx] * (1.0 - f) + waves[idx + 1] * f
+    };
+    let noise_at = |sample: i64| -> f64 {
+        hash01(((pitch as u64) << 32) | (sample as u64 ^ 0x9e37_u64)) * 2.0 - 1.0
+    };
     match kind {
         1 => {
             let ratio = 0.1 + (m2 as f64 / 100.0) * 3.9;
@@ -1028,20 +1050,106 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8) -> f64 {
             let env = (std::f64::consts::PI * p).sin();
             (TAU * freq * chirp * (p / density)).sin() * env
         }
+        13 => {
+            // Dual Basic Shapes: Shape morph + a detuned copy (Detune cents).
+            let detuned = freq * 2f64.powf((m2 as f64 / 100.0) * 50.0 / 1200.0);
+            let copy = basic_wave(
+                m1 as f64 / 100.0,
+                0.5,
+                TAU * detuned * t,
+                (detuned * t).fract(),
+            );
+            (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + copy) * 0.5
+        }
+        14 => {
+            // Noisy Shapes: Shape morph plus Rough noise distortion.
+            let idx = (t * sr).round() as i64;
+            basic_wave(m1 as f64 / 100.0, 0.5, phase, frac)
+                + noise_at(idx) * (m2 as f64 / 100.0) * 0.5
+        }
+        15 => {
+            // Fold Fm: FM whose carrier waveform is shaped by Shape (m2).
+            let index = (m1 as f64 / 100.0) * 10.0;
+            let mod_ph = phase + index * phase.sin();
+            let mfrac = (mod_ph / TAU).fract();
+            basic_wave(m2 as f64 / 100.0, 0.5, mod_ph, mfrac)
+        }
+        16 => {
+            // Squelch: FM with feedback-flavored extra phase term (v1
+            // stateless approximation of the manual's feedback FM).
+            let index = (m1 as f64 / 100.0) * 10.0;
+            let fb = (m2 as f64 / 100.0) * 3.0;
+            (phase + index * phase.sin() + fb * (phase * 0.5).sin()).sin()
+        }
+        17 => {
+            // Simple Fm: sine FM, gentler index/ratio ranges than Harmonic Fm.
+            let ratio = 0.5 + (m2 as f64 / 100.0) * 1.5;
+            let index = (m1 as f64 / 100.0) * 5.0;
+            (phase + index * (TAU * freq * ratio * t).sin()).sin()
+        }
+        18 => {
+            // Tarp: viscous smear — the sine through a one-pole lag whose
+            // time constant grows with Decay (analytic magnitude/phase),
+            // plus Tone-scaled grit noise.
+            let tau = 0.0005 * 50f64.powf(m1 as f64 / 100.0);
+            let w = TAU * freq * tau;
+            let mag = 1.0 / (1.0 + w * w).sqrt();
+            let lag = w.atan();
+            let idx = (t * sr).round() as i64;
+            mag * (phase - lag).sin() * (1.0 - (m2 as f64 / 100.0) * 0.3)
+                + noise_at(idx) * (m2 as f64 / 100.0) * 0.2
+        }
+        19 => {
+            // Extratone: pitch multiplier from Pitch macro with an
+            // exponential pitch envelope (Env Amount) at note start.
+            let mult = 2f64.powf((m1 as f64 - 50.0) / 25.0);
+            let env_amt = m2 as f64 / 100.0;
+            let extra_cycles = env_amt * 0.05 * (1.0 - (-t / 0.05).exp());
+            (TAU * freq * mult * (t + extra_cycles)).sin()
+        }
+        20 => {
+            // Filtered Noise: moving-average bandpass over hashed noise.
+            // Freq macro sets the short-window center (log 100 Hz..8 kHz),
+            // Width sets the long-window span.
+            let center = 100.0 * 80f64.powf(m1 as f64 / 100.0);
+            let short = ((sr / (center * 4.0)).round() as i64).clamp(1, 64);
+            let long = (short as f64 * (1.0 + (m2 as f64 / 100.0) * 8.0)) as i64;
+            let idx = (t * sr).round() as i64;
+            let avg = |from: i64, to: i64| -> f64 {
+                let mut sum = 0.0f64;
+                let mut n = 0.0f64;
+                for k in from..=to {
+                    sum += noise_at(idx + k);
+                    n += 1.0;
+                }
+                sum / n.max(1.0)
+            };
+            (avg(-short, short) - avg(-long, long)) * 4.0
+        }
+        21 => {
+            // Chord: four saws on a chord shape (Shape), rotated by Inversion.
+            let shapes: [[i32; 4]; 6] = [
+                [0, 4, 7, 12],
+                [0, 3, 7, 12],
+                [0, 4, 7, 11],
+                [0, 5, 7, 12],
+                [0, 3, 6, 12],
+                [0, 4, 8, 12],
+            ];
+            let shape_idx = ((m1 as f64 / 100.0) * 6.0).floor() as usize;
+            let chord = shapes[shape_idx.min(5)];
+            let rot = ((m2 as f64 / 100.0) * 4.0).floor() as usize;
+            let mut sum = 0.0;
+            for i in 0..4 {
+                let src = chord[(i + rot) % 4] + 12 * ((i + rot) / 4) as i32;
+                let f = freq * 2f64.powf(src as f64 / 12.0);
+                sum += 2.0 * (f * t).fract() - 1.0;
+            }
+            sum * 0.25
+        }
         _ => {
             // Basic Shapes: morph sine -> triangle -> saw -> square (pulse by m2).
-            let tri = 2.0 * (2.0 * frac - 1.0).abs() - 1.0;
-            let saw = 2.0 * frac - 1.0;
-            let square = if frac < (m2 as f64 / 100.0).clamp(0.01, 0.99) {
-                1.0
-            } else {
-                -1.0
-            };
-            let waves = [phase.sin(), tri, saw, square];
-            let pos = (m1 as f64 / 100.0 * 3.0).clamp(0.0, 2.999);
-            let idx = pos.floor() as usize;
-            let f = pos - idx as f64;
-            waves[idx] * (1.0 - f) + waves[idx + 1] * f
+            basic_wave(m1 as f64 / 100.0, m2 as f64 / 100.0, phase, frac)
         }
     }
 }
@@ -1519,8 +1627,8 @@ fn render_notes(
                     let fb = f_now
                         * 2f64
                             .powf((b_detune as f64 + b_lfo_detune as f64 * 50.0 * lfo_b) / 1200.0);
-                    let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch);
-                    let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch);
+                    let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch, sr);
+                    let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch, sr);
                     let filt_a = meld_filter(
                         a_ftype,
                         oa as f32,
@@ -3201,6 +3309,70 @@ mod tests {
             rms(&notch_on),
             rms(&plain69)
         );
+    }
+
+    #[test]
+    fn meld_oscillator_types_batch3_sound_and_differ() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |a_type: f32, a_m1: f32, a_m2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[0] = a_type;
+            state.values[1] = a_m1;
+            state.values[2] = a_m2;
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let sine = build(0.0, 0.0, 50.0);
+        let mut prev = sine.left.clone();
+        for (kind, m1, m2, name) in [
+            (13.0f32, 50.0f32, 50.0f32, "Dual Basic Shapes"),
+            (14.0, 50.0, 80.0, "Noisy Shapes"),
+            (15.0, 70.0, 50.0, "Fold Fm"),
+            (16.0, 60.0, 60.0, "Squelch"),
+            (17.0, 60.0, 50.0, "Simple Fm"),
+            (18.0, 20.0, 20.0, "Tarp"),
+            (19.0, 75.0, 80.0, "Extratone"),
+            (20.0, 50.0, 50.0, "Filtered Noise"),
+            (21.0, 0.0, 0.0, "Chord major"),
+            (21.0, 0.0, 50.0, "Chord inverted"),
+        ] {
+            let out = build(kind, m1, m2);
+            assert!(out.peak() > 0.02, "{name} silent: {}", out.peak());
+            assert!(out.left.iter().all(|x| x.is_finite()), "{name} not finite");
+            assert_ne!(out.left, prev, "{name} identical to previous type");
+            assert_ne!(out.left, sine.left, "{name} identical to plain sine");
+            prev = out.left.clone();
+        }
+        // Tarp with Decay (macro1) 100 smears the attack vs Decay 0.
+        let tarped = build(18.0, 100.0, 0.0);
+        let plain_tarp = build(18.0, 0.0, 0.0);
+        let early = |m: &Mixdown| m.left[..882].iter().fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(
+            early(&tarped) < early(&plain_tarp) * 0.6,
+            "tarp early {} plain {}",
+            early(&tarped),
+            early(&plain_tarp)
+        );
+        // Extratone pitch env: Env Amount 0 vs 100 buffers differ.
+        let env_off = build(19.0, 75.0, 0.0);
+        let env_on = build(19.0, 75.0, 100.0);
+        assert_ne!(env_off.left, env_on.left);
     }
 
     #[test]
