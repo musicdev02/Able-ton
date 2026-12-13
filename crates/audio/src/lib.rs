@@ -1685,10 +1685,14 @@ fn meld_osc(
             // stable at any feedback; fb=0 is plain sine FM. Amount
             // uses the same square curve as Harmonic/Fold FM
             // (index = 10*amt^2): endpoints 0/10 unchanged, Amt 50
-            // now index 2.5 instead of 5.
+            // now index 2.5 instead of 5. Feedback (m2) uses the same
+            // square curve scaled to 0..3: endpoints 0/3 unchanged,
+            // midpoint now 0.75 instead of 1.5, keeping mid-knob
+            // feedback in the stable bright regime for longer.
             let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let index = 10.0 * amt * amt;
-            let fb = (m2 as f64 / 100.0) * 3.0;
+            let fb_amt = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let fb = 3.0 * fb_amt * fb_amt;
             let y = (phase + index * phase.sin() + fb * *fb_state).sin();
             *fb_state = y;
             y
@@ -7487,6 +7491,80 @@ mod tests {
         );
         // Deterministic: same carried sequence twice is identical.
         assert_eq!(run_seq(50.0, 100.0, true), carried_fb);
+    }
+
+    #[test]
+    fn meld_squelch_feedback_curve_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        16,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let fund_mag = |v: &[f64]| -> f64 {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (i, y) in v.iter().enumerate() {
+                let ph = TAU * 440.0 * i as f64 / 44_100.0;
+                re += y * ph.cos();
+                im += y * ph.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / v.len() as f64
+        };
+        let hf_ratio = |v: &[f64]| -> f64 {
+            let rms = (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
+            let diff: f64 =
+                v.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f64>() / (v.len() - 1) as f64;
+            diff.sqrt() / rms.max(1e-9)
+        };
+
+        // Amount 0 isolates the feedback loop. Square Feedback curve:
+        // m2=25 -> fb 0.1875 (fundamental ~0.996, still 440 crossings/s)
+        // and m2=50 -> fb 0.75 (fundamental ~0.926, still 440/s);
+        // the previous linear fb=1.5 at the midpoint went chaotic
+        // (~9357 crossings/s, HF ratio ~1.34).
+        let fb25 = seq(0.0, 25.0, 44_100);
+        let c25 = crossings(&fb25);
+        assert!((430..450).contains(&c25), "squelch fb25 crossings {c25}");
+        let f25 = fund_mag(&fb25);
+        assert!((0.98..1.0).contains(&f25), "squelch fb25 fundamental {f25}");
+        assert!(
+            hf_ratio(&fb25) < 0.07,
+            "squelch fb25 hf {}",
+            hf_ratio(&fb25)
+        );
+
+        let fb50 = seq(0.0, 50.0, 44_100);
+        let c50 = crossings(&fb50);
+        assert!((430..450).contains(&c50), "squelch fb50 crossings {c50}");
+        let f50 = fund_mag(&fb50);
+        assert!(
+            (0.90..0.95).contains(&f50),
+            "squelch fb50 fundamental {f50}"
+        );
+        let hf50 = hf_ratio(&fb50);
+        assert!((0.07..0.09).contains(&hf50), "squelch fb50 hf {hf50}");
+
+        // Maximum feedback endpoint (fb=3) is unchanged: bounded but
+        // dense/bright, with far more crossings than the midpoint.
+        let fb100 = seq(0.0, 100.0, 44_100);
+        assert!(fb100.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert!(crossings(&fb100) > 4000, "squelch fb100 crossings");
+        assert_ne!(fb100, fb50);
+        assert_ne!(fb50, fb25);
     }
 
     #[test]
