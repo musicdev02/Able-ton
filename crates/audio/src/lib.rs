@@ -1307,8 +1307,11 @@ fn meld_osc(
             -1.0
         };
         let waves = [ph.sin(), tri, saw, square];
-        let pos = (morph.clamp(0.0, 1.0) * 3.0).min(2.999);
-        let idx = pos.floor() as usize;
+        // Clamp the segment index (not the position) so both morph
+        // endpoints are exact: pos 0 is pure sine and pos 3 blends
+        // fully into the square waveform.
+        let pos = (morph.clamp(0.0, 1.0) * 3.0).min(3.0);
+        let idx = (pos.floor() as usize).min(2);
         let f = pos - idx as f64;
         waves[idx] * (1.0 - f) + waves[idx + 1] * f
     };
@@ -1723,8 +1726,14 @@ fn meld_osc(
             sum * 0.25
         }
         _ => {
-            // Basic Shapes: morph sine -> triangle -> saw -> square (pulse by m2).
-            basic_wave(m1 as f64 / 100.0, m2 as f64 / 100.0, phase, frac)
+            // Basic Shapes: morph sine -> triangle -> saw -> square.
+            // Tone (m2) derives the square component's pulse width
+            // over an endpoint-safe 5%..95% range (50% at Tone 50,
+            // as before). At morph 0 the sine endpoint makes the
+            // pulse irrelevant; at morph 1 the now-exact square
+            // endpoint exposes the derived duty directly.
+            let pulse = 0.05 + 0.9 * (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            basic_wave(m1 as f64 / 100.0, pulse, phase, frac)
         }
     }
 }
@@ -8659,6 +8668,61 @@ mod tests {
     }
 
     #[test]
+    fn meld_basic_shapes_pulse_at_morph_extremes_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        0,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let duty =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+
+        // Sine morph extreme: Tone cannot affect the pure sine
+        // endpoint, so all Tone settings render the same waveform.
+        let sine0 = seq(0.0, 0.0, 4_410);
+        let sine50 = seq(0.0, 50.0, 4_410);
+        let sine100 = seq(0.0, 100.0, 4_410);
+        assert_eq!(sine0, sine50);
+        assert_eq!(sine50, sine100);
+        let sine_err = sine50
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(sine_err < 1e-12, "basic sine endpoint error {sine_err}");
+
+        // Square morph extreme: the exact endpoint exposes the
+        // Tone-derived 5%..95% pulse range directly.
+        for (tone, lo, hi) in [
+            (0.0, 0.04, 0.06),
+            (25.0, 0.26, 0.29),
+            (50.0, 0.48, 0.52),
+            (100.0, 0.94, 0.96),
+        ] {
+            let square = seq(100.0, tone, 44_100);
+            assert!(
+                square.iter().all(|y| y.abs() == 1.0),
+                "basic square endpoint must be exact at tone {tone}"
+            );
+            let d = duty(&square);
+            assert!((lo..hi).contains(&d), "basic square tone {tone} duty {d}");
+        }
+    }
+
+    #[test]
     fn meld_square_sync_duty_derivation_behaves() {
         let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
@@ -8747,17 +8811,18 @@ mod tests {
         let d_uni = duty(&uni);
         assert!((0.48..0.52).contains(&d_uni), "dual unison duty {d_uni}");
         // Full detune (m2=100, +50c): copy pulse narrows to 20%, so
-        // both-positive overlap drops well below the old 50%-duty
-        // copy's ~50% output duty (measured ~0.245 incl. morph tilt).
+        // both-positive overlap drops to ~10% (0.5 main duty x 0.2
+        // copy duty over drifting phases), well below the old
+        // 50%-duty copy's ~50% output duty.
         let det = seq(100.0, 100.0, 44_100);
         let d_det = duty(&det);
-        assert!((0.18..0.32).contains(&d_det), "dual detuned duty {d_det}");
+        assert!((0.08..0.14).contains(&d_det), "dual detuned duty {d_det}");
         assert_ne!(det, uni);
         assert!(det.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         // Negative full detune (m2=0) narrows identically (magnitude).
         let neg = seq(100.0, 0.0, 44_100);
         let d_neg = duty(&neg);
-        assert!((0.18..0.32).contains(&d_neg), "dual neg duty {d_neg}");
+        assert!((0.08..0.14).contains(&d_neg), "dual neg duty {d_neg}");
     }
 
     #[test]
