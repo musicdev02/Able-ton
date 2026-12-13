@@ -1701,15 +1701,17 @@ fn meld_osc(
             // Rough amount uses a square curve for finer low-end
             // control (endpoint 0.5 unchanged, midpoint now 0.125).
             // With Rough occupying m2 there is no free Tone macro, so
-            // the square component pulse derives from Shape morph
-            // (0.5 - 0.3*morph^2, as in Sub): irrelevant at the sine
-            // endpoint, 20% duty at the exact square endpoint.
+            // the square component pulse derives from the effective
+            // (square-curved) Shape morph (0.5 - 0.3*shaped^2, as in
+            // Sub/Dual): irrelevant at the sine endpoint, 20% duty at
+            // the exact square endpoint.
             let idx = (t * sr).round() as i64;
             let rough_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let rough = rough_raw * rough_raw * 0.5;
             let smooth_noise = (noise_at(idx) + noise_at(idx - 1)) * 0.5;
             let morph = (m1 as f64 / 100.0).clamp(0.0, 1.0);
-            let pulse = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
+            let shaped = morph * morph;
+            let pulse = (0.5 - 0.3 * shaped * shaped).clamp(0.05, 0.95);
             (basic_wave(morph, pulse, phase, frac) + smooth_noise * rough) / (1.0 + rough)
         }
         15 => {
@@ -9537,6 +9539,14 @@ mod tests {
         assert!(
             (0.17..0.23).contains(&d_square),
             "noisy square duty {d_square}"
+        );
+        // Effective-morph pulse: knob 90 (shaped 0.81) gives pulse
+        // ~0.303 instead of the raw-morph ~0.257, visible in duty.
+        let mid_high = seq(90.0, 0.0, 44_100);
+        let d_mid_high = duty(&mid_high);
+        assert!(
+            (0.28..0.32).contains(&d_mid_high),
+            "noisy shaped-morph duty {d_mid_high}"
         );
 
         // Rough still adds bounded noise at the square endpoint and
