@@ -1688,8 +1688,12 @@ fn meld_osc(
         17 => {
             // Simple Fm: sine FM, gentler index than Harmonic Fm and a
             // quantized ratio sweep over 0.5x..2x (see meld_simple_fm_ratio).
+            // Amount uses the same square curve as Harmonic Fm scaled
+            // to this range (index = 5*amt^2): endpoints 0 and 5 are
+            // unchanged, Amt 50 now sits at index 1.25 instead of 2.5.
             let ratio = meld_simple_fm_ratio(m2);
-            let index = (m1 as f64 / 100.0) * 5.0;
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let index = 5.0 * amt * amt;
             (phase + index * (TAU * freq * ratio * t).sin()).sin()
         }
         18 => {
@@ -7690,6 +7694,77 @@ mod tests {
         assert_ne!(at75.left, at50.left);
         assert!(at75.peak() > 0.02);
         assert!(at75.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn meld_simple_fm_amount_curve_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        17,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // Harmonic magnitude at ratio 1 (m2=50) over 440 cycles.
+        let mag_at = |v: &[f64], harmonic: f64| -> f64 {
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            for (i, y) in v.iter().enumerate() {
+                let ph = TAU * 440.0 * harmonic * i as f64 / 44_100.0;
+                re += y * ph.cos();
+                im += y * ph.sin();
+            }
+            2.0 * (re * re + im * im).sqrt() / v.len() as f64
+        };
+
+        // Amt 0: index 0, plain sine (endpoint unchanged).
+        let flat = seq(0.0, 50.0, 44_100);
+        let max_diff = flat
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-12, "simple amount0 identity {max_diff}");
+
+        // Square Amount curve: Amt 25 -> index 0.3125 (fundamental
+        // ~0.964; linear index 1.25 gave ~0.475). Amt 50's fundamental
+        // is non-monotonic in index (~0.475 at index 1.25 vs ~0.494
+        // at the old linear 2.5), so distinguish it by the second
+        // harmonic instead: ~0.548 at index 1.25 vs ~0.714 at 2.5.
+        let amt25 = seq(25.0, 50.0, 44_100);
+        let f25 = mag_at(&amt25, 1.0);
+        assert!(
+            (0.94..0.99).contains(&f25),
+            "simple amount25 fundamental {f25}"
+        );
+        let amt50 = seq(50.0, 50.0, 44_100);
+        let h50 = mag_at(&amt50, 2.0);
+        assert!(
+            (0.52..0.57).contains(&h50),
+            "simple amount50 second harmonic {h50}"
+        );
+
+        // Amt 100 keeps the previous maximum index 5 (fundamental
+        // ~0.224), sounds, and differs from the midpoint.
+        let amt100 = seq(100.0, 50.0, 44_100);
+        let f100 = mag_at(&amt100, 1.0);
+        assert!(
+            (0.20..0.25).contains(&f100),
+            "simple amount100 fundamental {f100}"
+        );
+        assert!(amt100.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(amt100, amt50);
     }
 
     #[test]
