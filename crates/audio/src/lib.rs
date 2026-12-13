@@ -1721,8 +1721,9 @@ fn meld_osc(
             // fold into [-1, 1]). At Amount 0 the fold is the identity
             // on [-1, 1] and Shape 0/sine is plain sine FM. Amount and
             // Shape occupy both macros, so the square component pulse
-            // derives from Shape morph (0.5 - 0.3*shape^2, as in Sub
-            // and Noisy Shapes) for both modulator and carrier. A
+            // derives from the effective (square-curved) Shape morph
+            // (0.5 - 0.3*shaped^2, as in Sub/Dual/Noisy Shapes) for
+            // both modulator and carrier. A
             // dedicated modulator-ratio macro does not exist in the
             // two-macro layout, so ratio stays 1.0 (recorded gap).
             // Amount uses the same square curve as Harmonic FM
@@ -1731,7 +1732,8 @@ fn meld_osc(
             let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let index = 10.0 * amt * amt;
             let shape = (m2 as f64 / 100.0).clamp(0.0, 1.0);
-            let pulse = (0.5 - 0.3 * shape * shape).clamp(0.05, 0.95);
+            let shaped = shape * shape;
+            let pulse = (0.5 - 0.3 * shaped * shaped).clamp(0.05, 0.95);
             let modulator = basic_wave(shape, pulse, phase, frac);
             let mod_ph = phase + index * modulator;
             let mfrac = (mod_ph / TAU).fract();
@@ -7765,6 +7767,15 @@ mod tests {
         assert!(
             (0.17..0.23).contains(&d_square),
             "fold square duty {d_square}"
+        );
+        // Effective-morph pulse: Shape 90 (shaped 0.81) gives pulse
+        // ~0.303 instead of the raw-morph ~0.257; at Amount 0 the
+        // identity fold exposes it directly in the carrier duty.
+        let mid_high = seq(0.0, 90.0, 44_100);
+        let d_mid_high = duty(&mid_high);
+        assert!(
+            (0.28..0.32).contains(&d_mid_high),
+            "fold shaped-morph duty {d_mid_high}"
         );
 
         // Full Amount at the square endpoint still folds into the
