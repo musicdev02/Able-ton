@@ -790,6 +790,12 @@ enum Voice {
         filter_scale_amt: f32,
         stack_n: u8,
         stack_spread: f32,
+        a_lfo_wave: u8,
+        b_lfo_wave: u8,
+        a_lfo2_wave: u8,
+        b_lfo2_wave: u8,
+        matrix_ab_dest: u8,
+        matrix_ba_dest: u8,
     },
 }
 
@@ -910,6 +916,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             filter_scale_amt: value(50).clamp(0.0, 100.0) / 100.0,
             stack_n: value(51).round().clamp(0.0, 3.0) as u8 + 1,
             stack_spread: value(52).clamp(0.0, 100.0) / 100.0,
+            a_lfo_wave: value(53).round().clamp(0.0, 5.0) as u8,
+            b_lfo_wave: value(54).round().clamp(0.0, 5.0) as u8,
+            a_lfo2_wave: value(55).round().clamp(0.0, 5.0) as u8,
+            b_lfo2_wave: value(56).round().clamp(0.0, 5.0) as u8,
+            matrix_ab_dest: value(57).round().clamp(0.0, 3.0) as u8,
+            matrix_ba_dest: value(58).round().clamp(0.0, 3.0) as u8,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -959,6 +971,34 @@ fn snap_freq(freq: f64, root: i32, amount: f64) -> f64 {
 
 fn hash01(seed: u64) -> f64 {
     (splitmix64(seed) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Meld LFO waveform (manual §31.8.5): 0 Sine (default, bit-identical to
+/// the v2 sine LFOs), 1 Triangle, 2 Square, 3 Ramp Up, 4 Ramp Down,
+/// 5 Random sample-and-hold (deterministic hash per cycle, per seed).
+/// Output in -1..=1; `t` is seconds into the note, `rate` in Hz.
+fn meld_lfo(kind: u8, rate: f64, t: f64, seed: u64) -> f64 {
+    match kind {
+        1 => {
+            // Triangle starting at 0 rising (like the sine): peak at 1/4.
+            let p = (rate * t).rem_euclid(1.0);
+            (TAU * p).sin().asin() * (2.0 / std::f64::consts::PI)
+        }
+        2 => {
+            if (rate * t).rem_euclid(1.0) < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        3 => 2.0 * (rate * t).rem_euclid(1.0) - 1.0,
+        4 => 1.0 - 2.0 * (rate * t).rem_euclid(1.0),
+        5 => {
+            let cycle = (rate * t).floor() as u64;
+            hash01(seed ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15)) * 2.0 - 1.0
+        }
+        _ => (TAU * rate * t).sin(),
+    }
 }
 
 /// One Meld macro-oscillator engine type (v3: 0 Basic Shapes morph,
@@ -1784,6 +1824,12 @@ fn render_notes(
                     filter_scale_amt,
                     stack_n,
                     stack_spread,
+                    a_lfo_wave,
+                    b_lfo_wave,
+                    a_lfo2_wave,
+                    b_lfo2_wave,
+                    matrix_ab_dest,
+                    matrix_ba_dest,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -1889,22 +1935,60 @@ fn render_notes(
                             adsr(t, b_atk, b_dec, b_sus, b_rel, b_mode),
                         )
                     };
-                    let lfo_a = (TAU * a_lfo_rate as f64 * t).sin();
-                    let lfo_b = (TAU * b_lfo_rate as f64 * t).sin();
-                    let lfo2_a = (TAU * a_lfo2_rate as f64 * t).sin();
-                    let lfo2_b = (TAU * b_lfo2_rate as f64 * t).sin();
+                    let seed_base = 0xA5A5_0000u64 ^ ((note.pitch as u64) << 8);
+                    let lfo_a = meld_lfo(a_lfo_wave, a_lfo_rate as f64, t, seed_base ^ 0xA1);
+                    let lfo_b = meld_lfo(b_lfo_wave, b_lfo_rate as f64, t, seed_base ^ 0xB2);
+                    let lfo2_a = meld_lfo(a_lfo2_wave, a_lfo2_rate as f64, t, seed_base ^ 0xA3);
+                    let lfo2_b = meld_lfo(b_lfo2_wave, b_lfo2_rate as f64, t, seed_base ^ 0xB4);
+                    // Matrix destinations (§31.8.6 v1): 0 Level (v2 default),
+                    // 1 Detune (+/-50c), 2 Cutoff (+/-1 octave), 3 Morph (+/-1).
+                    // A destination other than Level removes the level term.
+                    let m_ab_level = if matrix_ab_dest == 0 { matrix_ab } else { 0.0 };
+                    let m_ba_level = if matrix_ba_dest == 0 { matrix_ba } else { 0.0 };
+                    let a_det_x = if matrix_ba_dest == 1 {
+                        matrix_ba as f64 * 50.0 * lfo_b
+                    } else {
+                        0.0
+                    };
+                    let b_det_x = if matrix_ab_dest == 1 {
+                        matrix_ab as f64 * 50.0 * lfo_a
+                    } else {
+                        0.0
+                    };
+                    let a_cut_x = if matrix_ba_dest == 2 {
+                        2f64.powf(matrix_ba as f64 * lfo_b)
+                    } else {
+                        1.0
+                    };
+                    let b_cut_x = if matrix_ab_dest == 2 {
+                        2f64.powf(matrix_ab as f64 * lfo_a)
+                    } else {
+                        1.0
+                    };
+                    let a_morph_x = if matrix_ba_dest == 3 {
+                        (a_morph + matrix_ba * lfo_b as f32).clamp(0.0, 1.0)
+                    } else {
+                        a_morph
+                    };
+                    let b_morph_x = if matrix_ab_dest == 3 {
+                        (b_morph + matrix_ab * lfo_a as f32).clamp(0.0, 1.0)
+                    } else {
+                        b_morph
+                    };
                     let fa = f_now
                         * 2f64.powf(
                             (a_detune as f64
                                 + a_lfo_detune as f64 * 50.0 * lfo_a
-                                + a_lfo2_detune as f64 * 50.0 * lfo2_a)
+                                + a_lfo2_detune as f64 * 50.0 * lfo2_a
+                                + a_det_x)
                                 / 1200.0,
                         );
                     let fb = f_now
                         * 2f64.powf(
                             (b_detune as f64
                                 + b_lfo_detune as f64 * 50.0 * lfo_b
-                                + b_lfo2_detune as f64 * 50.0 * lfo2_b)
+                                + b_lfo2_detune as f64 * 50.0 * lfo2_b
+                                + b_det_x)
                                 / 1200.0,
                         );
                     // Scale awareness: snap scale-aware engine pitches
@@ -1942,11 +2026,13 @@ fn render_notes(
                     } else {
                         b_cutoff
                     };
+                    let a_cut_eff = a_cut_eff * a_cut_x as f32;
+                    let b_cut_eff = b_cut_eff * b_cut_x as f32;
                     let filt_a = meld_filter(
                         a_ftype,
                         oa as f32,
                         a_cut_eff,
-                        a_morph,
+                        a_morph_x,
                         a_fdrive,
                         sr,
                         t,
@@ -1962,7 +2048,7 @@ fn render_notes(
                         b_ftype,
                         ob as f32,
                         b_cut_eff,
-                        b_morph,
+                        b_morph_x,
                         b_fdrive,
                         sr,
                         t,
@@ -1979,14 +2065,14 @@ fn render_notes(
                         * (1.0
                             + a_lfo_level * lfo_a as f32
                             + a_lfo2_level * lfo2_a as f32
-                            + matrix_ba * lfo_b as f32)
+                            + m_ba_level * lfo_b as f32)
                             .max(0.0);
                     let level_b = b_gain
                         * eb
                         * (1.0
                             + b_lfo_level * lfo_b as f32
                             + b_lfo2_level * lfo2_b as f32
-                            + matrix_ab * lfo_a as f32)
+                            + m_ab_level * lfo_a as f32)
                             .max(0.0);
 
                     let mixed = filt_a * level_a + filt_b * level_b;
@@ -4060,6 +4146,118 @@ mod tests {
         let u1 = crossings(&unlatched.left[at(1.2)..at(1.4)]);
         assert!(l1 > u1 * 12 / 10, "latched {l1} unlatched {u1}");
         let _ = std::fs::remove_file(&tone_path);
+    }
+
+    #[test]
+    fn meld_lfo_waveforms_are_correct() {
+        // Sine (0): 0 at phase 0, peak at quarter period.
+        assert!((meld_lfo(0, 1.0, 0.0, 7) - 0.0).abs() < 1e-12);
+        assert!((meld_lfo(0, 1.0, 0.25, 7) - 1.0).abs() < 1e-12);
+        // Triangle (1): zero at 0, peak at quarter, trough at three-quarter.
+        assert!(meld_lfo(1, 1.0, 0.0, 7).abs() < 1e-12);
+        assert!((meld_lfo(1, 1.0, 0.25, 7) - 1.0).abs() < 1e-9);
+        assert!(meld_lfo(1, 1.0, 0.5, 7).abs() < 1e-9);
+        assert!((meld_lfo(1, 1.0, 0.75, 7) + 1.0).abs() < 1e-9);
+        // Square (2): +1 first half, -1 second half.
+        assert_eq!(meld_lfo(2, 1.0, 0.25, 7), 1.0);
+        assert_eq!(meld_lfo(2, 1.0, 0.75, 7), -1.0);
+        // Ramp up (3) / down (4).
+        assert!((meld_lfo(3, 1.0, 0.0, 7) + 1.0).abs() < 1e-12);
+        assert!((meld_lfo(3, 1.0, 0.5, 7)).abs() < 1e-12);
+        assert!((meld_lfo(4, 1.0, 0.0, 7) - 1.0).abs() < 1e-12);
+        assert!((meld_lfo(4, 1.0, 0.5, 7)).abs() < 1e-12);
+        // Random S&H (5): constant within a cycle, bounded, deterministic,
+        // and (for this seed) changes between cycles.
+        let v1 = meld_lfo(5, 10.0, 0.011, 99);
+        let v2 = meld_lfo(5, 10.0, 0.031, 99);
+        let v3 = meld_lfo(5, 10.0, 0.111, 99);
+        assert_eq!(v1, v2);
+        assert!((-1.0..=1.0).contains(&v1));
+        assert_ne!(v1, v3);
+        // Rate scales phase: 2 Hz at t=0.125 is a quarter period.
+        assert!((meld_lfo(0, 2.0, 0.125, 7) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn meld_lfo_waves_and_matrix_destinations_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[18] = 100.0;
+            state.values[22] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Wave 0 explicit == default (sine regression), other waves differ.
+        let plain = build(&[]);
+        let sine0 = build(&[(53, 0.0), (54, 0.0), (55, 0.0), (56, 0.0)]);
+        assert_eq!(plain.left, sine0.left);
+        let square = build(&[(25, 10.0), (26, 100.0), (53, 2.0), (9, -35.0)]);
+        let sine_lfo = build(&[(25, 10.0), (26, 100.0), (53, 0.0), (9, -35.0)]);
+        assert_ne!(square.left, sine_lfo.left);
+        // Square tremolo: first-half-of-cycle window louder than second half.
+        let c_sq = peak(&square, 0.22, 0.23);
+        let t_sq = peak(&square, 0.27, 0.28);
+        assert!(c_sq > t_sq * 1.5, "square crest {c_sq} trough {t_sq}");
+        // Random S&H detune: deterministic across renders, differs from sine.
+        let rnd1 = build(&[(25, 7.0), (27, 100.0), (53, 5.0), (9, -35.0)]);
+        let rnd2 = build(&[(25, 7.0), (27, 100.0), (53, 5.0), (9, -35.0)]);
+        assert_eq!(rnd1.left, rnd2.left);
+        let sine_det = build(&[(25, 7.0), (27, 100.0), (53, 0.0), (9, -35.0)]);
+        assert_ne!(rnd1.left, sine_det.left);
+        // Matrix destinations, B sounding alone (A level -35 dB).
+        let base_b = [(4usize, -35.0f32), (9, 0.0), (22, 100.0)];
+        let with = |extra: &[(usize, f32)]| {
+            let mut v: Vec<(usize, f32)> = base_b.to_vec();
+            v.extend_from_slice(extra);
+            build(&v)
+        };
+        let cal = |m: &Mixdown| m.left.iter().any(|x| x.abs() > 0.01);
+        let no_matrix = with(&[(31, 0.0)]);
+        assert!(cal(&no_matrix));
+        // Level (0): A-LFO tremolo on B.
+        let lvl = with(&[(25, 10.0), (31, 100.0), (57, 0.0)]);
+        assert_ne!(lvl.left, no_matrix.left);
+        // Detune (1): B wobbles in pitch, no level tremolo — distinct buffer.
+        let det = with(&[(25, 2.0), (31, 100.0), (57, 1.0)]);
+        assert_ne!(det.left, no_matrix.left);
+        assert_ne!(det.left, lvl.left);
+        // Cutoff (2): SVF on B at 300 Hz swept +/-1 octave by A's LFO.
+        let cut = with(&[(34, 1.0), (11, 300.0), (25, 2.0), (31, 100.0), (57, 2.0)]);
+        let cut_static = with(&[(34, 1.0), (11, 300.0), (31, 0.0), (57, 2.0)]);
+        assert_ne!(cut.left, cut_static.left);
+        // Morph (3): SVF morph swept by A's LFO.
+        let morph = with(&[(34, 1.0), (11, 800.0), (25, 2.0), (31, 100.0), (57, 3.0)]);
+        let morph_static = with(&[(34, 1.0), (11, 800.0), (31, 0.0), (57, 3.0)]);
+        assert_ne!(morph.left, morph_static.left);
+        assert_ne!(morph.left, cut.left);
+        // B->A destination works too (A sounding, B silent, B LFO detunes A).
+        let ba_det = build(&[(9, -35.0), (28, 2.0), (32, 100.0), (58, 1.0)]);
+        assert_ne!(ba_det.left, plain.left);
     }
 
     #[test]
