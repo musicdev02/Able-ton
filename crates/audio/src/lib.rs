@@ -1511,10 +1511,13 @@ fn meld_osc(
         20 => {
             // Filtered Noise: moving-average bandpass over hashed noise.
             // Freq macro sets the short-window center (log 100 Hz..8 kHz),
-            // Width sets the long-window span.
+            // Width sets the long-window span with a guaranteed minimum
+            // separation (long >= 1.5x short) so Width 0 is the narrowest
+            // band, not silence (previously long == short gave exactly 0).
             let center = 100.0 * 80f64.powf(m1 as f64 / 100.0);
             let short = ((sr / (center * 4.0)).round() as i64).clamp(1, 64);
-            let long = (short as f64 * (1.0 + (m2 as f64 / 100.0) * 8.0)) as i64;
+            let long = ((short as f64 * (1.5 + (m2 as f64 / 100.0) * 7.5)).round() as i64)
+                .clamp(short + 1, 4096);
             let idx = (t * sr).round() as i64;
             let avg = |from: i64, to: i64| -> f64 {
                 let mut sum = 0.0f64;
@@ -7515,6 +7518,65 @@ mod tests {
         assert!(bubble.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
         assert_eq!(bubble[0], 0.0);
         assert!(bubble[2000..].iter().any(|y| y.abs() > 0.05));
+    }
+
+    #[test]
+    fn meld_filtered_noise_and_chord_refinements_behave() {
+        let seq = |kind: u8, m1: f32, m2: f32, freq: f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        kind,
+                        m1,
+                        m2,
+                        freq,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // Filtered Noise at Width 0 is now the narrowest band, not
+        // silence (previously long == short gave exactly 0 output).
+        let narrow = seq(20, 50.0, 0.0, 440.0, 4410);
+        assert!(
+            rms(&narrow) > 0.01,
+            "filtered noise width0 rms {}",
+            rms(&narrow)
+        );
+        assert!(narrow.iter().all(|y| y.is_finite() && y.abs() <= 8.0));
+        // Center tracking: 8 kHz center crosses vastly more than the
+        // 100 Hz center over the same span.
+        let lo = seq(20, 0.0, 50.0, 440.0, 4410);
+        let hi = seq(20, 100.0, 50.0, 440.0, 4410);
+        assert!(
+            crossings(&hi) > crossings(&lo) * 3,
+            "filtered noise hi crossings {} lo {}",
+            crossings(&hi),
+            crossings(&lo)
+        );
+        // Chord inversion rotation: rot 4 (m2=100) transposes the whole
+        // chord up an octave — identical (within float tolerance) to
+        // root position played at double frequency. Rot 1 differs.
+        let rot4 = seq(21, 0.0, 100.0, 440.0, 4410);
+        let root_oct = seq(21, 0.0, 0.0, 880.0, 4410);
+        let max_diff = rot4
+            .iter()
+            .zip(root_oct.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-9, "chord rot4 vs octave max diff {max_diff}");
+        let rot1 = seq(21, 0.0, 25.0, 440.0, 4410);
+        let rot0 = seq(21, 0.0, 0.0, 440.0, 4410);
+        assert_ne!(rot1, rot0);
+        assert!(rot1.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
