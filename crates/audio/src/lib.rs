@@ -1503,8 +1503,13 @@ fn meld_osc(
             sum * 0.5
         }
         13 => {
-            // Dual Basic Shapes: Shape morph + a detuned copy (Detune cents).
-            let detuned = freq * 2f64.powf((m2 as f64 / 100.0) * 50.0 / 1200.0);
+            // Dual Basic Shapes: Shape morph + a detuned copy. Detune
+            // (m2) is bipolar around unison: knob 50 = 0 cents (both
+            // copies identical), 0 = -50 cents, 100 = +50 cents
+            // (previously one-sided 0..+50 with the default already
+            // detuned +25). Pulse stays at 50%: with Detune occupying
+            // m2 there is no free macro for Tone in this type.
+            let detuned = freq * 2f64.powf((m2 as f64 - 50.0) / 1200.0);
             let copy = basic_wave(
                 m1 as f64 / 100.0,
                 0.5,
@@ -7723,7 +7728,8 @@ mod tests {
         assert!(max_diff < 1e-9, "noisy-shapes clean identity {max_diff}");
         // Dual Basic Shapes at Detune 0: both copies identical, so the
         // average is exactly the single Basic sine at Shape 0.
-        let dual_flat = seq(13, 0.0, 0.0, 440.0, 44_100.0, 4410);
+        // Detune is bipolar around unison: knob 50 = 0 cents.
+        let dual_flat = seq(13, 0.0, 50.0, 440.0, 44_100.0, 4410);
         let sine_seq: Vec<f64> = (0..4410)
             .map(|i| (TAU * 440.0 * i as f64 / 44_100.0).sin())
             .collect();
@@ -7735,6 +7741,12 @@ mod tests {
         assert!(dual_max_diff < 1e-9, "dual flat max diff {dual_max_diff}");
         let dual_detuned = seq(13, 0.0, 100.0, 440.0, 44_100.0, 4410);
         assert_ne!(dual_detuned, dual_flat);
+        // -50 cents (knob 0) beats the other way: differs from both
+        // unison and +50 cents, still bounded.
+        let dual_neg = seq(13, 0.0, 0.0, 440.0, 44_100.0, 4410);
+        assert_ne!(dual_neg, dual_flat);
+        assert_ne!(dual_neg, dual_detuned);
+        assert!(dual_neg.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
     }
 
     #[test]
