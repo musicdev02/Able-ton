@@ -13,18 +13,18 @@ manual's description of each control.
 | # | Device | Panel state | Parameter catalog | Tag |
 |---|---|---|---|---|
 | 1 | Analog | stub | §1c (manual §31.1) | documented |
-| 2 | Collision | stub | not started | documented |
+| 2 | Collision | stub | §1i (manual §31.2) | documented |
 | 3 | Drift | stub | §1d (manual §31.3) | documented |
 | 4 | Drum Rack | stub | not started | documented |
-| 5 | Electric | stub | not started | documented |
+| 5 | Electric | stub | §1j (manual §31.5) | documented |
 | 6 | External Instrument | stub | not started | documented |
-| 7 | Impulse | stub | not started | documented |
+| 7 | Impulse | stub | §1k (manual §31.7) | documented |
 | 8 | Instrument Rack | stub | not started | documented |
 | 9 | Meld | v94: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank (17 types incl. 32-mode Plate/Membrane resonator banks, modes 9–32 generated — see unknown #8; per-type Macro2: Q/feedback/damp/rate/threshold/tilt) + ADSR (Trigger/Loop/AD Loop modes, slope curves) + modulation envelopes (Initial/Peak/Final with Trigger/Loop/AD Loop modes and slopes; cross-engine and own-engine matrix targets) + LFO1 named waveforms (Wander/Alternate/Euclid/Pulsate) and serial FX slots (slew/lag → soft clip/fold/rectify) + refined osc macros (7-voice Swarm, Chip Tone/Rate sample-hold, endpoint-exact Basic Shapes morph (square Shape curve, quadratic-ease Tone pulse 5%..95%), true phase-reset Square Sync, normalized Sub, shaped-modulator wavefolding Fold Fm (effective-morph pulse, square Amount curve), true-feedback Squelch (square Amount + Feedback curves), quantized-ratio Harmonic/Simple Fm (square Harmonic/Simple Amount curves), stateful Tarp lag (square Tone grit curve), square-curve Extratone Env Amount, log Density + density-derived decay for Crackle, spacing-adaptive Rain overlap (log Rate + Tone sweeps), square-Spread Bubble envelopes (log Density sweep), overlapping Crackle/Rain/Bubble droplets, minimum-width Filtered Noise (square Width curve, reachable 100 Hz endpoint), log-swept crossfading pitched Noise-Loop grains (square Amount fade), bit-crushing Bitgrunge (log Freq sweep + fractional Mult blend + depth-derived sub pulses), quadratic-ease timer-quantized Chip Tone, square morph curve + morph-derived Sub pulse, normalized Noisy Shapes (effective-morph pulse, square Rough curve), square-Octaves/Rate/LFO-coupling span-matched Shepard's Pi, direction-fixed Bitgrunge subs, log pitch-morphing Square 5th (quadratic-ease endpoint-safe P Width), quantized-ratio Square Sync (multiplier-derived osc1 + ratio-derived osc2 duty), bipolar Dual detune, smoothed Noisy Shapes noise, LFO-tracked Swarm wobble (square Amount + spacing curves, quadratic spacing-coupled depth, square spacing-shaped voice weights, effective-morph Dual main/copy pulses) and Shepard bell (width from Octaves and LFO depth), square-curve crossfading Chord shapes + fractional Inversion) + 2 LFOs each (6 waveforms incl. random S&H) + matrix (Level/Detune/Cutoff/Morph destinations; LFO + mod-env + per-note Velocity/Pitch/Random sources), scale awareness (engine snap + resonator filter snap), stacked voices with spread and per-voice filters/envelopes/phase, Mono/Poly voice management (2–12 voices, oldest-voice steal, Mono Legato), key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | stub | §1e (manual §31.9) | documented |
 | 11 | Sampler | stub | §1h (manual §31.10) | documented |
 | 12 | Simpler | stub | §1g (manual §31.11, inferred) | documented |
-| 13 | Tension | stub | not started | documented |
+| 13 | Tension | stub | §1l (manual §31.12) | documented |
 | 14 | Wavetable | stub | §1f (manual §31.13) | documented |
 
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
@@ -184,6 +184,61 @@ until re-read.
 | Filter/Global | Volume envelope (A, D, S, R, Loop, Time, Repeat), Pan, Pan < Rnd, Time, Time < Key, Voices, R | Voices up to 32 | Amp envelope, pan, envelope time scale, polyphony | documented |
 | Modulation | Aux envelope A/B destinations, LFO 1–3 Type, Rate, Freq, Beats, Attack, Retrigger, Offset | LFO: Sine, Square, Triangle, Saw down, Saw up, S&H; 0.01–30 Hz | Modulation sources | documented |
 | MIDI | Key, Velocity, Release Velocity, Aftertouch, Mod Wheel, Foot Controller, Pitch Bend → two destinations each; PB range | 0–24 st | Controller routing | inferred |
+
+## 1i. Collision parameter catalog (manual §31.2, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | Mallet, Noise, Resonator 1/2 | — | Two excitors feed two stereo resonators; Structure sets how the resonators connect; no sound with both excitors or both resonators off | documented |
+| Mallet | Mallet, Volume, Stiffness, Noise, Color | on/off; ranges not stated | Strike level, hardness (harder = shorter, brighter impact), impact-noise amount, noise colour (higher drops lows) | documented |
+| Noise | Noise, filter type, Freq, Res, Volume, Env Amt, A/D/S/R | LP, HP, BP, LP+HP | Filtered white noise with its own filter envelope | documented |
+| Resonator | Resonance Type | Beam, Marimba, String, Membrane, Plate, Pipe, Tube | Physical object modelled; Marimba is a Beam with marimba partial tuning | documented |
+| Resonator | Quality, Decay, Material / Radius, Ratio, Brightness, Inharm, Opening, Hit, Rnd, Note Off, Pos. L/R | Eco–High; Opening and Note Off in %; others not stated | Partial count, damping, frequency-dependent damping (low = lows ring, high = highs ring), size ratio (Membrane/Plate), high-partial level, partial stretch, pipe opening, strike point, its randomness, how much key-up mutes, listening points | documented |
+| Tuning | Tune, Fine, Key, Pitch Env, Time | semitones; Fine ±50 ct; Key 100% = equal temperament | Coarse/fine pitch, key tracking, start-pitch glide | documented |
+| Mixer | Gain, Pan, Bleed | not stated | Resonator level, position, dry excitor mixed in | documented |
+| LFO | LFO 1/2, wave, Offs., Retrigger, two destinations, Rate, Amount | sine, square, triangle, saw up, saw down, two noise types | Modulation sources | documented |
+| MIDI/MPE | Pitch Bend, Mod Wheel, Pressure, Slide; Key, Vel | two destinations each | Controller routing | documented |
+| Global | Voices, Retrig., Structure, Volume | Structure "1 > 2" or "1 + 2" | Polyphony, same-note voice reuse, serial or parallel resonators, output | documented |
+
+## 1j. Electric parameter catalog (manual §31.5, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | Hammer → Fork (Tine, Tone) → Pickup; Damper on release | — | Hammer strikes a tine bar coupled to a tuned tone bar; a magnetic pickup reads the fork; key-up applies a damper | documented |
+| Hammer | Stiffness, Force, Noise (Pitch, Decay, Key) | not stated | Brightness of strike, impact strength, impact noise colour, length and key scaling | documented |
+| Fork | Tine Color, Tine Decay, Tone (Decay), Release | not stated | Partial balance of the tine, held decay, tone-bar resonance, decay after key-up | documented |
+| Pickup | Symmetry, Distance, Type R / W, Input, Output | Symmetry 50% = centred and brightest | Pickup height, distance (closer = more drive), electro-dynamic or electro-static, drive into pickup, level | documented |
+| Damper | Tone, Level, Att/Rel | Att/Rel -100..100 | Damper hardness, noise amount, at attack, release or both | documented |
+| Global | Volume, Voices, Semi, Detune, Stretch, Pitch Bend, Note PB | Detune ±50 ct; Stretch 0% = equal temperament | Output, polyphony, tuning, stretch tuning, bend ranges | documented |
+
+## 1k. Impulse parameter catalog (manual §31.7, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Slots | eight sample slots | slot 1 on C3, then the white and black keys up to C4 | Drum sampler; changes apply at the next note | documented |
+| Slots | Link (slot 8) | on/off | Slots 7 and 8 cut each other (open/closed hat) | documented |
+| Sample | Start, Transp, Stretch | Start 0–100 ms; Transp ±48 st; Stretch -100..100% (modes A, B) | Playback start, per-slot pitch, time stretch | documented |
+| Filter | type, Frequency, Resonance | types not listed | Per-slot filter | documented |
+| Saturator | Saturator, Drive | on/off | Per-slot saturation | documented |
+| Envelope | Decay, Trigger / Gate | Decay up to 10 s | Trigger decays from note-on; Gate holds until key-up then decays | documented |
+| Output | Pan, Volume | not stated | Per-slot position and level (velocity and random modulation) | documented |
+| Global | Volume, Transp, Time | not stated | Output, transpose all slots, scale all stretch and decay times | documented |
+
+## 1l. Tension parameter catalog (manual §31.12, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | Exciter → String (Damper, Termination) → Pickup → Filter → Body | — | Physical string model; each section but String switches off | documented |
+| Exciter | Exciter Type | Bow, Hammer, Hammer (bouncing), Plectrum | Sustained friction, single strike, bouncing strike, pluck | documented |
+| Exciter | Force, Friction, Mass, Stiffness, Protrusion, Velocity, Position, Fix. Pos, Damping | Position 0% = termination, 50% = middle | Per-type contact controls and contact point | documented |
+| Damper | Damper, Mass, Stiffness, Velocity, Gated, Position, Damping | on/off | Mutes the string, gated on key-up or always on | documented |
+| String | Decay, Ratio, Inharm, Damping, Key | not stated | Decay time, release-vs-onset decay, partial stretch, high-partial loss, key scaling | documented |
+| Vibrato | Vibrato, Delay, Attack, Rate, Amount, Mod, Error | not stated | Pitch LFO with fade-in and randomness | documented |
+| Termination | Finger Mass, Finger Stiff, Fret Stiff | not stated | Fret/finger model | documented |
+| Pickup | Position | 0% = termination | Where the string is read | documented |
+| Body | Body Type, Body Size, Decay, Str/Body, Low Cut, High Cut, Volume | Size XS–XL | Instrument body resonance and dry/body balance | inferred |
+| Filter | type, Freq, Res, envelope (ADSR), LFO | LP/BP/notch/HP 2nd or 4th order, formant | Filter between string and body | inferred |
+| Keyboard | Octave, Semi, Detune, Voices, Stretch, Error, Priority; Portamento; Unison 2/4 | Detune ±50 ct | Tuning, polyphony, glide, stacked voices | inferred |
 
 ## 2. Audio effects (named in chapter 29)
 
