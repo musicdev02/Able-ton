@@ -1416,7 +1416,11 @@ fn meld_osc(
                 grain_val(g, x) * (1.0 - w) + grain_val(g + 1.0, x - hop) * w
             };
             let per_sample = noise_at((t * sr).round() as i64);
-            let fade = m1 as f64 / 100.0;
+            // Amount uses a square fade curve for finer low-end
+            // control: endpoints 0/1 unchanged, Amt 50 now mixes
+            // 25% raw noise instead of 50%.
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let fade = amt * amt;
             stepped * (1.0 - fade) + per_sample * fade
         }
         5 => {
@@ -9307,6 +9311,57 @@ mod tests {
         // Center voice dominates in both cases.
         assert!(voice_amp(&at25, 0.0) > voice_amp(&at25, 75.0));
         assert!(voice_amp(&at50, 0.0) > voice_amp(&at50, 150.0));
+    }
+
+    #[test]
+    fn meld_noise_loop_amount_curve_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        4,
+                        m1,
+                        50.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // Endpoints are the pure components: Amount 0 = grain loop,
+        // Amount 100 = raw per-sample noise. Intermediate amounts
+        // must be the square-curve blend of those exact buffers.
+        let grains = seq(0.0, 4410);
+        let raw = seq(100.0, 4410);
+        for (amt, fade) in [(25.0f32, 0.0625f64), (50.0, 0.25)] {
+            let v = seq(amt, 4410);
+            let max_diff = v
+                .iter()
+                .zip(grains.iter().zip(raw.iter()))
+                .map(|(y, (g, r))| (y - (g * (1.0 - fade) + r * fade)).abs())
+                .fold(0.0f64, f64::max);
+            assert!(
+                max_diff < 1e-12,
+                "noise loop amount {amt} square blend diff {max_diff}"
+            );
+            assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        }
+        // The old linear midpoint blend (50% raw) is clearly different.
+        let mid = seq(50.0, 4410);
+        let lin_diff = mid
+            .iter()
+            .zip(grains.iter().zip(raw.iter()))
+            .map(|(y, (g, r))| (y - (g * 0.5 + r * 0.5)).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            lin_diff > 0.05,
+            "noise loop linear midpoint diff {lin_diff}"
+        );
     }
 
     #[test]
