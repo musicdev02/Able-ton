@@ -1521,11 +1521,13 @@ fn meld_osc(
         14 => {
             // Noisy Shapes: Shape morph plus Rough noise distortion,
             // normalized by (1 + rough*0.5) so the sum stays bounded
-            // by 1 at full Rough (previously reached 1.5).
+            // by 1 at full Rough (previously reached 1.5). The noise is
+            // smoothed with a 2-sample average (less aliasing harshness
+            // than raw per-sample hash noise); Rough 0 is unchanged.
             let idx = (t * sr).round() as i64;
             let rough = (m2 as f64 / 100.0) * 0.5;
-            (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + noise_at(idx) * rough)
-                / (1.0 + rough)
+            let smooth_noise = (noise_at(idx) + noise_at(idx - 1)) * 0.5;
+            (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + smooth_noise * rough) / (1.0 + rough)
         }
         15 => {
             // Fold Fm: FM (Amount/m1) at modulator ratio 1 whose
@@ -8047,6 +8049,68 @@ mod tests {
             (0.98..0.995).contains(&pos_frac_w),
             "wide duty {pos_frac_w}"
         );
+    }
+
+    #[test]
+    fn meld_noisy_shapes_smoothing_behaves() {
+        let mut state = 0.0f64;
+        let seq: Vec<f64> = (0..4410)
+            .map(|i| {
+                meld_osc(
+                    14,
+                    0.0,
+                    100.0,
+                    440.0,
+                    i as f64 / 44_100.0,
+                    69,
+                    44_100.0,
+                    &mut state,
+                )
+            })
+            .collect();
+        // Bounded by the normalization.
+        assert!(seq.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Isolate the noise component (sine shape at Rough 100:
+        // wave contribution is sin/1.5) and measure its smoothness:
+        // 2-sample averaging roughly halves successive-difference RMS
+        // vs raw white hash noise (~0.27 expected unsmoothed here).
+        let noise_comp: Vec<f64> = seq
+            .iter()
+            .enumerate()
+            .map(|(i, y)| y - (TAU * 440.0 * i as f64 / 44_100.0).sin() / 1.5)
+            .collect();
+        let diff_rms = (noise_comp
+            .windows(2)
+            .map(|w| (w[1] - w[0]).powi(2))
+            .sum::<f64>()
+            / (noise_comp.len() - 1) as f64)
+            .sqrt();
+        assert!(
+            (0.05..0.2).contains(&diff_rms),
+            "smoothed noise diff rms {diff_rms}"
+        );
+        // Rough 0 is still a plain sine (smoothing term vanishes).
+        let mut state2 = 0.0f64;
+        let clean: Vec<f64> = (0..4410)
+            .map(|i| {
+                meld_osc(
+                    14,
+                    0.0,
+                    0.0,
+                    440.0,
+                    i as f64 / 44_100.0,
+                    69,
+                    44_100.0,
+                    &mut state2,
+                )
+            })
+            .collect();
+        let max_diff = clean
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-9, "rough0 identity {max_diff}");
     }
 
     #[test]
