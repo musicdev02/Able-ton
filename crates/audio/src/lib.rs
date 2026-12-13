@@ -1533,10 +1533,15 @@ fn meld_osc(
         }
         10 => {
             // Crackle: sparse decaying pops; Density sets pops/sec,
-            // Intensity level. Pops ring with a fixed 8 ms decay and
-            // overlap analytically (sum over the last 4 pops, scaled
-            // by 0.5), so density no longer changes pop width.
+            // Intensity level. Pop decay follows event spacing at
+            // dense settings: tau = min(8 ms, 0.2/density), clamped
+            // to at least 3 ms. Low/mid densities retain the fixed
+            // 8 ms decay; dense pops shorten toward one fifth of
+            // their spacing instead of overlapping into a wash.
+            // Pops overlap analytically (sum over the last 4 pops,
+            // scaled by 0.5).
             let density = 1.0 + (m1 as f64 / 100.0) * 49.0;
+            let tau = (0.2 / density).clamp(0.003, 0.008);
             let cur = (t * density).floor() as i64;
             let mut sum = 0.0;
             for e in (cur - 3)..=cur {
@@ -1545,7 +1550,7 @@ fn meld_osc(
                 }
                 let age = t - e as f64 / density;
                 let h = hash01(((pitch as u64) << 32) | e as u64);
-                sum += (h * 2.0 - 1.0) * (-age / 0.008).exp();
+                sum += (h * 2.0 - 1.0) * (-age / tau).exp();
             }
             sum * 0.5 * (m2 as f64 / 100.0)
         }
@@ -7753,6 +7758,51 @@ mod tests {
     }
 
     #[test]
+    fn meld_crackle_density_derived_decay_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        10,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // Isolate the t=0 pop before the next event (even at density
+        // 50 the next pop is 20 ms away) and measure its envelope
+        // 8 ms later. Sparse/mid densities keep tau=8 ms, so the
+        // ratio is exp(-1) ~ 0.368.
+        let sparse = seq(0.0, 100.0, 4410);
+        let mid = seq(50.0, 100.0, 4410);
+        let sample8 = (0.008f64 * 44_100.0).round() as usize;
+        for (name, v) in [("sparse", &sparse), ("mid", &mid)] {
+            assert!(v[0].abs() > 0.2, "{name} pop attack {}", v[0]);
+            let ratio = v[sample8].abs() / v[0].abs();
+            assert!((0.32..0.42).contains(&ratio), "{name} decay ratio {ratio}");
+        }
+        // Maximum density (50 pops/s) shortens tau to 0.2/50 = 4 ms,
+        // so the same 8 ms ratio drops to exp(-2) ~ 0.135.
+        let dense = seq(100.0, 100.0, 4410);
+        assert!(dense[0].abs() > 0.2, "dense pop attack {}", dense[0]);
+        let dense_ratio = dense[sample8].abs() / dense[0].abs();
+        assert!(
+            (0.10..0.17).contains(&dense_ratio),
+            "dense decay ratio {dense_ratio}"
+        );
+        assert_ne!(dense, sparse);
+        assert!(dense.iter().all(|y| y.is_finite()));
+    }
+
+    #[test]
     fn meld_crackle_rain_bubble_overlap_behaves() {
         let seq = |kind: u8, m1: f32, m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
@@ -7775,7 +7825,7 @@ mod tests {
         // Crackle at Intensity 0 is exactly silent.
         let silent = seq(10, 50.0, 0.0, 4410);
         assert!(silent.iter().all(|y| *y == 0.0));
-        // Crackle pops decay in fixed time regardless of density:
+        // At sparse density the pop decay is the capped 8 ms value:
         // a pop at t=0 (density 1) is essentially gone by 60 ms.
         let crackle = seq(10, 0.0, 100.0, 4410);
         assert!(crackle[0].abs() > 0.2, "pop attack {}", crackle[0]);
