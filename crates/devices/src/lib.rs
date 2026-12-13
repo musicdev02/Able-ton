@@ -58,6 +58,7 @@ pub const RACK_PARAMS: &[ParamSpec] = &[
     p("Volume", "dB", -35.0, 6.0, 0.0),
     p("Round Robin", "", 0.0, 1.0, 0.0),
     p("RR Slice Beats", "beats", 0.25, 4.0, 1.0),
+    p("RR Trigger", "", 0.0, 1.0, 0.0),
 ];
 
 pub const UTILITY_PARAMS: &[ParamSpec] = &[
@@ -1221,6 +1222,7 @@ pub struct Processor {
     roar_comp_env: f32,
     roar_comp_gain: f32,
     tempo_bpm: f32,
+    rr_note_times: Vec<f64>,
     roar_lfo1_smooth_state: f32,
     roar_lfo2_smooth_state: f32,
     st_cap_pos: usize,
@@ -1266,6 +1268,7 @@ impl Processor {
             roar_comp_env: 0.0,
             roar_comp_gain: 1.0,
             tempo_bpm: 120.0,
+            rr_note_times: Vec::new(),
             roar_lfo1_smooth_state: 0.0,
             roar_lfo2_smooth_state: 0.0,
             st_cap_pos: 0,
@@ -1292,6 +1295,15 @@ impl Processor {
         self.tempo_bpm = bpm.clamp(20.0, 300.0);
         for device in &mut self.chain {
             device.set_tempo(bpm);
+        }
+    }
+
+    /// Supply note-onset times (seconds, sorted) for note-triggered
+    /// audio-rack Round Robin segment boundaries.
+    pub fn set_note_times(&mut self, times: Vec<f64>) {
+        self.rr_note_times = times;
+        for device in &mut self.chain {
+            device.set_note_times(self.rr_note_times.clone());
         }
     }
 
@@ -1374,17 +1386,38 @@ impl Processor {
     }
 
     fn rack(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        // Audio-effect rack Round Robin (Live 13 row 11, v1 time-sliced
-        // semantics): with RR on, successive slices of RR Slice Beats
-        // (at the host tempo) are processed by successive chain devices
-        // alone, cycling. Note-triggered audio-rack cycling would need
-        // note events inside block processing and remains a gap. The
+        // Audio-effect rack Round Robin (Live 13 row 11): with RR on,
+        // successive segments are processed by successive chain devices
+        // alone, cycling. Trigger mode Notes (values[3]) segments at
+        // note onsets supplied via set_note_times (the audio renderer
+        // collects them from the track's MIDI clips); otherwise
+        // successive slices of RR Slice Beats at the host tempo. The
         // Instrument Rack shares this fn but keeps serial behavior
         // here (its RR is voice selection in the audio renderer).
         let rr_on = self.id == "rack"
             && self.values.get(1).copied().unwrap_or(0.0) > 0.5
             && self.chain.len() >= 2;
-        if rr_on {
+        let rr_notes =
+            self.values.get(3).copied().unwrap_or(0.0) > 0.5 && !self.rr_note_times.is_empty();
+        if rr_on && rr_notes {
+            let chain_len = self.chain.len();
+            let mut bounds: Vec<usize> = vec![0];
+            for t in &self.rr_note_times {
+                let f = (t * sample_rate as f64).round() as usize;
+                if f > 0 && f < frames && bounds.last() != Some(&f) {
+                    bounds.push(f);
+                }
+            }
+            bounds.push(frames);
+            for (seg_idx, window) in bounds.windows(2).enumerate() {
+                let (start, end) = (window[0], window[1]);
+                if end <= start {
+                    continue;
+                }
+                let device = &mut self.chain[seg_idx % chain_len];
+                device.process(&mut left[start..end], &mut right[start..end], sample_rate);
+            }
+        } else if rr_on {
             let beats = self.values.get(2).copied().unwrap_or(1.0).clamp(0.25, 4.0);
             let slice_frames = (((beats * 60.0 / self.tempo_bpm.max(1.0)) * sample_rate as f32)
                 .round() as usize)
@@ -4598,6 +4631,50 @@ mod tests {
             rms(&slow[66_150..88_200]),
             rms(&slow[22_050..39_690])
         );
+    }
+
+    #[test]
+    fn audio_rack_round_robin_note_triggered_cycles() {
+        // Chain: Utility -20 dB (quiet) -> Utility 0 dB (loud), RR on
+        // with Note trigger: segments between onsets alternate devices.
+        let build = |trigger_notes: bool, with_times: bool| {
+            let mut state = default_state("rack").unwrap();
+            state.values[1] = 1.0;
+            state.values[3] = if trigger_notes { 1.0 } else { 0.0 };
+            for gain in [-20.0f32, 0.0] {
+                let mut u = default_state("utility").unwrap();
+                u.values[0] = gain;
+                state.chain.push(u);
+            }
+            let mut p = Processor::new(&state).unwrap();
+            if with_times {
+                p.set_note_times(vec![0.25, 0.5, 0.75]);
+            }
+            let tone = sine(44_100, 440.0, 44_100);
+            let (mut l, mut r) = (tone.clone(), tone.clone());
+            p.process(&mut l, &mut r, 44_100);
+            l
+        };
+        let rms =
+            |v: &[f32]| -> f32 { (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt() };
+        let at = |sec: f64| (sec * 44_100.0) as usize;
+        let noted = build(true, true);
+        let seg0 = rms(&noted[at(0.05)..at(0.2)]);
+        let seg1 = rms(&noted[at(0.3)..at(0.45)]);
+        let seg2 = rms(&noted[at(0.55)..at(0.7)]);
+        let seg3 = rms(&noted[at(0.8)..at(0.95)]);
+        assert!(seg0 < 0.05, "seg0 quiet {seg0}");
+        assert!(seg1 > seg0 * 3.0, "seg1 loud {seg1} vs {seg0}");
+        assert!(seg2 < seg1 * 0.34, "seg2 quiet {seg2} vs {seg1}");
+        assert!(seg3 > seg2 * 3.0, "seg3 loud {seg3} vs {seg2}");
+        // Note trigger with no onsets supplied falls back to time
+        // slices (1 beat at default 120 bpm = 0.5 s): first half quiet.
+        let fallback = build(true, false);
+        assert!(rms(&fallback[at(0.05)..at(0.2)]) < 0.05);
+        assert!(rms(&fallback[at(0.55)..at(0.7)]) > rms(&fallback[at(0.05)..at(0.2)]) * 3.0);
+        // Time-slice mode (trigger off) ignores supplied onsets.
+        let sliced = build(false, true);
+        assert_eq!(sliced, fallback);
     }
 
     #[test]

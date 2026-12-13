@@ -507,6 +507,22 @@ fn process_track_corr(
             continue;
         };
         processor.set_tempo(tempo as f32);
+        if device.id == "rack"
+            && device.values.get(1).copied().unwrap_or(0.0) > 0.5
+            && device.values.get(3).copied().unwrap_or(0.0) > 0.5
+        {
+            // Note-triggered audio-rack RR: segment boundaries are
+            // this track's MIDI note onsets (step clips excluded in v1).
+            let mut onsets: Vec<f64> = track
+                .clips
+                .iter()
+                .filter(|c| c.kind == ableton_model::ClipKind::Midi)
+                .flat_map(|c| c.notes.iter().map(move |n| (c.start + n.start).max(0.0)))
+                .collect();
+            onsets.sort_by(|a, b| a.total_cmp(b));
+            onsets.dedup_by(|a, b| (*a - *b).abs() < 0.001);
+            processor.set_note_times(onsets);
+        }
         if device.id == "autoshift" {
             if let Some(notes) = correction {
                 processor.set_correction(notes.to_vec());
@@ -7791,6 +7807,57 @@ mod tests {
         let clamped = meld_svf_stable_f(1.51, 0.6);
         assert!(clamped * clamped + 2.0 * clamped * 0.6 <= 3.61);
         assert!(meld_svf_stable_f(1.8, 0.02) <= 1.8);
+    }
+
+    #[test]
+    fn audio_rack_note_round_robin_cycles_in_render() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |trigger: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Notes", 4.0).unwrap();
+            for start in [0.0f64, 0.25, 0.5, 0.75] {
+                set.add_note(
+                    clip,
+                    Note {
+                        pitch: 69,
+                        start,
+                        duration: 0.2,
+                        velocity: 127,
+                    },
+                )
+                .unwrap();
+            }
+            let mut rack = default_state("rack").unwrap();
+            rack.values[1] = 1.0;
+            rack.values[3] = trigger;
+            for gain in [-20.0f32, 0.0] {
+                let mut u = default_state("utility").unwrap();
+                u.values[0] = gain;
+                rack.chain.push(u);
+            }
+            set.add_device(track, rack).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        // Note-triggered: segments between note onsets alternate the
+        // -20 dB and 0 dB utilities.
+        let noted = build(1.0);
+        let n0 = rms(&noted, 0.05, 0.2);
+        let n1 = rms(&noted, 0.3, 0.45);
+        let n2 = rms(&noted, 0.55, 0.7);
+        assert!(n1 > n0 * 3.0, "note seg1 loud {n1} vs seg0 {n0}");
+        assert!(n2 < n1 * 0.34, "note seg2 quiet {n2} vs {n1}");
+        // Time-sliced (trigger off): first half-second is device 0.
+        let sliced = build(0.0);
+        assert_ne!(sliced.left, noted.left);
+        assert!(rms(&sliced, 0.3, 0.45) < n0 * 1.5);
     }
 
     #[test]
