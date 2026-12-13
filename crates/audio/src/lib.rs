@@ -472,7 +472,7 @@ fn process_clap_device(device: &ableton_model::DeviceState, plugin_id: &str, mix
 
 /// Apply pan, volume automation and the device chain to a stereo mix.
 pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
-    process_track_corr(track, mix, sample_rate, None, 120.0);
+    process_track_corr(track, mix, sample_rate, None, 120.0, &[]);
 }
 
 fn process_track_corr(
@@ -481,6 +481,7 @@ fn process_track_corr(
     sample_rate: u32,
     correction: Option<&[(f64, f64, f64, f64)]>,
     tempo: f64,
+    tempo_points: &[ableton_model::TempoPoint],
 ) {
     let frames = mix.frames();
     let volume_lane = track.automation.iter().find(|l| l.target == "volume");
@@ -512,13 +513,27 @@ fn process_track_corr(
             && device.values.get(3).copied().unwrap_or(0.0) > 0.5
         {
             // Note-triggered audio-rack RR: segment boundaries are
-            // this track's MIDI note onsets (step clips excluded in v1).
+            // this track's note onsets — MIDI clip notes plus audible
+            // step-clip events (tempo-map aware, repeats counted,
+            // chance-muted steps excluded) via the shared step_events.
             let mut onsets: Vec<f64> = track
                 .clips
                 .iter()
                 .filter(|c| c.kind == ableton_model::ClipKind::Midi)
                 .flat_map(|c| c.notes.iter().map(move |n| (c.start + n.start).max(0.0)))
                 .collect();
+            for c in track
+                .clips
+                .iter()
+                .filter(|c| c.kind == ableton_model::ClipKind::Step)
+            {
+                for e in step_events(c, tempo, tempo_points) {
+                    let chunk = e.gate_sec / e.repeats.max(1) as f64;
+                    for r in 0..e.repeats {
+                        onsets.push(e.start_sec + r as f64 * chunk);
+                    }
+                }
+            }
             onsets.sort_by(|a, b| a.total_cmp(b));
             onsets.dedup_by(|a, b| (*a - *b).abs() < 0.001);
             processor.set_note_times(onsets);
@@ -645,12 +660,26 @@ fn render_track_map(
                     }
                 }
             }
-            process_track_corr(track, &mut mix, sample_rate, correction, tempo);
+            process_track_corr(
+                track,
+                &mut mix,
+                sample_rate,
+                correction,
+                tempo,
+                tempo_points,
+            );
         }
         return mix;
     }
     mix = render_clips_map(track, frames, sample_rate, tempo, tempo_points);
-    process_track_corr(track, &mut mix, sample_rate, correction, tempo);
+    process_track_corr(
+        track,
+        &mut mix,
+        sample_rate,
+        correction,
+        tempo,
+        tempo_points,
+    );
     mix
 }
 
@@ -3158,23 +3187,27 @@ struct StepRender<'a> {
     robin: Option<&'a [Voice]>,
 }
 
-/// Render a step-sequencer clip: one step per sixteenth, following the
-/// tempo map (each playback position uses the tempo in effect at its beat),
-/// honouring gate, repeat, swing, reverse order and seeded chance rolls.
-fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
-    let StepRender {
-        frames,
-        sample_rate,
-        base_tempo,
-        tempo_points,
-        gain,
-        voice,
-        robin,
-    } = *ctx;
+/// One audible step-sequencer event: pitch, absolute start (seconds,
+/// tempo map + swing/shift/groove applied), velocity, gate seconds
+/// and repeat count. Shared by step rendering and by note-triggered
+/// audio-rack Round Robin onset collection.
+struct StepEvent {
+    pitch: u8,
+    start_sec: f64,
+    velocity: u8,
+    gate_sec: f64,
+    repeats: usize,
+}
+
+fn step_events(
+    clip: &Clip,
+    base_tempo: f64,
+    tempo_points: &[ableton_model::TempoPoint],
+) -> Vec<StepEvent> {
+    let mut events = Vec::new();
     if clip.steps.is_empty() || base_tempo <= 0.0 {
-        return;
+        return events;
     }
-    let sr = sample_rate as f64;
     let count = clip.steps.len();
     let rate = if clip.step_rate > 0.0 {
         clip.step_rate
@@ -3183,20 +3216,10 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
     };
     let step_sec_at =
         |position: usize| 15.0 / tempo_at(base_tempo, tempo_points, position as f64 * 0.25) / rate;
-    // Cumulative start offset of each playback position under the tempo map.
     let mut cum_sec = vec![0.0f64; count];
     for position in 1..count {
         cum_sec[position] = cum_sec[position - 1] + step_sec_at(position - 1);
     }
-    // First pass: audible step events (chance applied) in seconds.
-    struct StepEvent {
-        pitch: u8,
-        start_sec: f64,
-        velocity: u8,
-        gate_sec: f64,
-        repeats: usize,
-    }
-    let mut events: Vec<StepEvent> = Vec::new();
     for (position, &cum_position) in cum_sec.iter().enumerate() {
         let index = if clip.step_reverse {
             count - 1 - position
@@ -3233,6 +3256,27 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
             repeats: step.repeat.clamp(1, 16) as usize,
         });
     }
+    events
+}
+
+/// Render a step-sequencer clip: one step per sixteenth, following the
+/// tempo map (each playback position uses the tempo in effect at its beat),
+/// honouring gate, repeat, swing, reverse order and seeded chance rolls.
+fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
+    let StepRender {
+        frames,
+        sample_rate,
+        base_tempo,
+        tempo_points,
+        gain,
+        voice,
+        robin,
+    } = *ctx;
+    if clip.steps.is_empty() || base_tempo <= 0.0 {
+        return;
+    }
+    let sr = sample_rate as f64;
+    let events = step_events(clip, base_tempo, tempo_points);
     // Round Robin (Live 13 row 11): with rack voices, hand the events
     // to render_notes as ordinary notes (full voice rendering, cycling
     // by chronological rank, repeats counting as successive hits).
@@ -7858,6 +7902,65 @@ mod tests {
         let sliced = build(0.0);
         assert_ne!(sliced.left, noted.left);
         assert!(rms(&sliced, 0.3, 0.45) < n0 * 1.5);
+    }
+
+    #[test]
+    fn audio_rack_note_round_robin_cycles_step_clip_onsets() {
+        use ableton_devices::default_state;
+        use ableton_model::{Step, TrackKind};
+        let build = |first_chance: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_step_clip(track, "Seq", 8).unwrap();
+            for step_index in 0..8usize {
+                set.set_step(
+                    clip,
+                    step_index,
+                    Step {
+                        pitch: Some(36),
+                        velocity: 127,
+                        gate: 0.9,
+                        repeat: 1,
+                        chance: if step_index == 0 { first_chance } else { 1.0 },
+                        shift_beats: 0.0,
+                    },
+                )
+                .unwrap();
+            }
+            let mut rack = default_state("rack").unwrap();
+            rack.values[1] = 1.0;
+            rack.values[3] = 1.0;
+            for gain in [-20.0f32, 0.0] {
+                let mut u = default_state("utility").unwrap();
+                u.values[0] = gain;
+                rack.chain.push(u);
+            }
+            set.add_device(track, rack).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        // Steps are 125 ms at 120 BPM. Segments between step onsets
+        // alternate the -20 dB and 0 dB utilities.
+        let on = build(1.0);
+        let s0 = rms(&on, 0.04, 0.08);
+        let s1 = rms(&on, 0.165, 0.205);
+        let s2 = rms(&on, 0.29, 0.33);
+        assert!(s1 > s0 * 3.0, "step seg1 loud {s1} seg0 {s0}");
+        assert!(s2 < s1 * 0.34, "step seg2 quiet {s2} seg1 {s1}");
+        // Chance-muted first step emits no onset and consumes no
+        // voice: step 1 is on the quiet device, step 2 on the loud one.
+        let muted = build(0.0);
+        let m1 = rms(&muted, 0.165, 0.205);
+        let m2 = rms(&muted, 0.29, 0.33);
+        assert!(
+            m2 > m1 * 3.0,
+            "muted-first step2 loud {m2} step1 quiet {m1}"
+        );
     }
 
     #[test]

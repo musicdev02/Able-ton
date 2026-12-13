@@ -1400,22 +1400,27 @@ impl Processor {
         let rr_notes =
             self.values.get(3).copied().unwrap_or(0.0) > 0.5 && !self.rr_note_times.is_empty();
         if rr_on && rr_notes {
+            // Counting starts at the first onset (like instrument-RR
+            // rank): audio before it runs through chain device 0
+            // without consuming a cycle position.
             let chain_len = self.chain.len();
-            let mut bounds: Vec<usize> = vec![0];
-            for t in &self.rr_note_times {
-                let f = (t * sample_rate as f64).round() as usize;
-                if f > 0 && f < frames && bounds.last() != Some(&f) {
-                    bounds.push(f);
+            let mut bounds: Vec<usize> = self
+                .rr_note_times
+                .iter()
+                .map(|t| (t * sample_rate as f64).round() as usize)
+                .filter(|&f| f < frames)
+                .collect();
+            bounds.sort_unstable();
+            bounds.dedup();
+            if let Some(&first) = bounds.first() {
+                if first > 0 {
+                    self.chain[0].process(&mut left[..first], &mut right[..first], sample_rate);
                 }
-            }
-            bounds.push(frames);
-            for (seg_idx, window) in bounds.windows(2).enumerate() {
-                let (start, end) = (window[0], window[1]);
-                if end <= start {
-                    continue;
+                for (seg_idx, &start) in bounds.iter().enumerate() {
+                    let end = bounds.get(seg_idx + 1).copied().unwrap_or(frames);
+                    let device = &mut self.chain[seg_idx % chain_len];
+                    device.process(&mut left[start..end], &mut right[start..end], sample_rate);
                 }
-                let device = &mut self.chain[seg_idx % chain_len];
-                device.process(&mut left[start..end], &mut right[start..end], sample_rate);
             }
         } else if rr_on {
             let beats = self.values.get(2).copied().unwrap_or(1.0).clamp(0.25, 4.0);
@@ -4663,10 +4668,12 @@ mod tests {
         let seg1 = rms(&noted[at(0.3)..at(0.45)]);
         let seg2 = rms(&noted[at(0.55)..at(0.7)]);
         let seg3 = rms(&noted[at(0.8)..at(0.95)]);
+        // Counting starts at the first onset: pre-roll and the first
+        // onset segment both run device 0 (quiet), then alternation.
         assert!(seg0 < 0.05, "seg0 quiet {seg0}");
-        assert!(seg1 > seg0 * 3.0, "seg1 loud {seg1} vs {seg0}");
-        assert!(seg2 < seg1 * 0.34, "seg2 quiet {seg2} vs {seg1}");
-        assert!(seg3 > seg2 * 3.0, "seg3 loud {seg3} vs {seg2}");
+        assert!(seg1 < 0.05, "seg1 first-onset quiet {seg1}");
+        assert!(seg2 > seg1 * 3.0, "seg2 loud {seg2} vs {seg1}");
+        assert!(seg3 < seg2 * 0.34, "seg3 quiet {seg3} vs {seg2}");
         // Note trigger with no onsets supplied falls back to time
         // slices (1 beat at default 120 bpm = 0.5 s): first half quiet.
         let fallback = build(true, false);
