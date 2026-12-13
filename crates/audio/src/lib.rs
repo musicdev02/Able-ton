@@ -469,7 +469,7 @@ fn process_clap_device(device: &ableton_model::DeviceState, plugin_id: &str, mix
 
 /// Apply pan, volume automation and the device chain to a stereo mix.
 pub fn process_track(track: &Track, mix: &mut Mixdown, sample_rate: u32) {
-    process_track_corr(track, mix, sample_rate, None);
+    process_track_corr(track, mix, sample_rate, None, 120.0);
 }
 
 fn process_track_corr(
@@ -477,6 +477,7 @@ fn process_track_corr(
     mix: &mut Mixdown,
     sample_rate: u32,
     correction: Option<&[(f64, f64, f64, f64)]>,
+    tempo: f64,
 ) {
     let frames = mix.frames();
     let volume_lane = track.automation.iter().find(|l| l.target == "volume");
@@ -502,6 +503,7 @@ fn process_track_corr(
         let Some(mut processor) = Processor::new(device) else {
             continue;
         };
+        processor.set_tempo(tempo as f32);
         if device.id == "autoshift" {
             if let Some(notes) = correction {
                 processor.set_correction(notes.to_vec());
@@ -624,12 +626,12 @@ fn render_track_map(
                     }
                 }
             }
-            process_track_corr(track, &mut mix, sample_rate, correction);
+            process_track_corr(track, &mut mix, sample_rate, correction, tempo);
         }
         return mix;
     }
     mix = render_clips_map(track, frames, sample_rate, tempo, tempo_points);
-    process_track_corr(track, &mut mix, sample_rate, correction);
+    process_track_corr(track, &mut mix, sample_rate, correction, tempo);
     mix
 }
 
@@ -4738,6 +4740,39 @@ mod tests {
         // Random->A Amount at the same note changes A (destination 0).
         let rand_a = build(69, 127, 0.0, &[(9, -35.0), (78, 100.0), (58, 0.0)]);
         assert_ne!(rand_a.left, vel_a_off.left);
+    }
+
+    #[test]
+    fn roar_synced_lfo_follows_the_set_tempo_in_render() {
+        use ableton_devices::default_state;
+        let tone_path = write_tone_fixture("ableton-roar-sync.wav", 2.0);
+        let build = |tempo: f64, synced: bool, free_rate: f32| {
+            let mut set = LiveSet::new();
+            set.set_tempo(tempo).unwrap();
+            let audio = set.state().tracks[0].id;
+            let clip = set.add_clip(audio, "Tone", 2.0).unwrap();
+            set.set_clip_source(clip, Some(tone_path.to_string_lossy().to_string()))
+                .unwrap();
+            set.set_clip_warp(clip, 120.0).unwrap();
+            let mut state = default_state("roar").unwrap();
+            state.values[11] = free_rate;
+            state.values[12] = 100.0;
+            state.values[5] = 100.0;
+            if synced {
+                state.values[33] = 1.0;
+                state.values[34] = 2.0;
+            }
+            set.add_device(audio, state).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        // At 60 bpm synced 1/4 notes = 1 Hz, bit-identical to free 1 Hz.
+        let synced60 = build(60.0, true, 9.0);
+        let free1 = build(60.0, false, 1.0);
+        assert_eq!(synced60.left, free1.left);
+        // At 120 bpm the same synced setting runs at 2 Hz and differs.
+        let synced120 = build(120.0, true, 9.0);
+        assert_ne!(synced120.left, synced60.left);
+        let _ = std::fs::remove_file(&tone_path);
     }
 
     #[test]

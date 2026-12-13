@@ -495,6 +495,10 @@ pub const ROAR_PARAMS: &[ParamSpec] = &[
     p("Comp Attack", "ms", 0.1, 100.0, 10.0),
     p("Comp Release", "ms", 10.0, 1000.0, 100.0),
     p("Comp Makeup", "dB", 0.0, 24.0, 0.0),
+    p("LFO1 Sync", "", 0.0, 1.0, 0.0),
+    p("LFO1 Sync Rate", "", 0.0, 7.0, 2.0),
+    p("LFO2 Sync", "", 0.0, 1.0, 0.0),
+    p("LFO2 Sync Rate", "", 0.0, 7.0, 2.0),
 ];
 
 pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
@@ -963,6 +967,14 @@ fn db_to_gain(db: f32) -> f32 {
 
 /// Roar LFO waveforms (manual §29.33.3): 0 Sine, 1 Triangle, 2 Square,
 /// 3 Ramp Up, 4 Ramp Down. Phase is in cycles (0..1 wraps).
+/// Roar synced-LFO rate table (v1): Sync Rate index -> beats per LFO
+/// cycle (0 = 1 bar in 4/4, 1 = 1/2, 2 = 1/4, 3 = 1/8, 4 = 1/16,
+/// 5 = 1/32, 6 = dotted 1/8, 7 = triplet 1/8). Hz = (bpm/60) / beats.
+fn roar_sync_hz(tempo_bpm: f32, index: u8) -> f32 {
+    let beats = [4.0f32, 2.0, 1.0, 0.5, 0.25, 0.125, 0.75, 1.0 / 3.0][(index as usize).min(7)];
+    (tempo_bpm / 60.0) / beats
+}
+
 fn roar_lfo_wave(kind: u8, phase: f32) -> f32 {
     let p = phase.rem_euclid(1.0);
     match kind {
@@ -1148,6 +1160,7 @@ pub struct Processor {
     roar_filt: [[[f32; 4]; 2]; 2],
     roar_comp_env: f32,
     roar_comp_gain: f32,
+    tempo_bpm: f32,
     st_cap_pos: usize,
     st_loop_pos: usize,
     st_have: bool,
@@ -1190,6 +1203,7 @@ impl Processor {
             roar_filt: [[[0.0; 4]; 2]; 2],
             roar_comp_env: 0.0,
             roar_comp_gain: 1.0,
+            tempo_bpm: 120.0,
             st_cap_pos: 0,
             st_loop_pos: 0,
             st_have: false,
@@ -1206,6 +1220,15 @@ impl Processor {
 
     pub fn id(&self) -> &'static str {
         self.id
+    }
+
+    /// Set the host tempo (bpm) used by tempo-synced modulation such as
+    /// Roar's synced LFOs. Propagates into rack chains.
+    pub fn set_tempo(&mut self, bpm: f32) {
+        self.tempo_bpm = bpm.clamp(20.0, 300.0);
+        for device in &mut self.chain {
+            device.set_tempo(bpm);
+        }
     }
 
     /// Supply MIDI correction notes (start, end, midi, velocity) for
@@ -2348,6 +2371,35 @@ impl Processor {
             .unwrap_or(1000.0)
             .clamp(20.0, 18000.0);
         let f2_q = self.values.get(26).copied().unwrap_or(1.0).clamp(0.5, 10.0);
+        // Tempo-synced LFO rates (§29.33.3 v1): when Sync is on, the
+        // free Rate knob is replaced by the subdivision table at the
+        // current host tempo (default 120 bpm until set_tempo is called).
+        let lfo1_rate = if self.values.get(33).copied().unwrap_or(0.0) > 0.5 {
+            roar_sync_hz(
+                self.tempo_bpm,
+                self.values
+                    .get(34)
+                    .copied()
+                    .unwrap_or(2.0)
+                    .round()
+                    .clamp(0.0, 7.0) as u8,
+            )
+        } else {
+            lfo1_rate
+        };
+        let lfo2_rate = if self.values.get(35).copied().unwrap_or(0.0) > 0.5 {
+            roar_sync_hz(
+                self.tempo_bpm,
+                self.values
+                    .get(36)
+                    .copied()
+                    .unwrap_or(2.0)
+                    .round()
+                    .clamp(0.0, 7.0) as u8,
+            )
+        } else {
+            lfo2_rate
+        };
         let bias_raw = (self.values.get(3).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0);
         let mut mod_amt = vec![0.0f32; frames];
         let mut mod_bias = vec![0.0f32; frames];
@@ -4207,6 +4259,76 @@ mod tests {
             rms(&lifted[20_000..]),
             rms(&dry[20_000..])
         );
+    }
+
+    #[test]
+    fn roar_tempo_synced_lfo_rates_behave() {
+        // Subdivision table at 120 bpm: 1 bar = 0.5 Hz, 1/4 = 2 Hz,
+        // 1/16 = 8 Hz.
+        assert!((roar_sync_hz(120.0, 0) - 0.5).abs() < 1e-6);
+        assert!((roar_sync_hz(120.0, 2) - 2.0).abs() < 1e-6);
+        assert!((roar_sync_hz(120.0, 4) - 8.0).abs() < 1e-6);
+        assert!((roar_sync_hz(60.0, 2) - 1.0).abs() < 1e-6);
+        let tone = sine(44_100, 440.0, 44_100);
+        // Synced 1/4 at the default 120 bpm is exactly free 2 Hz.
+        let synced = run(
+            "roar",
+            &[(11, 9.0), (12, 100.0), (33, 1.0), (34, 2.0), (5, 100.0)],
+            &tone,
+        );
+        let free = run("roar", &[(11, 2.0), (12, 100.0), (5, 100.0)], &tone);
+        assert_eq!(synced, free);
+        // Sync off: the sync-rate knob is ignored (free rate rules).
+        let off = run(
+            "roar",
+            &[(11, 2.0), (12, 100.0), (33, 0.0), (34, 0.0), (5, 100.0)],
+            &tone,
+        );
+        assert_eq!(off, free);
+        // At 60 bpm the same synced setting runs at 1 Hz: equals free
+        // 1 Hz, and differs from the 120 bpm synced render.
+        let render_at = |bpm: f32, synced_on: bool, free_rate: f32| {
+            let mut state = default_state("roar").unwrap();
+            for (i, v) in [
+                (11usize, if synced_on { 9.0 } else { free_rate }),
+                (12, 100.0),
+                (33, if synced_on { 1.0 } else { 0.0 }),
+                (34, 2.0),
+                (5, 100.0),
+            ] {
+                state.values[i] = v;
+            }
+            let mut p = Processor::new(&state).unwrap();
+            p.set_tempo(bpm);
+            let mut l = tone.clone();
+            let mut r = tone.clone();
+            p.process(&mut l, &mut r, 44_100);
+            l
+        };
+        assert_eq!(render_at(60.0, true, 0.0), render_at(60.0, false, 1.0));
+        assert_eq!(render_at(120.0, true, 0.0), render_at(120.0, false, 2.0));
+        assert_ne!(render_at(60.0, true, 0.0), render_at(120.0, true, 0.0));
+        // LFO2 synced 1/2 notes (index 1) at 120 bpm = free 1 Hz on LFO2.
+        let synced2 = run(
+            "roar",
+            &[(14, 9.0), (15, 100.0), (35, 1.0), (36, 1.0), (5, 100.0)],
+            &tone,
+        );
+        let free2 = run("roar", &[(14, 1.0), (15, 100.0), (5, 100.0)], &tone);
+        assert_eq!(synced2, free2);
+        // Dotted/triplet indices produce rates with no free equivalent
+        // needed here: they differ from the straight 1/8 synced render.
+        let dotted = run(
+            "roar",
+            &[(12, 100.0), (33, 1.0), (34, 6.0), (5, 100.0)],
+            &tone,
+        );
+        let straight = run(
+            "roar",
+            &[(12, 100.0), (33, 1.0), (34, 3.0), (5, 100.0)],
+            &tone,
+        );
+        assert_ne!(dotted, straight);
     }
 
     #[test]
