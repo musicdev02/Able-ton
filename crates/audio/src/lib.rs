@@ -1874,11 +1874,18 @@ fn meld_osc(
         _ => {
             // Basic Shapes: morph sine -> triangle -> saw -> square.
             // Tone (m2) derives the square component's pulse width
-            // over an endpoint-safe 5%..95% range (50% at Tone 50,
-            // as before). At morph 0 the sine endpoint makes the
-            // pulse irrelevant; at morph 1 the now-exact square
-            // endpoint exposes the derived duty directly.
-            let pulse = 0.05 + 0.9 * (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            // over an endpoint-safe 5%..95% range through a piecewise
+            // quadratic ease (50% at Tone 50, as before; Tone 25 now
+            // ~16.3% instead of linear ~27.5%). At morph 0 the sine
+            // endpoint makes the pulse irrelevant; at morph 1 the
+            // now-exact square endpoint exposes the derived duty.
+            let tone = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let shaped_tone = if tone < 0.5 {
+                2.0 * tone * tone
+            } else {
+                1.0 - 2.0 * (1.0 - tone) * (1.0 - tone)
+            };
+            let pulse = 0.05 + 0.9 * shaped_tone;
             basic_wave(m1 as f64 / 100.0, pulse, phase, frac)
         }
     }
@@ -10565,10 +10572,12 @@ mod tests {
         assert!(sine_err < 1e-12, "basic sine endpoint error {sine_err}");
 
         // Square morph extreme: the exact endpoint exposes the
-        // Tone-derived 5%..95% pulse range directly.
+        // Tone-derived 5%..95% pulse range directly, with the
+        // quadratic-ease Tone curve (25 -> ~16.3% instead of linear
+        // ~27.5%; center preserved).
         for (tone, lo, hi) in [
             (0.0, 0.04, 0.06),
-            (25.0, 0.26, 0.29),
+            (25.0, 0.15, 0.18),
             (50.0, 0.48, 0.52),
             (100.0, 0.94, 0.96),
         ] {
