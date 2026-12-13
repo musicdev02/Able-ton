@@ -1381,18 +1381,20 @@ fn meld_osc(
             (sq1 + sq2) * 0.5
         }
         7 => {
-            // Square 5th: pulse-width square morphed toward a perfect fifth
-            // above by 5th Amt; P Width sets the pulse width of both.
-            let width = (m2 as f64 / 100.0).clamp(0.02, 0.98);
+            // Square 5th: a single pulse-width square whose pitch morphs
+            // from the root to a perfect fifth above by 5th Amt (m1),
+            // rather than two free-running squares crossfaded (which
+            // beat against each other at intermediate amounts). P Width
+            // (m2) spans 1%..99% duty. At Amt 0 this is the plain pulse
+            // square; at Amt 100 the pure fifth above.
+            let width = (m2 as f64 / 100.0).clamp(0.01, 0.99);
             let amt = m1 as f64 / 100.0;
-            let sq = |f: f64| {
-                if (f * t).fract() < width {
-                    1.0
-                } else {
-                    -1.0
-                }
-            };
-            sq(freq) * (1.0 - amt) + sq(freq * 1.5) * amt
+            let f = freq * (1.0 + amt * 0.5);
+            if (f * t).fract() < width {
+                1.0
+            } else {
+                -1.0
+            }
         }
         8 => {
             // Shepard's Pi: octave-spaced components under a moving bell.
@@ -7960,6 +7962,61 @@ mod tests {
         assert!(
             m2 > m1 * 3.0,
             "muted-first step2 loud {m2} step1 quiet {m1}"
+        );
+    }
+
+    #[test]
+    fn meld_square_5th_pitch_morph_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        7,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Amt 0 = plain 50% pulse square at the root frequency.
+        let root = seq(0.0, 50.0, 4410);
+        let expect: Vec<f64> = (0..4410)
+            .map(|i| {
+                if (440.0 * i as f64 / 44_100.0).fract() < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                }
+            })
+            .collect();
+        assert_eq!(root, expect);
+        // Amt 100 = pure fifth above (1.5x crossings), Amt 50 sits
+        // between (1.25x) — a continuous pitch morph, no beating pair.
+        let fifth = seq(100.0, 50.0, 4410);
+        let mid = seq(50.0, 50.0, 4410);
+        let (c0, c50, c100) = (crossings(&root), crossings(&mid), crossings(&fifth));
+        assert!(c100 > c0 * 14 / 10, "fifth crossings {c100} root {c0}");
+        assert!(
+            c50 > c0 * 11 / 10 && c50 < c100,
+            "mid crossings {c50} root {c0} fifth {c100}"
+        );
+        // Width endpoints: m2=0 pins duty near 1% positive, m2=100
+        // near 99% positive over a long span.
+        let narrow = seq(0.0, 0.0, 44_100);
+        let pos_frac = narrow.iter().filter(|y| **y > 0.0).count() as f64 / narrow.len() as f64;
+        assert!((0.005..0.02).contains(&pos_frac), "narrow duty {pos_frac}");
+        let wide = seq(0.0, 100.0, 44_100);
+        let pos_frac_w = wide.iter().filter(|y| **y > 0.0).count() as f64 / wide.len() as f64;
+        assert!(
+            (0.98..0.995).contains(&pos_frac_w),
+            "wide duty {pos_frac_w}"
         );
     }
 
