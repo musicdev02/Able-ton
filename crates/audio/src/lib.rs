@@ -1425,13 +1425,19 @@ fn meld_osc(
             // Square Sync: osc2 hard-syncs to osc1 — its phase resets
             // every osc1 cycle. Macros are the two frequency
             // multipliers, log-swept 0.5x..4x snapped to simple ratios
-            // (see meld_sync_mult). Osc2 pulse duty derives from the
-            // multiplier ratio (width = 0.5*f1/f2, clamped 5%..95%):
-            // equal multipliers keep the previous 50% duty, higher
+            // (see meld_sync_mult). Osc1 pulse duty derives from its
+            // own multiplier (0.5 - 0.06*(mult1 - 0.5), clamped
+            // 5%..95%): the 0.5x endpoint keeps the previous 50%
+            // duty and higher master multipliers narrow the master
+            // pulse. Osc2 pulse duty derives from the multiplier
+            // ratio (width = 0.5*f1/f2, clamped 5%..95%): equal
+            // multipliers keep the previous 50% osc2 duty, higher
             // sync ratios narrow the synced pulse.
-            let f1 = freq * meld_sync_mult(m1);
+            let mult1 = meld_sync_mult(m1);
+            let f1 = freq * mult1;
             let f2 = freq * meld_sync_mult(m2);
-            let sq1 = if (f1 * t).fract() < 0.5 { 1.0 } else { -1.0 };
+            let width1 = (0.5 - 0.06 * (mult1 - 0.5)).clamp(0.05, 0.95);
+            let sq1 = if (f1 * t).fract() < width1 { 1.0 } else { -1.0 };
             let cycle_start = (f1 * t).floor() / f1;
             let lt = t - cycle_start;
             let width2 = if f2 > 0.0 {
@@ -8674,12 +8680,27 @@ mod tests {
         };
         let duty =
             |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
-        // Equal multipliers (both snap 1.5): duty derivation gives
-        // width 0.5 exactly — the previous 50% synced square.
+        // Endpoint identity (both multipliers snap 0.5): osc1 duty
+        // derivation gives width 0.5 exactly — the previous synced
+        // squares are identical, so the output has no zero samples.
+        assert_eq!(meld_sync_mult(0.0), 0.5);
+        let endpoint = seq(0.0, 0.0, 44_100);
+        assert!(endpoint.iter().all(|y| y.abs() == 1.0));
+        let d_end = duty(&endpoint);
+        assert!((0.48..0.52).contains(&d_end), "endpoint sync duty {d_end}");
+        // Equal multipliers (both snap 1.5): osc1 duty narrows to
+        // 0.44 while osc2 stays at 0.5, so both-positive overlap —
+        // the summed output's positive duty — is 0.44.
         assert_eq!(meld_sync_mult(50.0), 1.5);
         let equal = seq(50.0, 50.0, 44_100);
         let d_eq = duty(&equal);
-        assert!((0.48..0.52).contains(&d_eq), "equal sync duty {d_eq}");
+        assert!((0.42..0.46).contains(&d_eq), "equal sync duty {d_eq}");
+        // Highest equal multipliers (both snap 4): osc1 duty narrows
+        // to 0.29 and both-positive overlap follows it.
+        assert_eq!(meld_sync_mult(100.0), 4.0);
+        let high = seq(100.0, 100.0, 44_100);
+        let d_high = duty(&high);
+        assert!((0.27..0.31).contains(&d_high), "high sync duty {d_high}");
         // Ratio 2 (m1=25 snaps 1.0, m2=67 snaps 2.0): osc2 duty
         // narrows to 0.25, so the summed output is positive only
         // ~12.5% of the time (both squares positive overlap).
@@ -8690,11 +8711,12 @@ mod tests {
         assert!((0.08..0.17).contains(&d2), "ratio2 sync duty {d2}");
         // Ratio 0.5 (m1=67 snaps 2.0, m2=25 snaps 1.0): osc2 never
         // leaves its first half-cycle within a master cycle, so the
-        // summed output is {0, 1} (DC-shifted sync) at 50% duty.
+        // summed output is {0, 1} (DC-shifted sync). Its positive
+        // duty now follows osc1's derived 0.41 width at mult 2.0.
         let sub = seq(67.0, 25.0, 4410);
         assert!(sub.iter().all(|y| *y == 0.0 || *y == 1.0));
         let d_sub = duty(&sub);
-        assert!((0.45..0.55).contains(&d_sub), "sub sync duty {d_sub}");
+        assert!((0.39..0.43).contains(&d_sub), "sub sync duty {d_sub}");
     }
 
     #[test]
