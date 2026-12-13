@@ -861,8 +861,8 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_lfo_detune: value(30).clamp(0.0, 100.0) / 100.0,
             matrix_ab: value(31).clamp(0.0, 100.0) / 100.0,
             matrix_ba: value(32).clamp(0.0, 100.0) / 100.0,
-            a_ftype: value(33).round().clamp(0.0, 8.0) as u8,
-            b_ftype: value(34).round().clamp(0.0, 8.0) as u8,
+            a_ftype: value(33).round().clamp(0.0, 16.0) as u8,
+            b_ftype: value(34).round().clamp(0.0, 16.0) as u8,
             a_morph: value(35).clamp(0.0, 100.0) / 100.0,
             b_morph: value(36).clamp(0.0, 100.0) / 100.0,
             a_fdrive: value(37).clamp(0.0, 24.0),
@@ -1154,9 +1154,11 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8, sr: f64) -
     }
 }
 
-/// One Meld engine filter (manual §31.8.9 v1 subset): 0 one-pole LP,
-/// 1 SVF with L-B-H-N morph, 2 MS2 LP, 3 MS2 HP, 4 six-stage Phaser,
-/// 5 Comb+ (feedforward), 6 Comb− (feedback), 7 EQ Peak, 8 EQ Notch.
+/// One Meld engine filter (manual §31.8.9): 0 one-pole LP, 1 SVF with
+/// L-B-H-N morph, 2 MS2 LP, 3 MS2 HP, 4 six-stage Phaser, 5 Comb+
+/// (feedforward), 6 Comb− (feedback), 7 EQ Peak, 8 EQ Notch, 9 OSR BP,
+/// 10 LP Crunch, 11 LP Switched Res, 12 Filther, 13 Redux resampling,
+/// 14 Vowel formant morph, 15 Plate Resonator, 16 Membrane Resonator.
 /// `morph` is the morph/Q macro (0..1); `drive_db` pre-saturates SVF/MS2.
 #[allow(clippy::too_many_arguments)]
 fn meld_filter(
@@ -1170,6 +1172,8 @@ fn meld_filter(
     svf: &mut [f32; 2],
     ph: &mut [f32; 6],
     eq: &mut [f32; 4],
+    eq2: &mut [f32; 4],
+    modal: &mut [[f32; 4]; 8],
     comb: &mut [f32],
     comb_pos: usize,
 ) -> f32 {
@@ -1285,6 +1289,133 @@ fn meld_filter(
             eq[2] = y;
             y
         }
+        9 => {
+            // OSR: SVF band-pass with hard diode limiting on the resonance.
+            let input = saturate(x);
+            let f =
+                (2.0 * (std::f64::consts::PI * cutoff as f64 / sr).sin()).clamp(0.01, 1.8) as f32;
+            let r = 0.6f32;
+            svf[0] += f * svf[1];
+            let hp = input - svf[0] - svf[1] * r;
+            svf[1] += f * hp;
+            let bp = svf[1];
+            bp.clamp(-1.0, 1.0) * (1.0 + drive_db / 24.0)
+        }
+        10 => {
+            // LP Crunch: low-pass whose own distortion feeds back into itself.
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            let fb = morph.clamp(0.0, 1.0) * 0.9;
+            let driven = (x * drive_g.max(1.0) + svf[0] * fb).tanh();
+            svf[0] += a as f32 * (driven - svf[0]);
+            svf[0]
+        }
+        11 => {
+            // LP Switched Res: switched-resistor downsampling (sample and
+            // hold at the Morph-set rate) into the cutoff low-pass. Higher
+            // Morph = lower switch rate = more crushed (manual).
+            let rate_hz = 8000.0 * (0.02f64).powf(morph.clamp(0.0, 1.0) as f64);
+            let period = ((sr / rate_hz).round() as usize).max(1);
+            if !comb.is_empty() && comb_pos.is_multiple_of(period) {
+                comb[0] = x;
+            }
+            let held = if comb.is_empty() { x } else { comb[0] };
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            svf[0] += a as f32 * (held - svf[0]);
+            svf[0]
+        }
+        12 => {
+            // Filther: hard diode clip at the input, soft saturation out.
+            let hard = (x * drive_g.max(1.0)).clamp(-0.7, 0.7) / 0.7;
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            svf[0] += a as f32 * (hard - svf[0]);
+            (svf[0] * 1.5).tanh()
+        }
+        13 => {
+            // Redux filter: sample-rate reduction (rate from Cutoff) plus
+            // bit crushing (depth from Morph), blended by fixed half.
+            let period = ((sr / cutoff.max(100.0) as f64).round() as usize).max(1);
+            if comb_pos.is_multiple_of(period) {
+                comb[0] = x;
+            }
+            let held = comb[0];
+            let bits = 16.0 - morph.clamp(0.0, 1.0) * 12.0;
+            let steps = 2f32.powf(bits - 1.0).max(1.0);
+            let crushed = (held * steps).round() / steps;
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            svf[0] += a as f32 * (held - svf[0]);
+            // Morph (Lofi) blends filtered held signal <-> crushed artifacts.
+            svf[0] * (1.0 - morph) + crushed * morph
+        }
+        14 => {
+            // Vowel: two RBJ peaking formants morphing a->e->i->o->u.
+            let vowels = [
+                (730.0f32, 1090.0f32),
+                (530.0, 1840.0),
+                (270.0, 2290.0),
+                (570.0, 840.0),
+                (440.0, 1020.0),
+            ];
+            let pos = (morph.clamp(0.0, 1.0) * 4.0).min(3.999);
+            let idx = pos.floor() as usize;
+            let frac = pos - idx as f32;
+            let f1 = vowels[idx].0 * (1.0 - frac) + vowels[idx + 1].0 * frac;
+            let f2 = vowels[idx].1 * (1.0 - frac) + vowels[idx + 1].1 * frac;
+            let peak = |input: f32, freq: f32, state: &mut [f32; 4]| -> f32 {
+                let w = TAU * freq as f64 / sr;
+                let big_a = 10f64.powf(9.0 / 40.0);
+                let alpha = w.sin() / 2.0;
+                let cos_w = w.cos();
+                let a0 = 1.0 + alpha / big_a;
+                let nb0 = ((1.0 + alpha * big_a) / a0) as f32;
+                let nb1 = ((-2.0 * cos_w) / a0) as f32;
+                let nb2 = ((1.0 - alpha * big_a) / a0) as f32;
+                let na1 = ((-2.0 * cos_w) / a0) as f32;
+                let na2 = ((1.0 - alpha / big_a) / a0) as f32;
+                let y =
+                    nb0 * input + nb1 * state[0] + nb2 * state[1] - na1 * state[2] - na2 * state[3];
+                state[1] = state[0];
+                state[0] = input;
+                state[3] = state[2];
+                state[2] = y;
+                y
+            };
+            let after_f1 = peak(x, f1, eq);
+            peak(after_f1, f2, eq2)
+        }
+        15 | 16 => {
+            // Plate / Membrane modal resonators (v1): a bank of peaking
+            // biquads at modal ratios around the Cutoff fundamental; Morph
+            // sets their Q. Manual modes run to 32 partials; we use 8.
+            let ratios: [f64; 8] = if kind == 15 {
+                [1.0, 2.32, 4.16, 5.43, 6.79, 8.21, 9.69, 11.4]
+            } else {
+                [1.0, 2.295, 3.598, 4.903, 5.863, 6.706, 7.5, 8.27]
+            };
+            let q = 0.7 + morph.clamp(0.0, 1.0) as f64 * 8.0;
+            let mut sum = 0.0f32;
+            for (mode, state) in modal.iter_mut().enumerate() {
+                let f = cutoff as f64 * ratios[mode];
+                if f >= sr * 0.45 {
+                    continue;
+                }
+                let w = TAU * f / sr;
+                let alpha = w.sin() / (2.0 * q);
+                let cos_w = w.cos();
+                let a0 = 1.0 + alpha;
+                let nb0 = ((1.0 + alpha) / a0) as f32;
+                let nb1 = ((-2.0 * cos_w) / a0) as f32;
+                let nb2 = ((1.0 - alpha) / a0) as f32;
+                let na1 = ((-2.0 * cos_w) / a0) as f32;
+                let na2 = ((1.0 - alpha) / a0) as f32;
+                let y = nb0 * x + nb1 * state[0] + nb2 * state[1] - na1 * state[2] - na2 * state[3];
+                state[1] = state[0];
+                state[0] = x;
+                state[3] = state[2];
+                state[2] = y;
+                sum += y / (mode as f32 + 1.0);
+            }
+            sum * 0.5
+        }
         _ => {
             let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
             svf[0] += a as f32 * (x - svf[0]);
@@ -1370,6 +1501,10 @@ fn render_notes(
         let mut meld_ph_b = [0.0f32; 6];
         let mut meld_eq_a = [0.0f32; 4];
         let mut meld_eq_b = [0.0f32; 4];
+        let mut meld_eq2_a = [0.0f32; 4];
+        let mut meld_eq2_b = [0.0f32; 4];
+        let mut meld_modal_a = [[0.0f32; 4]; 8];
+        let mut meld_modal_b = [[0.0f32; 4]; 8];
         let (comb_len_a, comb_len_b) = if let Voice::Meld {
             a_cutoff, b_cutoff, ..
         } = voice
@@ -1640,6 +1775,8 @@ fn render_notes(
                         &mut meld_svf_a,
                         &mut meld_ph_a,
                         &mut meld_eq_a,
+                        &mut meld_eq2_a,
+                        &mut meld_modal_a,
                         &mut meld_comb_a,
                         i,
                     );
@@ -1654,6 +1791,8 @@ fn render_notes(
                         &mut meld_svf_b,
                         &mut meld_ph_b,
                         &mut meld_eq_b,
+                        &mut meld_eq2_b,
+                        &mut meld_modal_b,
                         &mut meld_comb_b,
                         i,
                     );
@@ -3373,6 +3512,97 @@ mod tests {
         let env_off = build(19.0, 75.0, 0.0);
         let env_on = build(19.0, 75.0, 100.0);
         assert_ne!(env_off.left, env_on.left);
+    }
+
+    #[test]
+    fn meld_filter_types_batch2_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |pitch: u8, ftype: f32, morph: f32, fdrive: f32, cutoff: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[10] = cutoff;
+            state.values[18] = 100.0;
+            state.values[33] = ftype;
+            state.values[35] = morph;
+            state.values[37] = fdrive;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let tail = |m: &Mixdown| -> f32 {
+            let s: f32 = m.left[20_000..].iter().map(|x| x * x).sum();
+            (s / (m.left.len() - 20_000) as f32).sqrt()
+        };
+        // OSR BP at 440 passes the note and differs from plain LP.
+        let osr = build(69, 9.0, 50.0, 12.0, 440.0);
+        assert!(osr.peak() > 0.02);
+        assert_ne!(osr.left, build(69, 0.0, 50.0, 0.0, 440.0).left);
+        // LP Crunch with drive differs from the clean LP.
+        let crunch = build(69, 10.0, 80.0, 18.0, 4000.0);
+        let clean = build(69, 0.0, 50.0, 0.0, 4000.0);
+        assert_ne!(crunch.left, clean.left);
+        assert!(crunch.peak() > 0.02);
+        // Switched Res: high Morph (slow switching) holds samples longer —
+        // more identical consecutive samples than Morph 0.
+        let switched = build(69, 11.0, 100.0, 0.0, 4000.0);
+        let smooth = build(69, 11.0, 0.0, 0.0, 4000.0);
+        let mean_step = |m: &Mixdown| -> f64 {
+            let tail = &m.left[10_000..20_000];
+            let total: f32 = tail.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
+            total as f64 / tail.len() as f64
+        };
+        assert!(
+            mean_step(&switched) < mean_step(&smooth) * 0.6,
+            "held step {} smooth step {}",
+            mean_step(&switched),
+            mean_step(&smooth)
+        );
+        // Filther bounds loud input.
+        let filther = build(69, 12.0, 50.0, 24.0, 4000.0);
+        assert!(filther.peak() <= 0.35, "filther peak {}", filther.peak());
+        // Redux filter: Morph 100 (4-bit crushed) has far fewer distinct
+        // output levels than Morph 0 (filtered held signal).
+        let level_count = |m: &Mixdown| -> usize {
+            let mut levels: Vec<i32> = m.left[10_000..20_000]
+                .iter()
+                .map(|x| (x * 1000.0).round() as i32)
+                .collect();
+            levels.sort_unstable();
+            levels.dedup();
+            levels.len()
+        };
+        let redux_crushed = build(69, 13.0, 100.0, 0.0, 4000.0);
+        let redux_clean = build(69, 13.0, 0.0, 0.0, 4000.0);
+        assert!(
+            level_count(&redux_crushed) < level_count(&redux_clean) * 3 / 5,
+            "crushed {} clean {}",
+            level_count(&redux_crushed),
+            level_count(&redux_clean)
+        );
+        // Vowel morph changes the formant emphasis (buffers differ, both sound).
+        let vowel_a = build(69, 14.0, 0.0, 0.0, 440.0);
+        let vowel_u = build(69, 14.0, 100.0, 0.0, 440.0);
+        assert_ne!(vowel_a.left, vowel_u.left);
+        assert!(vowel_a.peak() > 0.02 && vowel_u.peak() > 0.02);
+        // Plate vs Membrane modal banks ring differently and both sound.
+        let plate = build(69, 15.0, 50.0, 0.0, 220.0);
+        let membrane = build(69, 16.0, 50.0, 0.0, 220.0);
+        assert_ne!(plate.left, membrane.left);
+        assert!(plate.peak() > 0.02 && membrane.peak() > 0.02);
+        assert!(tail(&plate) > 0.005 && tail(&membrane) > 0.005);
     }
 
     #[test]
