@@ -1697,12 +1697,15 @@ fn meld_osc(
             // by 1 at full Rough (previously reached 1.5). The noise is
             // smoothed with a 2-sample average (less aliasing harshness
             // than raw per-sample hash noise); Rough 0 is unchanged.
+            // Rough amount uses a square curve for finer low-end
+            // control (endpoint 0.5 unchanged, midpoint now 0.125).
             // With Rough occupying m2 there is no free Tone macro, so
             // the square component pulse derives from Shape morph
             // (0.5 - 0.3*morph^2, as in Sub): irrelevant at the sine
             // endpoint, 20% duty at the exact square endpoint.
             let idx = (t * sr).round() as i64;
-            let rough = (m2 as f64 / 100.0) * 0.5;
+            let rough_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let rough = rough_raw * rough_raw * 0.5;
             let smooth_noise = (noise_at(idx) + noise_at(idx - 1)) * 0.5;
             let morph = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let pulse = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
@@ -9543,6 +9546,66 @@ mod tests {
         let mid = seq(50.0, 50.0, 4_410);
         assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         assert_ne!(mid, sine);
+    }
+
+    #[test]
+    fn meld_noisy_shapes_rough_curve_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        14,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // Sine shape isolates the noise: output = (sin + noise*rough)
+        // / (1+rough), so subtracting sin/(1+rough) leaves the noise
+        // component with RMS ~0.408 * rough/(1+rough) (2-sample
+        // averaged uniform hash noise). Square curve: Rough 25/50
+        // -> rough 0.03125/0.125 (residual ~0.012/~0.045; linear
+        // rough gave ~0.045/~0.082).
+        for (rough_knob, lo, hi) in [(25.0f32, 0.010, 0.015), (50.0, 0.038, 0.053)] {
+            let amt = rough_knob as f64 / 100.0;
+            let rough = amt * amt * 0.5;
+            let v = seq(rough_knob, 4410);
+            let residual: Vec<f64> = v
+                .iter()
+                .enumerate()
+                .map(|(i, y)| y - (TAU * 440.0 * i as f64 / 44_100.0).sin() / (1.0 + rough))
+                .collect();
+            let r = rms(&residual);
+            assert!(
+                (lo..hi).contains(&r),
+                "noisy rough {rough_knob} residual rms {r}"
+            );
+            assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        }
+        // Endpoint Rough 100 unchanged: residual matches the
+        // previous rough=0.5 normalization.
+        let full = seq(100.0, 4410);
+        let residual_full: Vec<f64> = full
+            .iter()
+            .enumerate()
+            .map(|(i, y)| y - (TAU * 440.0 * i as f64 / 44_100.0).sin() / 1.5)
+            .collect();
+        let r_full = rms(&residual_full);
+        assert!(
+            (0.12..0.15).contains(&r_full),
+            "noisy rough100 residual rms {r_full}"
+        );
     }
 
     #[test]
