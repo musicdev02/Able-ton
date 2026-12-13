@@ -802,6 +802,35 @@ pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Pan", "", -50.0, 50.0, 0.0),
 ];
 
+/// MIDI effects (devices catalog §3). The catalog names the devices only; these
+/// parameter sets are our own (unknown 12) and map onto `ableton_midi::transform`.
+pub const ARPEGGIATOR_PARAMS: &[ParamSpec] = &[
+    p("Rate", "ms", 10.0, 2000.0, 125.0),
+    p("Steps", "", 1.0, 4.0, 4.0),
+];
+pub const CHORD_PARAMS: &[ParamSpec] = &[
+    p("Shift 1", "st", -36.0, 36.0, 4.0),
+    p("Shift 2", "st", -36.0, 36.0, 7.0),
+    p("Shift 3", "st", -36.0, 36.0, 0.0),
+    p("Shift 4", "st", -36.0, 36.0, 0.0),
+    p("Shift 5", "st", -36.0, 36.0, 0.0),
+    p("Shift 6", "st", -36.0, 36.0, 0.0),
+];
+pub const MIDIDELAY_PARAMS: &[ParamSpec] = &[
+    p("Repeats", "", 0.0, 16.0, 1.0),
+    p("Interval", "ms", 10.0, 2000.0, 250.0),
+];
+pub const NOTELENGTH_PARAMS: &[ParamSpec] = &[p("Length", "%", 1.0, 400.0, 100.0)];
+pub const PITCH_PARAMS: &[ParamSpec] = &[p("Pitch", "st", -48.0, 48.0, 0.0)];
+pub const RANDOM_PARAMS: &[ParamSpec] = &[
+    p("Chance", "%", 0.0, 100.0, 50.0),
+    p("Seed", "", 1.0, 9999.0, 1.0),
+];
+/// Scale: 0 Major, 1 Minor, 2 Dorian, 3 Pentatonic.
+pub const SCALE_PARAMS: &[ParamSpec] =
+    &[p("Base", "", 0.0, 11.0, 0.0), p("Scale", "", 0.0, 3.0, 0.0)];
+pub const VELOCITY_PARAMS: &[ParamSpec] = &[p("Scale", "%", 0.0, 200.0, 100.0)];
+
 /// The devices of M5, in browser order.
 pub const DEVICES: &[DeviceSpec] = &[
     DeviceSpec {
@@ -1121,6 +1150,60 @@ pub const DEVICES: &[DeviceSpec] = &[
         name: "Instrument Rack",
         category: "Instruments",
         params: INSTRRACK_PARAMS,
+    },
+    DeviceSpec {
+        id: "arpeggiator",
+        name: "Arpeggiator",
+        category: "MIDI Effects",
+        params: ARPEGGIATOR_PARAMS,
+    },
+    DeviceSpec {
+        id: "chord",
+        name: "Chord",
+        category: "MIDI Effects",
+        params: CHORD_PARAMS,
+    },
+    DeviceSpec {
+        id: "mididelay",
+        name: "Delay",
+        category: "MIDI Effects",
+        params: MIDIDELAY_PARAMS,
+    },
+    DeviceSpec {
+        id: "notelength",
+        name: "Note Length",
+        category: "MIDI Effects",
+        params: NOTELENGTH_PARAMS,
+    },
+    DeviceSpec {
+        id: "pitch",
+        name: "Pitch",
+        category: "MIDI Effects",
+        params: PITCH_PARAMS,
+    },
+    DeviceSpec {
+        id: "random",
+        name: "Random",
+        category: "MIDI Effects",
+        params: RANDOM_PARAMS,
+    },
+    DeviceSpec {
+        id: "scale",
+        name: "Scale",
+        category: "MIDI Effects",
+        params: SCALE_PARAMS,
+    },
+    DeviceSpec {
+        id: "velocity",
+        name: "Velocity",
+        category: "MIDI Effects",
+        params: VELOCITY_PARAMS,
+    },
+    DeviceSpec {
+        id: "midirack",
+        name: "MIDI Effect Rack",
+        category: "MIDI Effects",
+        params: &[],
     },
     DeviceSpec {
         id: "graindelay",
@@ -3726,7 +3809,7 @@ mod tests {
                 assert_eq!(state.values.len(), device.params.len());
             }
         }
-        assert_eq!(DEVICES.len(), 68);
+        assert_eq!(DEVICES.len(), 77);
     }
 
     #[test]

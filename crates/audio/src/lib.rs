@@ -393,6 +393,17 @@ fn render_clips_map(
             continue;
         }
         if clip.kind == ClipKind::Midi {
+            let effected;
+            let clip = match midi_effects(track, &clip.notes) {
+                Some(notes) => {
+                    effected = Clip {
+                        notes,
+                        ..clip.clone()
+                    };
+                    &effected
+                }
+                None => clip,
+            };
             let gains = [track.volume, track.volume];
             let step_sec = if tempo > 0.0 { 15.0 / tempo } else { 0.125 };
             let event = |index: usize, note: &ableton_model::Note, pitch: u8| sampler::NoteEvent {
@@ -980,6 +991,87 @@ fn pad_voices(track: &Track) -> Option<Vec<Option<Voice>>> {
         .iter()
         .find(|d| d.id == "drumrack" && !d.chain.is_empty())?;
     Some(rack.chain.iter().map(voice_from_device).collect())
+}
+
+/// Run a track's MIDI-effect devices over a clip's notes, in chain order.
+/// `None` when the track has none, so the clip plays as written.
+fn midi_effects(track: &Track, notes: &[ableton_model::Note]) -> Option<Vec<ableton_model::Note>> {
+    let chain: Vec<_> = track
+        .devices
+        .iter()
+        .filter(|d| !d.bypass && is_midi_effect(d))
+        .collect();
+    if chain.is_empty() {
+        return None;
+    }
+    Some(
+        chain
+            .iter()
+            .fold(notes.to_vec(), |notes, d| midi_effect(d, notes)),
+    )
+}
+
+fn is_midi_effect(device: &ableton_model::DeviceState) -> bool {
+    ableton_devices::spec(&device.id).is_some_and(|s| s.category == "MIDI Effects")
+}
+
+/// One MIDI effect over `notes`. A MIDI Effect Rack runs its chains in
+/// parallel on the same input and merges what they play.
+fn midi_effect(
+    device: &ableton_model::DeviceState,
+    notes: Vec<ableton_model::Note>,
+) -> Vec<ableton_model::Note> {
+    let value = |i: usize| device.values.get(i).copied().unwrap_or(0.0) as f64;
+    let (effect, params): (&str, Vec<f64>) = match device.id.as_str() {
+        "midirack" => {
+            let chains: Vec<_> = device.chain.iter().filter(|c| !c.bypass).collect();
+            if chains.is_empty() {
+                return notes;
+            }
+            let mut out: Vec<_> = chains
+                .iter()
+                .flat_map(|c| {
+                    if is_midi_effect(c) {
+                        midi_effect(c, notes.clone())
+                    } else {
+                        notes.clone()
+                    }
+                })
+                .collect();
+            out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+            return out;
+        }
+        "arpeggiator" => {
+            let steps = value(1).round().clamp(1.0, 4.0) as usize;
+            let mut params = vec![value(0) / 1000.0];
+            params.extend([0.0, 4.0, 7.0, 12.0].iter().take(steps));
+            ("arpeggiator", params)
+        }
+        "chord" => {
+            let shifts: Vec<f64> = (0..6).map(value).filter(|v| v.round() != 0.0).collect();
+            if shifts.is_empty() {
+                return notes;
+            }
+            ("chord", shifts)
+        }
+        "mididelay" => ("delay", vec![value(0), value(1) / 1000.0]),
+        "notelength" => ("length", vec![value(0)]),
+        "pitch" => ("pitch", vec![value(0)]),
+        "random" => ("random", vec![value(0), value(1)]),
+        "scale" => {
+            let mut params = vec![value(0)];
+            params.extend_from_slice(match value(1).round() as i32 {
+                1 => &[0.0, 2.0, 3.0, 5.0, 7.0, 8.0, 10.0][..],
+                2 => &[0.0, 2.0, 3.0, 5.0, 7.0, 9.0, 10.0][..],
+                3 => &[0.0, 2.0, 4.0, 7.0, 9.0][..],
+                _ => &[0.0, 2.0, 4.0, 5.0, 7.0, 9.0, 11.0][..],
+            });
+            ("scale", params)
+        }
+        "velocity" => ("velocity", vec![value(0)]),
+        _ => return notes,
+    };
+    ableton_midi::transform(&notes, effect, &params).unwrap_or(notes)
 }
 
 /// A Simpler or Sampler whose `source` is a readable WAV: its sample engine and audio.
@@ -4425,6 +4517,70 @@ mod tests {
             held <= 10f32.powf(-1.0 / 20.0) + 1e-3,
             "limited peak {held}"
         );
+    }
+
+    #[test]
+    fn midi_effect_devices_and_racks_change_the_notes_that_play() {
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Keys", 1.0).unwrap();
+        let note = Note {
+            pitch: 60,
+            start: 0.0,
+            duration: 0.5,
+            velocity: 100,
+        };
+        set.add_note(clip, note.clone()).unwrap();
+        let pitches = |set: &LiveSet| {
+            let t = set.state().device_track(track).unwrap();
+            midi_effects(t, &t.clips[0].notes)
+                .map(|ns| ns.iter().map(|n| n.pitch).collect::<Vec<_>>())
+        };
+        assert_eq!(pitches(&set), None);
+        let dry = render_set(&set, 0.5, 44_100);
+
+        // Chord (+4, +7) then Pitch +12, in chain order.
+        set.add_device(track, ableton_devices::default_state("chord").unwrap())
+            .unwrap();
+        let mut up = ableton_devices::default_state("pitch").unwrap();
+        up.values[0] = 12.0;
+        set.add_device(track, up).unwrap();
+        assert_eq!(pitches(&set), Some(vec![72, 76, 79]));
+        assert_ne!(render_set(&set, 0.5, 44_100), dry);
+
+        // Bypassed effects pass the notes through.
+        set.set_device_bypass(track, 0, true).unwrap();
+        assert_eq!(pitches(&set), Some(vec![72]));
+        set.set_device_bypass(track, 1, true).unwrap();
+        assert_eq!(pitches(&set), None);
+
+        // A MIDI Effect Rack merges its parallel chains: as written and +7.
+        let rack = set
+            .add_device(track, ableton_devices::default_state("midirack").unwrap())
+            .unwrap();
+        assert_eq!(pitches(&set), Some(vec![60]));
+        set.add_rack_device(
+            track,
+            rack,
+            ableton_devices::default_state("pitch").unwrap(),
+        )
+        .unwrap();
+        let mut fifth = ableton_devices::default_state("pitch").unwrap();
+        fifth.values[0] = 7.0;
+        set.add_rack_device(track, rack, fifth).unwrap();
+        assert_eq!(pitches(&set), Some(vec![60, 67]));
+
+        // Scale (minor, on C) pulls E (64) to E flat (63).
+        let mut set2 = LiveSet::new();
+        let t2 = set2.add_track(TrackKind::Midi);
+        let c2 = set2.add_clip(t2, "E", 1.0).unwrap();
+        set2.add_note(c2, Note { pitch: 64, ..note }).unwrap();
+        let mut minor = ableton_devices::default_state("scale").unwrap();
+        minor.values[1] = 1.0;
+        set2.add_device(t2, minor).unwrap();
+        let t = set2.state().device_track(t2).unwrap();
+        assert_eq!(midi_effects(t, &t.clips[0].notes).unwrap()[0].pitch, 63);
     }
 
     #[test]
