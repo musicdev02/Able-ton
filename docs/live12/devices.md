@@ -14,18 +14,18 @@ manual's description of each control.
 |---|---|---|---|---|
 | 1 | Analog | stub | §1c (manual §31.1) | documented |
 | 2 | Collision | stub | not started | documented |
-| 3 | Drift | stub | not started | documented |
+| 3 | Drift | stub | §1d (manual §31.3) | documented |
 | 4 | Drum Rack | stub | not started | documented |
 | 5 | Electric | stub | not started | documented |
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
 | 9 | Meld | v94: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank (17 types incl. 32-mode Plate/Membrane resonator banks, modes 9–32 generated — see unknown #8; per-type Macro2: Q/feedback/damp/rate/threshold/tilt) + ADSR (Trigger/Loop/AD Loop modes, slope curves) + modulation envelopes (Initial/Peak/Final with Trigger/Loop/AD Loop modes and slopes; cross-engine and own-engine matrix targets) + LFO1 named waveforms (Wander/Alternate/Euclid/Pulsate) and serial FX slots (slew/lag → soft clip/fold/rectify) + refined osc macros (7-voice Swarm, Chip Tone/Rate sample-hold, endpoint-exact Basic Shapes morph (square Shape curve, quadratic-ease Tone pulse 5%..95%), true phase-reset Square Sync, normalized Sub, shaped-modulator wavefolding Fold Fm (effective-morph pulse, square Amount curve), true-feedback Squelch (square Amount + Feedback curves), quantized-ratio Harmonic/Simple Fm (square Harmonic/Simple Amount curves), stateful Tarp lag (square Tone grit curve), square-curve Extratone Env Amount, log Density + density-derived decay for Crackle, spacing-adaptive Rain overlap (log Rate + Tone sweeps), square-Spread Bubble envelopes (log Density sweep), overlapping Crackle/Rain/Bubble droplets, minimum-width Filtered Noise (square Width curve, reachable 100 Hz endpoint), log-swept crossfading pitched Noise-Loop grains (square Amount fade), bit-crushing Bitgrunge (log Freq sweep + fractional Mult blend + depth-derived sub pulses), quadratic-ease timer-quantized Chip Tone, square morph curve + morph-derived Sub pulse, normalized Noisy Shapes (effective-morph pulse, square Rough curve), square-Octaves/Rate/LFO-coupling span-matched Shepard's Pi, direction-fixed Bitgrunge subs, log pitch-morphing Square 5th (quadratic-ease endpoint-safe P Width), quantized-ratio Square Sync (multiplier-derived osc1 + ratio-derived osc2 duty), bipolar Dual detune, smoothed Noisy Shapes noise, LFO-tracked Swarm wobble (square Amount + spacing curves, quadratic spacing-coupled depth, square spacing-shaped voice weights, effective-morph Dual main/copy pulses) and Shepard bell (width from Octaves and LFO depth), square-curve crossfading Chord shapes + fractional Inversion) + 2 LFOs each (6 waveforms incl. random S&H) + matrix (Level/Detune/Cutoff/Morph destinations; LFO + mod-env + per-note Velocity/Pitch/Random sources), scale awareness (engine snap + resonator filter snap), stacked voices with spread and per-voice filters/envelopes/phase, Mono/Poly voice management (2–12 voices, oldest-voice steal, Mono Legato), key tracking, glide, drive + limiter | see §1b | documented |
-| 10 | Operator | stub | not started | documented |
+| 10 | Operator | stub | §1e (manual §31.9) | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
 | 13 | Tension | stub | not started | documented |
-| 14 | Wavetable | stub | not started | documented |
+| 14 | Wavetable | stub | §1f (manual §31.13) | documented |
 
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
 plus the CV tools. The gap is recorded as unknown #5 below.
@@ -95,6 +95,62 @@ Labels are the short on-screen names; descriptions are ours.
 | Global | Octave, Semi, Detune, PB Range, Stretch, Error | Detune ±50 cents | Instrument tuning, pitch-bend range, stretch tuning (±), random tuning error | documented |
 | Global | Voices, Priority | Priority High, Low, Last | Polyphony and voice-steal order | documented |
 | MPE | Pressure ×2, Slide ×2 (destination + amount), Note PB | — | Two pressure and two slide routings; per-note bend range in semitones | documented |
+
+## 1d. Drift parameter catalog (manual §31.3, observer synthesis in own words)
+
+Read 2026-12-13 from the public manual page (chapter 31) through a fetch agent, paraphrased;
+labels only are as shown on screen.
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | — | — | Two oscillators plus noise into a switchable low-pass (two characters) and a high-pass; Envelope 1 drives level, Envelope 2 modulates and can cycle; one LFO; three-slot mod matrix; per-voice random drift | documented |
+| Osc 1 | Osc 1 (wave), Oct, Shape | Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle | Waveform, octave, harmonic morph of the shape | documented |
+| Osc 1 | Shape mod source + amount | Env 1, Env 2/Cyc, LFO, Key, Velocity, Modwheel, Pressure, Slide; ±100% | Modulates Shape | documented |
+| Osc 2 | Osc 2 (wave), Oct, Detune | Sine, Triangle, Saturated, Saw, Rectangle | Second oscillator, octave and semitone offset | documented |
+| Pitch Mod | two sources + amounts | sources as above; ±100% | Pitch modulation of both oscillators | documented |
+| Mixer | Osc 1, Osc 2, Noise gain + on switches + filter-bypass arrows, R | — | Per-source level, enable, through-filter or bypass; R restarts phase per note | documented |
+| Filter | Freq, Type, Key, Res, HP | Type I 12 dB, Type II 24 dB; Key 0..1 | Low-pass cutoff, character, key tracking, resonance; high-pass cutoff | documented |
+| Filter | two cutoff mod sources + amounts | ±100% | Cutoff modulation | documented |
+| Envelopes | Env 1 and Env 2 Attack, Decay, Sustain, Release | — | Env 1 shapes level; Env 2 is a mod source | documented |
+| Envelopes | Env 2 cycling switch, Tilt, Hold, Rate (Rate/Ratio/Time/Sync) | — | Turns Env 2 into a repeating shape with movable midpoint and peak hold | documented |
+| LFO | Wave, Rate (Rate/Ratio/Time/Sync), R, Amount, mod source + amount | Sine, Triangle, Saw Up, Saw Down, Square, Sample & Hold, Wander, Linear Env, Exponential Env | LFO shape, speed, retrigger, depth, and its own modulation | documented |
+| Mod matrix | 3 × (source, destination, amount) | destinations: Osc 1 Gain/Shape, Osc 2 Gain/Detune, Noise Gain, LP Freq/Res, HP Freq, LFO Rate, Cyc Env Rate, Main Volume; ±100% | Free modulation slots | documented |
+| Global | Mode + Thickness/Spread/Strength, Voices | Poly, Mono, Stereo, Unison; up to 32 | Voice architecture and polyphony | documented |
+| Global | Drift, Legato, Glide, Volume, Vel > Vol, Transpose, Note PB, PB Range | Transpose ±48 st | Random per-voice detune, mono legato and glide, level, velocity to level, tuning, bend | documented |
+
+## 1e. Operator parameter catalog (manual §31.9, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | — | — | Four oscillators A–D in one of 11 fixed modulation algorithms, a filter with waveshaper, an LFO, a pitch envelope, one envelope per oscillator plus filter/LFO/pitch envelopes | documented |
+| Global | Time, Tone, Volume, Algorithm, Voices, R, Interpolation, Antialias | 11 algorithms; up to 32 voices | Envelope time scale, brightness, level, routing, polyphony and quality | documented |
+| Global | Time < Key, PB Range, Pan, Pan < Key, Pan < Random | — | Key-scaled envelope speed, bend, per-note pan spreads | documented |
+| Global | MIDI routing (Velocity, Key, Aftertouch, Pitch Bend, Mod Wheel → 2 destinations each) | many destinations (osc volumes, crossfades, feedback, filter, LFO, pitch env, volume, pan, tone, time) | Source-to-parameter routing with amounts | documented |
+| Oscillators A–D | On, Coarse, Fine, Fixed, Freq, Multi, Level | Coarse integer ratio; Fine fractional | Ratio or fixed frequency and output level | documented |
+| Oscillators A–D | Wave | Sine, 4/8-bit sines, Saw D, Square D, harmonic-limited Saw/Square, Triangle, looped and white noise, User | Waveform, User draws 16/32/64 partials | documented |
+| Oscillators A–D | Feedback, Phase, R, Repeat | — | Self-modulation, start phase, phase reset, partial repetition | documented |
+| Oscillators A–D | Osc < Vel, Q, Time < Vel, Level < Vel, Level < Key | — | Velocity/key scaling of pitch, envelope time and level | documented |
+| Envelopes | Attack, Decay, Release, Initial, Peak, Sustain, End, Loop, Repeat, Time, Time < Vel, A/D/R Slope | Loop: Loop, Beat, Sync, Trigger | Multi-level envelope with looping and segment curves | documented |
+| Pitch | Pitch Env on + Amount, Spread, Transpose, G + Time, destinations A–D/LFO | Amount ±100% | Pitch envelope, two-voice spread, glide | documented |
+| Filter | On, Type, Circuit, Freq, Res, Freq < Vel, Freq < Key, Envelope, Flt. Drive, Morph | LP, HP, BP, Notch, Morph; Clean, OSR, MS2, SMP, PRD | Filter with key/velocity/envelope cutoff modulation | documented |
+| Filter | Shaper, Shp. Drive, Dry/Wet | — | Post-filter waveshaper | documented |
+| LFO | On, Waveform, Range, R, Rate, Amount, destinations A–D/FIL, Rate < Key, Amt < Vel | Range Low (50 s–30 Hz), Hi (8 Hz–12 kHz), Sync | LFO to oscillators and cutoff | documented |
+
+## 1f. Wavetable parameter catalog (manual §31.13, observer synthesis in own words)
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | — | — | Two wavetable oscillators each with an effect, a sub oscillator, two filters with routing, three envelopes, two LFOs, a mod matrix and unison | documented |
+| Osc 1/2 | On, Gain, Pan, Semi, Detune, wavetable choosers, Raw, Wave Position | — | Level, pan, tuning, table choice, position in the table | documented |
+| Osc effect | FM (Amt, Tune), Classic (PW, Sync), Modern (Warp, Fold) | — | Per-oscillator FM, pulse/sync, warp/fold | documented |
+| Sub | Sub, Gain, Tone, Octave | −1 or −2 octaves | Sub oscillator from sine to brighter | documented |
+| Filters 1/2 | Type, Slope, Circuit, Freq, Res, Drive, Morph | LP, HP, BP, Notch, Morph; 12/24 dB; Clean, OSR, MS2, SMP, PRD | Two filters | documented |
+| Filters | Routing | Serial, Parallel, Split | How oscillators feed the filters | documented |
+| Matrix | Time, Amount, per-cell amounts | — | Global modulation time and depth scaling, routing grid | documented |
+| Envelopes (Amp, Env 2, Env 3) | Attack, Decay, Sustain, Release, slopes, Initial/Peak/Final (Env 2/3), Loop mode | None, Trigger, Loop | Multi-segment envelopes | documented |
+| LFO 1/2 | Waveform, Shape, Sync, Rate, Amount, Offset, Attack, Retrigger | Sine, Saw, Triangle, Square, Random | LFOs | documented |
+| MIDI | Velocity, Note, Random, Pitch Bend, Aftertouch, Mod Wheel | — | Per-note sources in the matrix | documented |
+| Global | Transpose, Volume, Poly/Mono, Poly Voices, Glide, Unison mode, Voices, Amount | Unison: None, Classic, Shimmer, Noise, Phase Sync, Position Spread, Random Note | Voicing and unison stacking | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
