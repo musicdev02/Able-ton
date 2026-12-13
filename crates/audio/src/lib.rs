@@ -1622,7 +1622,11 @@ fn meld_osc(
             (avg(-short, short) - avg(-long, long)) * 4.0
         }
         21 => {
-            // Chord: four saws on a chord shape (Shape), rotated by Inversion.
+            // Chord: four saws on a chord shape (Shape), rotated by
+            // Inversion. Shape now crossfades between adjacent shapes
+            // (semitone lerp per voice) instead of hard-switching at
+            // zone boundaries; endpoints are pure: m1=0 is shape 0 and
+            // m1=100 is shape 5, exactly as before.
             let shapes: [[i32; 4]; 6] = [
                 [0, 4, 7, 12],
                 [0, 3, 7, 12],
@@ -1631,13 +1635,16 @@ fn meld_osc(
                 [0, 3, 6, 12],
                 [0, 4, 8, 12],
             ];
-            let shape_idx = ((m1 as f64 / 100.0) * 6.0).floor() as usize;
-            let chord = shapes[shape_idx.min(5)];
+            let pos = (m1 as f64 / 100.0 * 5.0).clamp(0.0, 5.0);
+            let idx = pos.floor().min(4.0) as usize;
+            let frac = pos - idx as f64;
             let rot = ((m2 as f64 / 100.0) * 4.0).floor() as usize;
             let mut sum = 0.0;
             for i in 0..4 {
-                let src = chord[(i + rot) % 4] + 12 * ((i + rot) / 4) as i32;
-                let f = freq * 2f64.powf(src as f64 / 12.0);
+                let semi_a = shapes[idx][(i + rot) % 4] + 12 * ((i + rot) / 4) as i32;
+                let semi_b = shapes[idx + 1][(i + rot) % 4] + 12 * ((i + rot) / 4) as i32;
+                let semi = semi_a as f64 * (1.0 - frac) + semi_b as f64 * frac;
+                let f = freq * 2f64.powf(semi / 12.0);
                 sum += 2.0 * (f * t).fract() - 1.0;
             }
             sum * 0.25
@@ -7708,6 +7715,36 @@ mod tests {
         let rot0 = seq(21, 0.0, 0.0, 440.0, 4410);
         assert_ne!(rot1, rot0);
         assert!(rot1.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Shape crossfade: midpoint (m1=50, between shapes 2 and 3)
+        // differs from both pure neighbors (m1=40 = shape 2,
+        // m1=60 = shape 3) and stays bounded.
+        let blend_mid = seq(21, 50.0, 0.0, 440.0, 4410);
+        let shape2 = seq(21, 40.0, 0.0, 440.0, 4410);
+        let shape3 = seq(21, 60.0, 0.0, 440.0, 4410);
+        assert_ne!(blend_mid, shape2);
+        assert_ne!(blend_mid, shape3);
+        assert!(blend_mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Endpoint m1=100 is exactly the pure shape-5 saw stack.
+        let shape5 = seq(21, 100.0, 0.0, 440.0, 4410);
+        let expect5: Vec<f64> = (0..4410)
+            .map(|i| {
+                let t = i as f64 / 44_100.0;
+                [0i32, 4, 8, 12]
+                    .iter()
+                    .map(|s| {
+                        let f = 440.0 * 2f64.powf(*s as f64 / 12.0);
+                        2.0 * (f * t).fract() - 1.0
+                    })
+                    .sum::<f64>()
+                    * 0.25
+            })
+            .collect();
+        let max_diff5 = shape5
+            .iter()
+            .zip(expect5.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff5 < 1e-9, "shape5 endpoint max diff {max_diff5}");
     }
 
     #[test]
