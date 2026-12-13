@@ -509,6 +509,10 @@ pub const ROAR_PARAMS: &[ParamSpec] = &[
     p("LFO1 Sync Rate", "", 0.0, 7.0, 2.0),
     p("LFO2 Sync", "", 0.0, 1.0, 0.0),
     p("LFO2 Sync Rate", "", 0.0, 7.0, 2.0),
+    p("LFO1 Morph", "%", 0.0, 100.0, 0.0),
+    p("LFO1 Smooth", "%", 0.0, 100.0, 0.0),
+    p("LFO2 Morph", "%", 0.0, 100.0, 0.0),
+    p("LFO2 Smooth", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
@@ -1002,6 +1006,29 @@ fn roar_lfo_wave(kind: u8, phase: f32) -> f32 {
     }
 }
 
+/// Roar LFO Morph shaping (§29.33.3 v1): morph 0 = the raw waveform
+/// (bit-identical), morph 1 pushes values toward the extremes with a
+/// sign-preserving power curve (waveform → square-like). Output stays
+/// in -1..=1.
+fn roar_lfo_morph(w: f32, morph: f32) -> f32 {
+    if morph <= 0.0 {
+        return w;
+    }
+    let exp = 1.0 - morph.clamp(0.0, 1.0) * 0.75;
+    w.signum() * w.abs().powf(exp)
+}
+
+/// Roar LFO Smooth coefficient (§29.33.3 v1): one-pole lag with time
+/// constant smooth² × 0.5 s (smooth 0 = no lag, coefficient 0 so the
+/// state tracks the waveform exactly).
+fn roar_lfo_smooth_coeff(smooth: f32, sr: f32) -> f32 {
+    if smooth <= 0.0 {
+        return 0.0;
+    }
+    let tau = (smooth.clamp(0.0, 1.0)).powi(2) * 0.5;
+    (-1.0 / (tau * sr).max(1.0)).exp()
+}
+
 /// Roar shaper curves (manual §29.33.2): 0 Soft Sine, 1 Digital Clip,
 /// 2 Bit Crusher, 3 Diode Clipper, 4 Tube Preamp, 5 Half Wave Rectifier,
 /// 6 Full Wave Rectifier, 7 Polynomial, 8 Fractal, 9 Tri Fold,
@@ -1171,6 +1198,8 @@ pub struct Processor {
     roar_comp_env: f32,
     roar_comp_gain: f32,
     tempo_bpm: f32,
+    roar_lfo1_smooth_state: f32,
+    roar_lfo2_smooth_state: f32,
     st_cap_pos: usize,
     st_loop_pos: usize,
     st_have: bool,
@@ -1214,6 +1243,8 @@ impl Processor {
             roar_comp_env: 0.0,
             roar_comp_gain: 1.0,
             tempo_bpm: 120.0,
+            roar_lfo1_smooth_state: 0.0,
+            roar_lfo2_smooth_state: 0.0,
             st_cap_pos: 0,
             st_loop_pos: 0,
             st_have: false,
@@ -2349,6 +2380,15 @@ impl Processor {
             .unwrap_or(0.0)
             .round()
             .clamp(0.0, 4.0) as u8;
+        // LFO Morph/Smooth shaping (§29.33.3 v1): Morph waveshapes the
+        // waveform toward square; Smooth is a one-pole lag (state kept
+        // per LFO across blocks). Both default 0 = raw waveform.
+        let lfo1_morph = (self.values.get(37).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo1_smooth = (self.values.get(38).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo2_morph = (self.values.get(39).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo2_smooth = (self.values.get(40).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo1_coeff = roar_lfo_smooth_coeff(lfo1_smooth, sr);
+        let lfo2_coeff = roar_lfo_smooth_coeff(lfo2_smooth, sr);
         // Per-stage filters (v1): Filter 1 follows the stage-1 shaper,
         // Filter 2 follows the stage-2/blend output (in the Mid/Side
         // routing the side component is the stage-2 output, so only it
@@ -2425,8 +2465,14 @@ impl Processor {
                 };
                 self.ap_state[0][2] = coeff * self.ap_state[0][2] + (1.0 - coeff) * level;
                 let env_norm = (self.ap_state[0][2] * 2.0).clamp(0.0, 1.0);
-                let w1 = roar_lfo_wave(wave1, self.ap_state[0][0]);
-                let w2 = roar_lfo_wave(wave2, self.ap_state[0][1]);
+                let w1_raw = roar_lfo_morph(roar_lfo_wave(wave1, self.ap_state[0][0]), lfo1_morph);
+                let w2_raw = roar_lfo_morph(roar_lfo_wave(wave2, self.ap_state[0][1]), lfo2_morph);
+                self.roar_lfo1_smooth_state =
+                    lfo1_coeff * self.roar_lfo1_smooth_state + (1.0 - lfo1_coeff) * w1_raw;
+                self.roar_lfo2_smooth_state =
+                    lfo2_coeff * self.roar_lfo2_smooth_state + (1.0 - lfo2_coeff) * w2_raw;
+                let w1 = self.roar_lfo1_smooth_state;
+                let w2 = self.roar_lfo2_smooth_state;
                 mod_amt[i] = lfo1_amt * w1 + lfo2_amt * w2 + env_amt * env_norm;
                 mod_bias[i] = lfo1_bias * w1 + lfo2_bias * w2 + env_bias * env_norm;
                 self.ap_state[0][0] = (self.ap_state[0][0] + lfo1_rate / sr).rem_euclid(1.0);
@@ -4339,6 +4385,109 @@ mod tests {
             &tone,
         );
         assert_ne!(dotted, straight);
+    }
+
+    #[test]
+    fn roar_lfo_morph_and_smooth_behave() {
+        // Morph helper: identity at 0, pushes mid values toward the
+        // extremes at 1, sign preserved, bounded.
+        assert_eq!(roar_lfo_morph(0.5, 0.0), 0.5);
+        assert!(
+            roar_lfo_morph(0.5, 1.0) > 0.8,
+            "{}",
+            roar_lfo_morph(0.5, 1.0)
+        );
+        assert!(roar_lfo_morph(-0.5, 1.0) < -0.8);
+        assert_eq!(roar_lfo_morph(0.0, 1.0), 0.0);
+        assert_eq!(roar_lfo_smooth_coeff(0.0, 44_100.0), 0.0);
+        let c = roar_lfo_smooth_coeff(1.0, 44_100.0);
+        assert!(c > 0.99 && c < 1.0, "coeff {c}");
+        let tone = sine(44_100, 440.0, 44_100);
+        let mean = |v: &[f32]| -> f32 { v.iter().sum::<f32>() / v.len() as f32 };
+        // Defaults identity: explicit morph/smooth 0 == plain render.
+        let plain = run("roar", &[(12, 100.0), (11, 10.0)], &tone);
+        let explicit = run(
+            "roar",
+            &[
+                (12, 100.0),
+                (11, 10.0),
+                (37, 0.0),
+                (38, 0.0),
+                (39, 0.0),
+                (40, 0.0),
+            ],
+            &tone,
+        );
+        assert_eq!(plain, explicit);
+        // Morph 100 on a sine LFO (Bias depth, Drive 0 to avoid shaper
+        // saturation): on the descending flank after the peak the raw
+        // sine has fallen toward ~0.45 while the morphed wave still
+        // sits near ~0.8, so the output mean in that window is higher.
+        let morphed = run(
+            "roar",
+            &[(0, 0.0), (13, 100.0), (11, 10.0), (37, 100.0), (5, 100.0)],
+            &tone,
+        );
+        let raw = run(
+            "roar",
+            &[(0, 0.0), (13, 100.0), (11, 10.0), (5, 100.0)],
+            &tone,
+        );
+        assert_ne!(morphed, raw);
+        assert!(
+            mean(&morphed[10364..10805]) > mean(&raw[10364..10805]) + 0.02,
+            "morphed flank mean {} raw {}",
+            mean(&morphed[10364..10805]),
+            mean(&raw[10364..10805])
+        );
+        // Smooth on a square LFO (Bias depth): the step at t=0 is
+        // smeared, so the output mean in the 20-30 ms window sits much
+        // closer to the unbiased baseline than the raw square's.
+        let sq_raw = run(
+            "roar",
+            &[(11, 10.0), (13, 100.0), (19, 2.0), (5, 100.0)],
+            &tone,
+        );
+        let sq_smooth = run(
+            "roar",
+            &[(11, 10.0), (13, 100.0), (19, 2.0), (38, 100.0), (5, 100.0)],
+            &tone,
+        );
+        let m_raw = mean(&sq_raw[882..1323]);
+        let m_smooth = mean(&sq_smooth[882..1323]);
+        assert!(
+            m_raw > m_smooth + 0.03,
+            "raw mean {m_raw} smooth mean {m_smooth}"
+        );
+        // Smooth state persists across process() calls: two half-block
+        // renders equal one whole-block render bit-for-bit.
+        let make = |smooth: f32| {
+            let mut state = default_state("roar").unwrap();
+            state.values[11] = 10.0;
+            state.values[12] = 100.0;
+            state.values[19] = 2.0;
+            state.values[38] = smooth;
+            state.values[5] = 100.0;
+            Processor::new(&state).unwrap()
+        };
+        let mut whole_p = make(100.0);
+        let (mut wl, mut wr) = (tone.clone(), tone.clone());
+        whole_p.process(&mut wl, &mut wr, 44_100);
+        let mut split_p = make(100.0);
+        let (mut l1, mut r1) = (tone[..22_050].to_vec(), tone[..22_050].to_vec());
+        split_p.process(&mut l1, &mut r1, 44_100);
+        let (mut l2, mut r2) = (tone[22_050..].to_vec(), tone[22_050..].to_vec());
+        split_p.process(&mut l2, &mut r2, 44_100);
+        l1.extend_from_slice(&l2);
+        assert_eq!(l1, wl);
+        // LFO2 morph changes the render too (Bias depth on LFO2).
+        let lfo2_morph = run(
+            "roar",
+            &[(14, 10.0), (16, 100.0), (39, 100.0), (5, 100.0)],
+            &tone,
+        );
+        let lfo2_raw = run("roar", &[(14, 10.0), (16, 100.0), (5, 100.0)], &tone);
+        assert_ne!(lfo2_morph, lfo2_raw);
     }
 
     #[test]
