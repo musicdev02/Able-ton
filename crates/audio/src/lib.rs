@@ -1462,10 +1462,11 @@ fn meld_osc(
             // beat against each other at intermediate amounts). The
             // morph is geometric (log pitch): Amt 50 sits halfway in
             // pitch at sqrt(1.5)x, not at the linear-frequency
-            // midpoint 1.25x. P Width (m2) spans 1%..99% duty. At Amt
-            // 0 this is the plain pulse square; at Amt 100 the pure
-            // fifth above.
-            let width = (m2 as f64 / 100.0).clamp(0.01, 0.99);
+            // midpoint 1.25x. P Width (m2) derives an endpoint-safe
+            // 5%..95% duty (50% at P Width 50, as before), matching
+            // Basic Shapes/Chip pulse ranges. At Amt 0 this is the
+            // plain pulse square; at Amt 100 the pure fifth above.
+            let width = 0.05 + 0.9 * (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let f = freq * 1.5f64.powf(amt);
             if (f * t).fract() < width {
@@ -8509,17 +8510,21 @@ mod tests {
             (535..542).contains(&mid_long),
             "geometric mid crossings {mid_long}"
         );
-        // Width endpoints: m2=0 pins duty near 1% positive, m2=100
-        // near 99% positive over a long span.
+        // Width endpoints: m2=0 pins duty near 5% positive, m2=25
+        // derives 27.5%, and m2=100 pins duty near 95% positive over
+        // a long span (endpoint-safe range matching Basic/Chip).
         let narrow = seq(0.0, 0.0, 44_100);
         let pos_frac = narrow.iter().filter(|y| **y > 0.0).count() as f64 / narrow.len() as f64;
-        assert!((0.005..0.02).contains(&pos_frac), "narrow duty {pos_frac}");
+        assert!((0.04..0.06).contains(&pos_frac), "narrow duty {pos_frac}");
+        let quarter = seq(0.0, 25.0, 44_100);
+        let pos_frac_q = quarter.iter().filter(|y| **y > 0.0).count() as f64 / quarter.len() as f64;
+        assert!(
+            (0.26..0.29).contains(&pos_frac_q),
+            "quarter duty {pos_frac_q}"
+        );
         let wide = seq(0.0, 100.0, 44_100);
         let pos_frac_w = wide.iter().filter(|y| **y > 0.0).count() as f64 / wide.len() as f64;
-        assert!(
-            (0.98..0.995).contains(&pos_frac_w),
-            "wide duty {pos_frac_w}"
-        );
+        assert!((0.94..0.96).contains(&pos_frac_w), "wide duty {pos_frac_w}");
     }
 
     #[test]
