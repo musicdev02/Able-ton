@@ -1383,15 +1383,25 @@ fn meld_osc(
                 + noise_at(idx) * (m2 as f64 / 100.0) * 0.5
         }
         15 => {
-            // Fold Fm: FM (Amount/m1) at ratio 1 whose modulator and
-            // carrier both take the Shape waveform (m2). At Shape 0
-            // (sine) this is plain sine FM, identical to before.
+            // Fold Fm: FM (Amount/m1) at modulator ratio 1 whose
+            // modulator and carrier both take the Shape waveform (m2),
+            // then wavefolded at a drive of 1 + Amount*0.25 (triangle
+            // fold into [-1, 1]). At Amount 0 the fold is the identity
+            // on [-1, 1] and Shape 0/sine is plain sine FM. A dedicated
+            // modulator-ratio macro does not exist in the two-macro
+            // layout, so ratio stays 1.0 (recorded gap).
             let index = (m1 as f64 / 100.0) * 10.0;
             let shape = m2 as f64 / 100.0;
             let modulator = basic_wave(shape, 0.5, phase, frac);
             let mod_ph = phase + index * modulator;
             let mfrac = (mod_ph / TAU).fract();
-            basic_wave(shape, 0.5, mod_ph, mfrac)
+            let driven = basic_wave(shape, 0.5, mod_ph, mfrac) * (1.0 + index * 0.25);
+            let folded = (driven + 1.0).rem_euclid(4.0);
+            if folded < 2.0 {
+                folded - 1.0
+            } else {
+                3.0 - folded
+            }
         }
         16 => {
             // Squelch: true feedback FM with per-voice state — the
@@ -7139,6 +7149,51 @@ mod tests {
         );
         // Deterministic: same carried sequence twice is identical.
         assert_eq!(run_seq(50.0, 100.0, true), carried_fb);
+    }
+
+    #[test]
+    fn meld_foldfm_wavefolding_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        15,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Bounded under heavy fold drive.
+        let folded = seq(100.0, 0.0, 4000);
+        assert!(folded.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Identity at Amount 0 (drive 1: fold is identity on [-1, 1]).
+        let flat = seq(0.0, 0.0, 4000);
+        let max_diff = flat
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff < 1e-9, "fold identity max diff {max_diff}");
+        // Folding at full Amount creates extra zero crossings vs the
+        // unfolded sine at the same pitch.
+        let c_folded = crossings(&folded);
+        let c_sine = crossings(&flat);
+        assert!(
+            c_folded > c_sine * 2,
+            "folded crossings {c_folded} sine {c_sine}"
+        );
+        // Square shape at full amount also stays bounded and differs.
+        let folded_sq = seq(100.0, 100.0, 4000);
+        assert!(folded_sq.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(folded_sq, folded);
     }
 
     #[test]
