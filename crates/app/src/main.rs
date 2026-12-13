@@ -16,6 +16,10 @@ struct App {
     audio: Option<ableton_audio::device::Output>,
     was_playing: bool,
     pending: Option<std::sync::mpsc::Receiver<ableton_audio::Mixdown>>,
+    /// Live input while the transport records: the device, the captured
+    /// mono samples and the transport time the take started.
+    take: Option<(ableton_audio::device::InputMonitor, Vec<f32>, f64)>,
+    takes: u32,
 }
 
 impl App {
@@ -69,12 +73,15 @@ impl App {
             audio: output.ok(),
             was_playing: false,
             pending: None,
+            take: None,
+            takes: 0,
         }
     }
 
     /// Feed the output stream: on play, render the Set off the UI thread and
     /// start it at the transport position; on stop, silence it.
     fn drive_audio(&mut self) {
+        self.drive_recording();
         let Some(out) = &self.audio else { return };
         let playing = self.shell.playing;
         if playing && !self.was_playing {
@@ -109,6 +116,93 @@ impl App {
                 player.load(mix.left, mix.right, seek);
             }
         }
+    }
+}
+
+impl App {
+    /// Capture live input while recording and playing; when either stops,
+    /// write the take into a new clip on every armed audio track with a
+    /// routed input.
+    fn drive_recording(&mut self) {
+        if self.shot.is_some() {
+            return;
+        }
+        let active = self.shell.recording && self.shell.playing;
+        if active && self.take.is_none() {
+            match ableton_audio::device::InputMonitor::open() {
+                Ok(monitor) => {
+                    let _ = monitor.pull(monitor.buffered());
+                    self.take = Some((monitor, Vec::new(), self.shell.transport.seconds()));
+                }
+                Err(reason) => {
+                    self.shell.recording = false;
+                    self.shell.status = format!("cannot record: no live input ({reason})");
+                }
+            }
+        }
+        if let Some((monitor, samples, _)) = &mut self.take {
+            samples.extend(monitor.pull(monitor.buffered()));
+        }
+        if !active {
+            if let Some((monitor, samples, start)) = self.take.take() {
+                self.finish_take(&samples, monitor.info.sample_rate, start);
+            }
+        }
+    }
+
+    fn finish_take(&mut self, samples: &[f32], rate: u32, start: f64) {
+        let targets: Vec<u64> = self
+            .shell
+            .set
+            .state()
+            .tracks
+            .iter()
+            .filter(|t| t.arm && t.kind == ableton_model::TrackKind::Audio && t.input != "None")
+            .map(|t| t.id)
+            .collect();
+        if targets.is_empty() {
+            self.shell.status = "take discarded: arm an audio track with an input".to_string();
+            return;
+        }
+        let dir = std::env::current_dir()
+            .unwrap_or_default()
+            .join("Able-ton Recordings");
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            self.shell.status = format!("cannot record into {}: {err}", dir.display());
+            return;
+        }
+        self.takes += 1;
+        let mut made = 0;
+        let mut last_err = String::new();
+        for track in targets {
+            let path = dir.join(format!(
+                "take-{}-{}-track{track}.wav",
+                std::process::id(),
+                self.takes
+            ));
+            match ableton_audio::record_live_clip(
+                &mut self.shell.set,
+                track,
+                &format!("Take {}", self.takes),
+                samples,
+                rate,
+                &path,
+                start,
+            ) {
+                Ok(_) => made += 1,
+                Err(err) => last_err = err,
+            }
+        }
+        self.shell.dirty |= made > 0;
+        self.shell.status = if made > 0 {
+            format!(
+                "recorded {:.2} s into {made} clip(s) in {}",
+                samples.len() as f64 / rate.max(1) as f64,
+                dir.display()
+            )
+        } else {
+            format!("take not recorded: {last_err}")
+        };
     }
 }
 

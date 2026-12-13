@@ -368,6 +368,7 @@ fn main() -> ExitCode {
                 track,
                 "Live Recording",
                 &samples,
+                monitor.info.sample_rate,
                 &source,
                 clip_start,
             ) {
