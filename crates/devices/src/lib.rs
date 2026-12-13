@@ -54,7 +54,11 @@ pub const COMPRESSOR_PARAMS: &[ParamSpec] = &[
     p("Makeup", "dB", 0.0, 24.0, 0.0),
 ];
 
-pub const RACK_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+pub const RACK_PARAMS: &[ParamSpec] = &[
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Round Robin", "", 0.0, 1.0, 0.0),
+    p("RR Slice Beats", "beats", 0.25, 4.0, 1.0),
+];
 
 pub const UTILITY_PARAMS: &[ParamSpec] = &[
     p("Gain", "dB", -35.0, 35.0, 0.0),
@@ -1370,8 +1374,35 @@ impl Processor {
     }
 
     fn rack(&mut self, left: &mut [f32], right: &mut [f32], frames: usize, sample_rate: u32) {
-        for device in &mut self.chain {
-            device.process(left, right, sample_rate);
+        // Audio-effect rack Round Robin (Live 13 row 11, v1 time-sliced
+        // semantics): with RR on, successive slices of RR Slice Beats
+        // (at the host tempo) are processed by successive chain devices
+        // alone, cycling. Note-triggered audio-rack cycling would need
+        // note events inside block processing and remains a gap. The
+        // Instrument Rack shares this fn but keeps serial behavior
+        // here (its RR is voice selection in the audio renderer).
+        let rr_on = self.id == "rack"
+            && self.values.get(1).copied().unwrap_or(0.0) > 0.5
+            && self.chain.len() >= 2;
+        if rr_on {
+            let beats = self.values.get(2).copied().unwrap_or(1.0).clamp(0.25, 4.0);
+            let slice_frames = (((beats * 60.0 / self.tempo_bpm.max(1.0)) * sample_rate as f32)
+                .round() as usize)
+                .max(1);
+            let mut start = 0usize;
+            let mut slice_idx = 0usize;
+            let chain_len = self.chain.len();
+            while start < frames {
+                let end = (start + slice_frames).min(frames);
+                let device = &mut self.chain[slice_idx % chain_len];
+                device.process(&mut left[start..end], &mut right[start..end], sample_rate);
+                start = end;
+                slice_idx += 1;
+            }
+        } else {
+            for device in &mut self.chain {
+                device.process(left, right, sample_rate);
+            }
         }
         let gain = db_to_gain(self.values[0]);
         for i in 0..frames {
@@ -4507,6 +4538,66 @@ mod tests {
         );
         let lfo2_raw = run("roar", &[(14, 10.0), (16, 100.0), (5, 100.0)], &tone);
         assert_ne!(lfo2_morph, lfo2_raw);
+    }
+
+    #[test]
+    fn audio_rack_round_robin_cycles_slices() {
+        // Chain: Utility at -20 dB (quiet) -> Utility at 0 dB (loud).
+        // RR off (serial): everything is quiet. RR on (1-beat slices
+        // at the default 120 bpm = 0.5 s): slices alternate quiet/loud.
+        let build = |rr: f32, slice_beats: f32, tempo: f32| {
+            let mut state = default_state("rack").unwrap();
+            state.values[1] = rr;
+            state.values[2] = slice_beats;
+            for gain in [-20.0f32, 0.0] {
+                let mut u = default_state("utility").unwrap();
+                u.values[0] = gain;
+                state.chain.push(u);
+            }
+            let mut p = Processor::new(&state).unwrap();
+            p.set_tempo(tempo);
+            let tone = sine(88_200, 440.0, 44_100);
+            let (mut l, mut r) = (tone.clone(), tone.clone());
+            p.process(&mut l, &mut r, 44_100);
+            l
+        };
+        let rms =
+            |v: &[f32]| -> f32 { (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt() };
+        let off = build(0.0, 1.0, 120.0);
+        let off0 = rms(&off[0..22_050]);
+        let off1 = rms(&off[22_050..44_100]);
+        assert!(
+            (off1 / off0.max(1e-9) - 1.0).abs() < 0.25,
+            "rr-off slices uniform {off0} {off1}"
+        );
+        assert!(off0 < 0.05, "rr-off serial quiet {off0}");
+        let on = build(1.0, 1.0, 120.0);
+        let s0 = rms(&on[0..22_050]);
+        let s1 = rms(&on[22_050..44_100]);
+        let s2 = rms(&on[44_100..66_150]);
+        let s3 = rms(&on[66_150..88_200]);
+        assert!(s0 < 0.05, "slice0 quiet {s0}");
+        assert!(s1 > s0 * 3.0, "slice1 loud {s1} vs {s0}");
+        assert!(s2 < s1 * 0.34, "slice2 quiet again {s2} vs {s1}");
+        assert!(s3 > s2 * 3.0, "slice3 loud again {s3} vs {s2}");
+        // Half-beat slices at 120 bpm (0.25 s): loud slice lands at
+        // 0.25-0.5 s instead of 0.5-1.0 s.
+        let half = build(1.0, 0.5, 120.0);
+        assert!(
+            rms(&half[11_025..22_050]) > rms(&half[0..11_025]) * 3.0,
+            "half-beat second slice loud {} first {}",
+            rms(&half[11_025..22_050]),
+            rms(&half[0..11_025])
+        );
+        // At 60 bpm one beat is 1 s: still on the quiet device at
+        // 0.5-0.9 s, loud only in the second beat.
+        let slow = build(1.0, 1.0, 60.0);
+        assert!(
+            rms(&slow[66_150..88_200]) > rms(&slow[22_050..39_690]) * 3.0,
+            "60bpm late {} early {}",
+            rms(&slow[66_150..88_200]),
+            rms(&slow[22_050..39_690])
+        );
     }
 
     #[test]
