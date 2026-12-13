@@ -413,7 +413,11 @@ impl Default for SetState {
             tempo: 120.0,
             signature: (4, 4),
             tracks: Vec::new(),
-            main: Track::new(0, "Main".to_string(), TrackKind::Main, 7),
+            // The Main fader starts at unity (0 dB) so the render matches the sum.
+            main: Track {
+                volume: 1.0,
+                ..Track::new(0, "Main".to_string(), TrackKind::Main, 7)
+            },
             loop_brace: LoopBrace::default(),
             punch_in: None,
             punch_out: None,
@@ -427,6 +431,21 @@ impl Default for SetState {
 }
 
 impl SetState {
+    /// A track that can hold devices: any track by id, or the Main track.
+    pub fn device_track(&self, id: u64) -> Option<&Track> {
+        if id == self.main.id {
+            return Some(&self.main);
+        }
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    fn device_track_mut(&mut self, id: u64) -> Option<&mut Track> {
+        if id == self.main.id {
+            return Some(&mut self.main);
+        }
+        self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
     fn next_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -1393,15 +1412,11 @@ impl LiveSet {
     }
 
     pub fn add_device(&mut self, track_id: u64, device: DeviceState) -> Result<usize, ModelError> {
-        if !self.state.tracks.iter().any(|t| t.id == track_id) {
+        if self.state.device_track(track_id).is_none() {
             return Err(ModelError::TrackNotFound(track_id));
         }
         Ok(self.edit(|s| {
-            let track = s
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
-                .expect("checked");
+            let track = s.device_track_mut(track_id).expect("checked");
             track.devices.push(device);
             track.devices.len() - 1
         }))
@@ -1410,15 +1425,13 @@ impl LiveSet {
     pub fn remove_device(&mut self, track_id: u64, index: usize) -> Result<(), ModelError> {
         let track = self
             .state
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
+            .device_track(track_id)
             .ok_or(ModelError::TrackNotFound(track_id))?;
         if index >= track.devices.len() {
             return Err(ModelError::DeviceNotFound(index));
         }
         self.edit(|s| {
-            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+            if let Some(track) = s.device_track_mut(track_id) {
                 track.devices.remove(index);
             }
         });
@@ -1435,15 +1448,13 @@ impl LiveSet {
     ) -> Result<(), ModelError> {
         let track = self
             .state
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
+            .device_track(track_id)
             .ok_or(ModelError::TrackNotFound(track_id))?;
         if index >= track.devices.len() {
             return Err(ModelError::DeviceNotFound(index));
         }
         self.edit(|s| {
-            if let Some(track) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+            if let Some(track) = s.device_track_mut(track_id) {
                 track.devices[index] = device.clone();
             }
         });
@@ -1459,9 +1470,7 @@ impl LiveSet {
     ) -> Result<(), ModelError> {
         let track = self
             .state
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
+            .device_track(track_id)
             .ok_or(ModelError::TrackNotFound(track_id))?;
         let device = track
             .devices
@@ -1472,9 +1481,7 @@ impl LiveSet {
         }
         self.edit(|s| {
             if let Some(device) = s
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
+                .device_track_mut(track_id)
                 .and_then(|t| t.devices.get_mut(index))
             {
                 device.values[param] = value;
@@ -1491,18 +1498,14 @@ impl LiveSet {
     ) -> Result<(), ModelError> {
         let track = self
             .state
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
+            .device_track(track_id)
             .ok_or(ModelError::TrackNotFound(track_id))?;
         if index >= track.devices.len() {
             return Err(ModelError::DeviceNotFound(index));
         }
         self.edit(|s| {
             if let Some(device) = s
-                .tracks
-                .iter_mut()
-                .find(|t| t.id == track_id)
+                .device_track_mut(track_id)
                 .and_then(|t| t.devices.get_mut(index))
             {
                 device.bypass = bypass;

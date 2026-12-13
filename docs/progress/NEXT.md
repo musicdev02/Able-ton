@@ -4,7 +4,6 @@ Ordered. Take the top item. Never leave this list empty.
 
 1. M8 follow-up: routing menus as drop-down lists (preset cycling and live-input recording shipped).
 2. M5 follow-up: Sampler and Simpler engines from §1g/§1h (zones, loop modes, slicing), then Collision, Electric, Impulse, Tension catalogs and engines; audio-effect parameter catalogs; per-device panels beyond generic bars.
-2b. Mix: demo Sets peak above 1.0 (up to 1.39); add a main-track limiter or gain staging, and decide export format clipping.
 2c. M9: MIDI effects as live chain devices so a MIDI-effect rack can hold them; Drum Rack choke groups and per-pad sends.
 3. M12 remainder: generated core-library content (row 19), Phaser-Flanger panel (row 29), step playback-rate multipliers (row 1), groove tools.
 4. M7 follow-up: per-mode warp DSP refinement beyond Beats/Re-Pitch slicing.

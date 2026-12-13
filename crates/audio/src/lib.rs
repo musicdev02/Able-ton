@@ -3847,6 +3847,13 @@ pub fn render_set_with_input(
             }
         }
     }
+    // The Main track: its fader, pan, automation and devices act on the sum.
+    let main = &set.state().main;
+    for (l, r) in out.left.iter_mut().zip(out.right.iter_mut()) {
+        *l *= main.volume;
+        *r *= main.volume;
+    }
+    process_track(main, &mut out, sample_rate);
     out
 }
 
@@ -4318,6 +4325,34 @@ mod tests {
             .fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(head > 0.05, "drum hit did not sound");
         assert!(tail < head * 0.1, "drum hit did not decay");
+    }
+
+    #[test]
+    fn a_limiter_on_the_main_track_holds_a_loud_mix_under_its_ceiling() {
+        use ableton_model::{Note, TrackKind};
+        let mut set = LiveSet::new();
+        for _ in 0..16 {
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Loud", 1.0).unwrap();
+            let note = Note {
+                pitch: 48,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+        }
+        let loud = render_set(&set, 0.5, 44_100).peak();
+        assert!(loud > 1.0, "sixteen unison voices should clip, got {loud}");
+        let main = set.state().main.id;
+        let mut limiter = ableton_devices::default_state("limiter").unwrap();
+        limiter.values[0] = -1.0;
+        set.add_device(main, limiter).unwrap();
+        let held = render_set(&set, 0.5, 44_100).peak();
+        assert!(
+            held <= 10f32.powf(-1.0 / 20.0) + 1e-3,
+            "limited peak {held}"
+        );
     }
 
     #[test]
