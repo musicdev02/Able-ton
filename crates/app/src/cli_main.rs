@@ -2094,13 +2094,6 @@ fn build_sixth_demo(path: PathBuf) -> Result<String, String> {
             );
         }
         for sixteenth in 0..16 {
-            let sm = (noise_at((bar_start * sr as f64) as usize + sixteenth * 661, 0x51a5)
-                + noise_at(
-                    (bar_start * sr as f64) as usize + sixteenth * 661 + 1,
-                    0x51a5,
-                ))
-                * 0.5;
-            let _ = sm;
             add_burst(
                 &mut drums,
                 bar_start + sixteenth as f64 * beat / 4.0,
@@ -2193,7 +2186,7 @@ fn build_sixth_demo(path: PathBuf) -> Result<String, String> {
         if !wt.values.is_empty() {
             wt.values[0] = 30.0;
         }
-        set.add_device(lead, wt).map_err(|e| e.to_string());
+        set.add_device(lead, wt).map_err(|e| e.to_string())?;
     }
 
     let texture = set.add_track(TrackKind::Audio);
