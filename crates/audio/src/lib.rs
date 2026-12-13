@@ -1586,8 +1586,10 @@ fn meld_osc(
             // RMS instead of accumulating level. Tone sweeps ring
             // time logarithmically 10..210 ms (10*21^Tone), matching
             // Meld's other time/frequency sweeps: endpoints unchanged,
-            // midpoint now ~46 ms instead of 110 ms.
-            let density = 1.0 + (m2 as f64 / 100.0) * 39.0;
+            // midpoint now ~46 ms instead of 110 ms. Rate (m2) likewise
+            // sweeps density logarithmically 1..40/s (40^Rate; midpoint
+            // ~6.3/s instead of linear 20.5/s).
+            let density = 40f64.powf((m2 as f64 / 100.0).clamp(0.0, 1.0));
             let tau = 0.01 * 21f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
             let window = ((3.0 * tau * density).ceil() as i64).clamp(4, 24);
             let cur = (t * density).floor() as i64;
@@ -8359,6 +8361,51 @@ mod tests {
     }
 
     #[test]
+    fn meld_rain_rate_log_sweep_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        11,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // Tone 0 (tau 10 ms) keeps the minimum 4-event window/scale
+        // at every rate, so renders are bit-identical until the
+        // second droplet arrives at 1/density. Log sweep arrivals:
+        // Rate 50 -> ~158 ms, 75 -> ~63 ms, 100 -> 25 ms (previous
+        // linear Rate 50 arrived at ~49 ms).
+        let slow = seq(0.0, 4410);
+        let mid = seq(50.0, 4410);
+        assert_eq!(mid, slow, "log rain rate50 identical through 100 ms");
+        let three_quarter = seq(75.0, 4410);
+        assert_eq!(
+            three_quarter[..2770],
+            slow[..2770],
+            "log rain rate75 identical until its ~63 ms droplet"
+        );
+        assert_ne!(three_quarter[3528..4410], slow[3528..4410]);
+        let fast = seq(100.0, 4410);
+        assert_eq!(
+            fast[..1102],
+            slow[..1102],
+            "rain rate100 identical until its 25 ms droplet"
+        );
+        assert_ne!(fast[2205..4410], slow[2205..4410]);
+        assert!(fast.iter().all(|y| y.is_finite()));
+    }
+
+    #[test]
     fn meld_rain_tone_log_sweep_behaves() {
         let seq = |m1: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
@@ -8561,11 +8608,12 @@ mod tests {
                 .map(|y| y.abs())
                 .fold(0.0f64, f64::max)
         );
-        // Rain (density 8/s from m2=18, long ring m1=100): the step
-        // across an event boundary (t=0.125 s) is no larger than
-        // ordinary sample-to-sample steps elsewhere — overlapping
-        // droplets ring through instead of click-resetting.
-        let rain = seq(11, 100.0, 18.0, 44_100);
+        // Rain (density ~8/s from m2=56 under the log Rate sweep,
+        // long ring m1=100): the step across an event boundary
+        // (t=0.125 s) is no larger than ordinary sample-to-sample
+        // steps elsewhere — overlapping droplets ring through
+        // instead of click-resetting.
+        let rain = seq(11, 100.0, 56.0, 44_100);
         assert!(rain.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
         let boundary = (0.125 * 44_100.0) as usize;
         let step = (rain[boundary] - rain[boundary - 1]).abs();
