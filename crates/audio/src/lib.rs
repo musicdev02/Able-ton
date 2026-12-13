@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::path::Path;
 
 pub mod analog;
+pub mod collision;
 pub mod device;
 pub mod drift;
 pub mod electric;
@@ -856,6 +857,10 @@ enum Voice {
         params: electric::ElectricParams,
         gain: f32,
     },
+    Collision {
+        params: collision::CollisionParams,
+        gain: f32,
+    },
     Drift {
         params: drift::DriftParams,
         gain: f32,
@@ -1289,7 +1294,21 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         }
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
-        "tension" | "collision" => Some(Voice::Pluck {
+        "collision" => {
+            let params = collision::CollisionParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::COLLISION_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Collision {
+                gain: params.gain,
+                params,
+            })
+        }
+        "tension" => Some(Voice::Pluck {
             feedback: 0.99 - (value(0).clamp(0.0, 100.0) / 100.0) * 0.05,
             gain: db_gain(value(1)),
         }),
@@ -2738,6 +2757,7 @@ fn render_notes(
             Voice::Analog { gain, .. } => (0.0, 1.0, gain),
             Voice::Pluck { gain, .. } => (0.0, 1.0, gain),
             Voice::Electric { gain, .. } => (0.0, 1.0, gain),
+            Voice::Collision { gain, .. } => (0.0, 1.0, gain),
             Voice::Drift { gain, .. } => (0.0, 1.0, gain),
             Voice::Meld { gain, .. } => (0.0, 1.0, gain),
         };
@@ -2764,6 +2784,8 @@ fn render_notes(
             length + params.release_frames(sr)
         } else if let Voice::Electric { params, .. } = voice {
             length + params.release_frames(sr)
+        } else if let Voice::Collision { params, .. } = voice {
+            length + params.release_frames(sr)
         } else if let Voice::Wavetable { params, .. } = voice {
             length + params.release_frames(sr)
         } else {
@@ -2773,6 +2795,7 @@ fn render_notes(
         let mut wavetable_note = wavetable::WavetableNote::new(0x7ab1e ^ note.pitch as u64);
         let mut drift_note = drift::DriftNote::new(0xd71f ^ note.pitch as u64);
         let mut electric_note = electric::ElectricNote::new(0xe1ec ^ note.pitch as u64);
+        let mut collision_note = collision::CollisionNote::new(0xc011 ^ note.pitch as u64);
         let mut operator_note = operator::OperatorNote::new(0x0b5 ^ note.pitch as u64);
         let mut analog_note =
             analog::AnalogNote::new(0xa7a1 ^ (note_index as u64) << 8 ^ note.pitch as u64);
@@ -3116,6 +3139,12 @@ fn render_notes(
                 Voice::Electric { params, .. } => {
                     let vel = note.velocity as f64 / 127.0;
                     electric_note.sample(&params, note.pitch, vel, i, held_frames, sr) * amp
+                }
+                Voice::Collision { params, .. } => {
+                    let vel = note.velocity as f64 / 127.0;
+                    let [l, r] = collision_note.sample(&params, freq, vel, i, held_frames, sr);
+                    side = (r - l) * 0.5 * amp;
+                    (l + r) * 0.5 * amp
                 }
                 Voice::Drift { params, .. } => {
                     let [l, r] = drift_note.sample(
@@ -3966,6 +3995,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Analog { gain, .. } => gain,
         Voice::Pluck { gain, .. } => gain,
         Voice::Electric { gain, .. } => gain,
+        Voice::Collision { gain, .. } => gain,
         Voice::Drift { gain, .. } => gain,
         Voice::Meld { gain, .. } => gain,
     };
@@ -4818,6 +4848,29 @@ mod tests {
         assert!((quiet.peak() / free.peak() - 0.501).abs() < 0.02);
         let right = build(0, 0.0, 1.0);
         assert!(right.left.iter().all(|s| s.abs() < 1e-6) && right.peak() > 0.01);
+    }
+
+    #[test]
+    fn physical_model_defaults_render_at_a_sane_level() {
+        use ableton_model::{Note, TrackKind};
+        for id in ["electric", "collision", "tension"] {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Keys", 1.0).unwrap();
+            for pitch in [48, 60, 72] {
+                let note = Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 100,
+                };
+                set.add_note(clip, note).unwrap();
+            }
+            set.add_device(track, ableton_devices::default_state(id).unwrap())
+                .unwrap();
+            let peak = render_set(&set, 1.0, 44_100).peak();
+            assert!(peak > 0.02 && peak < 1.0, "{id} peak {peak}");
+        }
     }
 
     #[test]
