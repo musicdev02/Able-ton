@@ -1291,6 +1291,7 @@ fn meld_osc(
     t: f64,
     pitch: u8,
     sr: f64,
+    lfo_value: f64,
     fb_state: &mut f64,
 ) -> f64 {
     let phase = TAU * freq * t;
@@ -1337,7 +1338,9 @@ fn meld_osc(
             // Swarm: seven detuned copies (spacing from Rate/m2) with a
             // shared slow wobble (Amount/m1), edge voices weighted down.
             let spacing = (m2 as f64 / 100.0) * 50.0;
-            let wobble = (TAU * 0.5 * t).sin() * (m1 as f64 / 100.0) * 25.0;
+            // Wobble tracks the engine's post-FX LFO1 value (rate and
+            // waveform), replacing the previous fixed 0.5 Hz sine.
+            let wobble = lfo_value * (m1 as f64 / 100.0) * 25.0;
             let mut sum = 0.0;
             let mut norm = 0.0;
             for k in -3i32..=3 {
@@ -3094,6 +3097,7 @@ fn render_notes(
                             ta,
                             note.pitch,
                             sr,
+                            lfo_a,
                             &mut meld_fb_a[vi],
                         );
                         let ob_v = meld_osc(
@@ -3104,6 +3108,7 @@ fn render_notes(
                             tb,
                             note.pitch,
                             sr,
+                            lfo_b,
                             &mut meld_fb_b[vi],
                         );
                         let fa_filt = meld_filter(
@@ -7303,6 +7308,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut st,
                     );
                     if carried {
@@ -7351,6 +7357,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut state,
                     )
                 })
@@ -7509,6 +7516,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut st,
                     );
                     if carried {
@@ -7593,6 +7601,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut state,
                     )
                 })
@@ -7649,6 +7658,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut state,
                     )
                 })
@@ -7699,7 +7709,7 @@ mod tests {
         let seq = |kind: u8, m1: f32, m2: f32, freq: f64, sr: f64, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
             (0..n)
-                .map(|i| meld_osc(kind, m1, m2, freq, i as f64 / sr, 69, sr, &mut state))
+                .map(|i| meld_osc(kind, m1, m2, freq, i as f64 / sr, 69, sr, 0.0, &mut state))
                 .collect()
         };
         // Noise Loop grains advance at the pitch ratio: freq 880 vs
@@ -7765,6 +7775,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut state,
                     )
                 })
@@ -8010,6 +8021,7 @@ mod tests {
                         i as f64 / 44_100.0,
                         69,
                         44_100.0,
+                        0.0,
                         &mut state,
                     )
                 })
@@ -8064,6 +8076,7 @@ mod tests {
                     i as f64 / 44_100.0,
                     69,
                     44_100.0,
+                    0.0,
                     &mut state,
                 )
             })
@@ -8101,6 +8114,7 @@ mod tests {
                     i as f64 / 44_100.0,
                     69,
                     44_100.0,
+                    0.0,
                     &mut state2,
                 )
             })
@@ -8111,6 +8125,35 @@ mod tests {
             .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
             .fold(0.0f64, f64::max);
         assert!(max_diff < 1e-9, "rough0 identity {max_diff}");
+    }
+
+    #[test]
+    fn meld_swarm_wobble_follows_engine_lfo() {
+        // Swarm wobble now tracks the engine LFO1 value passed in:
+        // with Amount (m1) 0 the LFO input is ignored (identical
+        // buffers), with Amount on, a 2 Hz LFO wobble changes the
+        // render vs a constant LFO value, and stays bounded.
+        let seq = |m1: f32, lfo: &dyn Fn(f64) -> f64, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    meld_osc(3, m1, 50.0, 440.0, t, 69, 44_100.0, lfo(t), &mut state)
+                })
+                .collect()
+        };
+        let wobbling = seq(100.0, &|t| (TAU * 2.0 * t).sin(), 4410);
+        let still = seq(100.0, &|_| 0.0, 4410);
+        assert_ne!(wobbling, still);
+        assert!(wobbling.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        let flat_a = seq(0.0, &|t| (TAU * 2.0 * t).sin(), 4410);
+        let flat_b = seq(0.0, &|_| 0.0, 4410);
+        assert_eq!(flat_a, flat_b);
+        // Constant nonzero LFO value shifts the whole swarm sharp:
+        // differs from wobbling and from still.
+        let shifted = seq(100.0, &|_| 1.0, 4410);
+        assert_ne!(shifted, still);
+        assert_ne!(shifted, wobbling);
     }
 
     #[test]
