@@ -1354,8 +1354,12 @@ fn meld_osc(
             // waveform), replacing the previous fixed 0.5 Hz sine. Its
             // depth couples to spacing: 12.5c base vibrato at spacing 0
             // rising to the previous fixed 25c at spacing 50, so wider
-            // swarms wobble proportionally deeper.
-            let wobble = lfo_value * (m1 as f64 / 100.0) * (12.5 + spacing * 0.25);
+            // swarms wobble proportionally deeper. Amount uses a
+            // square curve for finer low-end control (spacing itself
+            // stays linear in cents, the perceptual pitch domain):
+            // endpoints 0/100 unchanged, Amt 50 now quarter depth.
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let wobble = lfo_value * amt * amt * (12.5 + spacing * 0.25);
             let mut sum = 0.0;
             let mut norm = 0.0;
             // Voice weights taper Gaussianly with detune distance in
@@ -9524,6 +9528,58 @@ mod tests {
         let mid = seq(50.0, 0.0, 44_100);
         assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         assert_ne!(mid, full);
+    }
+
+    #[test]
+    fn meld_swarm_amount_curve_behaves() {
+        // Spacing 0 + constant LFO +1: the whole stack is unison, so
+        // crossings over 4 s measure the wobble depth directly
+        // (base depth 12.5c at spacing 0 before the Amount curve).
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        3,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        1.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let n = 176_400; // 4 s
+        let base = crossings(&seq(0.0, n));
+        assert!(
+            (1758..1762).contains(&base),
+            "swarm amount0 crossings {base}"
+        );
+        // Square curve: Amt 25 -> 0.78125c (~1761 crossings; linear
+        // depth 3.125c gave ~1764), Amt 50 -> 3.125c (~1764; linear
+        // 6.25c gave ~1767).
+        let c25 = crossings(&seq(25.0, n));
+        assert!(
+            (1760..1762).contains(&c25),
+            "swarm amount25 crossings {c25}"
+        );
+        let c50 = crossings(&seq(50.0, n));
+        assert!(
+            (1763..1765).contains(&c50),
+            "swarm amount50 crossings {c50}"
+        );
+        // Amt 100 endpoint unchanged at full 12.5c depth (~1773).
+        let c100 = crossings(&seq(100.0, n));
+        assert!(
+            (1771..1775).contains(&c100),
+            "swarm amount100 crossings {c100}"
+        );
+        assert!(c100 > c50 && c50 > c25 && c25 >= base);
     }
 
     #[test]
