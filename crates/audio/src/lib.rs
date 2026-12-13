@@ -1579,12 +1579,16 @@ fn meld_osc(
             // (m2) is bipolar around unison: knob 50 = 0 cents (both
             // copies identical), 0 = -50 cents, 100 = +50 cents
             // (previously one-sided 0..+50 with the default already
-            // detuned +25). Pulse stays at 50%: with Detune occupying
-            // m2 there is no free macro for Tone in this type.
+            // detuned +25). The copy's pulse width derives from the
+            // detune magnitude (0.5 - 0.3*|cents|/50: 50% at unison,
+            // 20% at full detune) since Detune occupies m2 and no free
+            // macro remains for Tone in this type; the main voice
+            // stays at 50%.
             let detuned = freq * 2f64.powf((m2 as f64 - 50.0) / 1200.0);
+            let copy_pulse = 0.5 - 0.3 * ((m2 as f64 - 50.0).abs() / 50.0);
             let copy = basic_wave(
                 m1 as f64 / 100.0,
-                0.5,
+                copy_pulse,
                 TAU * detuned * t,
                 (detuned * t).fract(),
             );
@@ -8691,6 +8695,47 @@ mod tests {
         assert!(sub.iter().all(|y| *y == 0.0 || *y == 1.0));
         let d_sub = duty(&sub);
         assert!((0.45..0.55).contains(&d_sub), "sub sync duty {d_sub}");
+    }
+
+    #[test]
+    fn meld_dual_pulse_from_detune_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        13,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let duty =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+        // Square morph at unison (m2=50): copy pulse = 50%, both
+        // voices identical squares -> 50% total duty.
+        let uni = seq(100.0, 50.0, 44_100);
+        let d_uni = duty(&uni);
+        assert!((0.48..0.52).contains(&d_uni), "dual unison duty {d_uni}");
+        // Full detune (m2=100, +50c): copy pulse narrows to 20%, so
+        // both-positive overlap drops well below the old 50%-duty
+        // copy's ~50% output duty (measured ~0.245 incl. morph tilt).
+        let det = seq(100.0, 100.0, 44_100);
+        let d_det = duty(&det);
+        assert!((0.18..0.32).contains(&d_det), "dual detuned duty {d_det}");
+        assert_ne!(det, uni);
+        assert!(det.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        // Negative full detune (m2=0) narrows identically (magnitude).
+        let neg = seq(100.0, 0.0, 44_100);
+        let d_neg = duty(&neg);
+        assert!((0.18..0.32).contains(&d_neg), "dual neg duty {d_neg}");
     }
 
     #[test]
