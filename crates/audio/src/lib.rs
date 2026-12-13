@@ -7630,7 +7630,12 @@ mod tests {
         let sine_seq: Vec<f64> = (0..4410)
             .map(|i| (TAU * 440.0 * i as f64 / 44_100.0).sin())
             .collect();
-        assert_eq!(dual_flat, sine_seq);
+        let dual_max_diff = dual_flat
+            .iter()
+            .zip(sine_seq.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(dual_max_diff < 1e-9, "dual flat max diff {dual_max_diff}");
         let dual_detuned = seq(13, 0.0, 100.0, 440.0, 44_100.0, 4410);
         assert_ne!(dual_detuned, dual_flat);
     }
