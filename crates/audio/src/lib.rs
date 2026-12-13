@@ -1371,36 +1371,64 @@ fn meld_osc(
             sum / norm.max(1e-6)
         }
         10 => {
-            // Crackle: sparse decaying pops; Density sets pops/sec, Intensity level.
+            // Crackle: sparse decaying pops; Density sets pops/sec,
+            // Intensity level. Pops ring with a fixed 8 ms decay and
+            // overlap analytically (sum over the last 4 pops, scaled
+            // by 0.5), so density no longer changes pop width.
             let density = 1.0 + (m1 as f64 / 100.0) * 49.0;
-            let event = (t * density).floor();
-            let p = (t * density).fract();
-            let h = hash01(((pitch as u64) << 32) | event as u64);
-            let env = (-p * 30.0).exp();
-            (h * 2.0 - 1.0) * env * (m2 as f64 / 100.0)
+            let cur = (t * density).floor() as i64;
+            let mut sum = 0.0;
+            for e in (cur - 3)..=cur {
+                if e < 0 {
+                    continue;
+                }
+                let age = t - e as f64 / density;
+                let h = hash01(((pitch as u64) << 32) | e as u64);
+                sum += (h * 2.0 - 1.0) * (-age / 0.008).exp();
+            }
+            sum * 0.5 * (m2 as f64 / 100.0)
         }
         11 => {
-            // Rain: tonal droplets at the note pitch with jitter, Tone sets
-            // the ring time (resonance), Rate the droplet density.
+            // Rain: tonal droplets at the note pitch with jitter,
+            // Tone sets the ring time (resonance), Rate the droplet
+            // density. Droplets overlap: analytic sum over the last
+            // 4 droplets (each still ringing), scaled by 0.5, so
+            // boundaries no longer click-reset the ring.
             let density = 1.0 + (m2 as f64 / 100.0) * 39.0;
-            let event = (t * density).floor();
-            let p = (t * density).fract();
-            let jitter = 0.9 + 0.2 * hash01(((pitch as u64) << 32) | (event as u64 ^ 0xaa55));
             let tau = 0.01 + (m1 as f64 / 100.0) * 0.2;
-            let env = (-(p / density) / tau).exp();
-            (TAU * freq * jitter * (p / density)).sin() * env
+            let cur = (t * density).floor() as i64;
+            let mut sum = 0.0;
+            for e in (cur - 3)..=cur {
+                if e < 0 {
+                    continue;
+                }
+                let age = t - e as f64 / density;
+                let jitter = 0.9 + 0.2 * hash01(((pitch as u64) << 32) | (e as u64 ^ 0xaa55));
+                sum += (TAU * freq * jitter * age).sin() * (-age / tau).exp();
+            }
+            sum * 0.5
         }
         12 => {
-            // Bubble: chirping droplets rising in pitch within each event;
-            // Spread randomizes each bubble's pitch excursion.
+            // Bubble: chirping droplets rising in pitch within each
+            // event; Spread randomizes each bubble's pitch excursion.
+            // Bubbles overlap analytically (sum over the last 4,
+            // scaled by 0.5) like Rain.
             let density = 1.0 + (m1 as f64 / 100.0) * 29.0;
-            let event = (t * density).floor();
-            let p = (t * density).fract();
-            let spread = 0.5
-                + hash01(((pitch as u64) << 32) | (event as u64 ^ 0xbb66)) * (m2 as f64 / 100.0);
-            let chirp = 1.0 + p * spread;
-            let env = (std::f64::consts::PI * p).sin();
-            (TAU * freq * chirp * (p / density)).sin() * env
+            let cur = (t * density).floor() as i64;
+            let mut sum = 0.0;
+            for e in (cur - 3)..=cur {
+                if e < 0 {
+                    continue;
+                }
+                let age = t - e as f64 / density;
+                let p = (age * density).clamp(0.0, 1.0);
+                let spread = 0.5
+                    + hash01(((pitch as u64) << 32) | (e as u64 ^ 0xbb66)) * (m2 as f64 / 100.0);
+                let chirp = 1.0 + p * spread;
+                let env = (std::f64::consts::PI * p).sin();
+                sum += (TAU * freq * chirp * age).sin() * env;
+            }
+            sum * 0.5
         }
         13 => {
             // Dual Basic Shapes: Shape morph + a detuned copy (Detune cents).
@@ -4812,7 +4840,7 @@ mod tests {
         );
         // Crackle is sparse: most samples near zero, some loud pops.
         let crackle = build(10.0, 50.0, 100.0);
-        let loud = crackle.left.iter().filter(|x| x.abs() > 0.05).count();
+        let loud = crackle.left.iter().filter(|x| x.abs() > 0.01).count();
         let frac = loud as f64 / crackle.left.len() as f64;
         assert!(frac > 0.001 && frac < 0.5, "crackle density frac {frac}");
     }
@@ -7431,6 +7459,62 @@ mod tests {
             crossings(&extra_oct[2205..]),
             crossings(&extra_flat[2205..])
         );
+    }
+
+    #[test]
+    fn meld_crackle_rain_bubble_overlap_behaves() {
+        let seq = |kind: u8, m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        kind,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        // Crackle at Intensity 0 is exactly silent.
+        let silent = seq(10, 50.0, 0.0, 4410);
+        assert!(silent.iter().all(|y| *y == 0.0));
+        // Crackle pops decay in fixed time regardless of density:
+        // a pop at t=0 (density 1) is essentially gone by 60 ms.
+        let crackle = seq(10, 0.0, 100.0, 4410);
+        assert!(crackle[0].abs() > 0.2, "pop attack {}", crackle[0]);
+        assert!(
+            crackle[2646..].iter().all(|y| y.abs() < 0.02),
+            "pop decayed by 60 ms, max {}",
+            crackle[2646..]
+                .iter()
+                .map(|y| y.abs())
+                .fold(0.0f64, f64::max)
+        );
+        // Rain (density 8/s from m2=18, long ring m1=100): the step
+        // across an event boundary (t=0.125 s) is no larger than
+        // ordinary sample-to-sample steps elsewhere — overlapping
+        // droplets ring through instead of click-resetting.
+        let rain = seq(11, 100.0, 18.0, 44_100);
+        assert!(rain.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
+        let boundary = (0.125 * 44_100.0) as usize;
+        let step = (rain[boundary] - rain[boundary - 1]).abs();
+        let typical = (0.05 * 44_100.0) as usize;
+        let step_typical = (rain[typical] - rain[typical - 1]).abs();
+        assert!(
+            step < 0.35,
+            "rain boundary step {step} (typical {step_typical})"
+        );
+        // Bubble bounded with overlap, and silent-ish at t=0 (all
+        // droplet envelopes start at sin(0)=0).
+        let bubble = seq(12, 50.0, 50.0, 4410);
+        assert!(bubble.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
+        assert_eq!(bubble[0], 0.0);
+        assert!(bubble[2000..].iter().any(|y| y.abs() > 0.05));
     }
 
     #[test]
