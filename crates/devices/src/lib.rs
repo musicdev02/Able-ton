@@ -440,6 +440,16 @@ pub const ROAR_PARAMS: &[ParamSpec] = &[
     p("Curve", "", 0.0, 11.0, 0.0),
     p("Amount 2", "%", 0.0, 150.0, 50.0),
     p("Color Comp", "", 0.0, 1.0, 0.0),
+    p("LFO1 Rate", "Hz", 0.01, 20.0, 1.0),
+    p("LFO1 Amount", "%", 0.0, 100.0, 0.0),
+    p("LFO1 Bias", "%", 0.0, 100.0, 0.0),
+    p("LFO2 Rate", "Hz", 0.01, 20.0, 1.0),
+    p("LFO2 Amount", "%", 0.0, 100.0, 0.0),
+    p("LFO2 Bias", "%", 0.0, 100.0, 0.0),
+    p("Env Amount", "%", 0.0, 100.0, 0.0),
+    p("Env Bias", "%", 0.0, 100.0, 0.0),
+    p("LFO1 Wave", "", 0.0, 4.0, 0.0),
+    p("LFO2 Wave", "", 0.0, 4.0, 0.0),
 ];
 
 pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
@@ -898,6 +908,25 @@ pub fn clamp_values(spec: &DeviceSpec, values: &mut [f32]) {
 
 fn db_to_gain(db: f32) -> f32 {
     10f32.powf(db / 20.0)
+}
+
+/// Roar LFO waveforms (manual §29.33.3): 0 Sine, 1 Triangle, 2 Square,
+/// 3 Ramp Up, 4 Ramp Down. Phase is in cycles (0..1 wraps).
+fn roar_lfo_wave(kind: u8, phase: f32) -> f32 {
+    let p = phase.rem_euclid(1.0);
+    match kind {
+        1 => 1.0 - 2.0 * (2.0 * p - 1.0).abs(),
+        2 => {
+            if p < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        3 => 2.0 * p - 1.0,
+        4 => 1.0 - 2.0 * p,
+        _ => (std::f32::consts::TAU * p).sin(),
+    }
 }
 
 /// Roar shaper curves (manual §29.33.2): 0 Soft Sine, 1 Digital Clip,
@@ -1995,7 +2024,6 @@ impl Processor {
         let drive_g = self.values[0];
         let tone = (self.values.get(1).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0);
         let amount1 = (self.values.get(2).copied().unwrap_or(50.0) / 100.0).clamp(0.0, 1.5);
-        let bias = (self.values.get(3).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0) * 0.4;
         let feedback = (self.values.get(4).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 0.95);
         let mix = (self.values.get(5).copied().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
         let routing = self
@@ -2018,7 +2046,6 @@ impl Processor {
         let sr = sample_rate as f32;
         let a_shelf = 1.0 - (-std::f32::consts::TAU * 200.0 / sr).exp();
         let len = self.buffer.len();
-        let g1 = db_to_gain(drive_g) * (0.25 + amount1 * 1.5);
         let g2 = 1.0 + amount2 * 2.0;
         let shape = |x: f32, phase: f32, gain: f32, bias_in: f32| -> f32 {
             roar_shape(curve, x * gain + bias_in, phase)
@@ -2041,6 +2068,65 @@ impl Processor {
                 }
             }
         }
+        // Modulation section (manual §29.33.3): two LFOs and an envelope
+        // follower driving Shaper Amount (stage 1) and Bias. Amounts are
+        // additive around the static Amount/Bias parameters; LFO2 and the
+        // envelope follower use fixed attack/release times in this v1.
+        let lfo1_rate = self
+            .values
+            .get(11)
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.01, 20.0);
+        let lfo1_amt = (self.values.get(12).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo1_bias = (self.values.get(13).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo2_rate = self
+            .values
+            .get(14)
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.01, 20.0);
+        let lfo2_amt = (self.values.get(15).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let lfo2_bias = (self.values.get(16).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let env_amt = (self.values.get(17).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let env_bias = (self.values.get(18).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let wave1 = self
+            .values
+            .get(19)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 4.0) as u8;
+        let wave2 = self
+            .values
+            .get(20)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 4.0) as u8;
+        let bias_raw = (self.values.get(3).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0);
+        let mut mod_amt = vec![0.0f32; frames];
+        let mut mod_bias = vec![0.0f32; frames];
+        {
+            let attack_c = (-1.0 / (sr * 0.01).max(1.0)).exp();
+            let release_c = (-1.0 / (sr * 0.1).max(1.0)).exp();
+            for i in 0..frames {
+                let level = ((dry_l[i] + dry_r[i]) * 0.5).abs();
+                let coeff = if level > self.ap_state[0][2] {
+                    attack_c
+                } else {
+                    release_c
+                };
+                self.ap_state[0][2] = coeff * self.ap_state[0][2] + (1.0 - coeff) * level;
+                let env_norm = (self.ap_state[0][2] * 2.0).clamp(0.0, 1.0);
+                let w1 = roar_lfo_wave(wave1, self.ap_state[0][0]);
+                let w2 = roar_lfo_wave(wave2, self.ap_state[0][1]);
+                mod_amt[i] = lfo1_amt * w1 + lfo2_amt * w2 + env_amt * env_norm;
+                mod_bias[i] = lfo1_bias * w1 + lfo2_bias * w2 + env_bias * env_norm;
+                self.ap_state[0][0] = (self.ap_state[0][0] + lfo1_rate / sr).rem_euclid(1.0);
+                self.ap_state[0][1] = (self.ap_state[0][1] + lfo2_rate / sr).rem_euclid(1.0);
+            }
+        }
         let mut wet_l = vec![0.0f32; frames];
         let mut wet_r = vec![0.0f32; frames];
         if routing == 3 {
@@ -2050,15 +2136,18 @@ impl Processor {
             let mut lp_low = [0.0f32; 2];
             let mut lp_high = [0.0f32; 2];
             for i in 0..frames {
+                let amount_eff = (amount1 + mod_amt[i]).clamp(0.0, 2.5);
+                let g1f = db_to_gain(drive_g) * (0.25 + amount_eff * 1.5);
+                let bias_f = (bias_raw + mod_bias[i]).clamp(-1.0, 1.0) * 0.4;
                 for ch in 0..2 {
                     let input = if ch == 0 { pre_l[i] } else { pre_r[i] };
                     lp_low[ch] += a_low * (input - lp_low[ch]);
                     lp_high[ch] += a_high * (input - lp_high[ch]);
                     let bands = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
                     let shaped = [
-                        shape(bands[0], self.phase, g1, bias),
-                        shape(bands[1], self.phase, g2, bias * 0.5),
-                        shape(bands[2], self.phase, g1, bias),
+                        shape(bands[0], self.phase, g1f, bias_f),
+                        shape(bands[1], self.phase, g2, bias_f * 0.5),
+                        shape(bands[2], self.phase, g1f, bias_f),
                     ];
                     let out = shaped[0] + shaped[1] + shaped[2];
                     if ch == 0 {
@@ -2071,6 +2160,9 @@ impl Processor {
             }
         } else {
             for i in 0..frames {
+                let amount_eff = (amount1 + mod_amt[i]).clamp(0.0, 2.5);
+                let g1f = db_to_gain(drive_g) * (0.25 + amount_eff * 1.5);
+                let bias_f = (bias_raw + mod_bias[i]).clamp(-1.0, 1.0) * 0.4;
                 // Mid/side sources for routing 4; plain channels otherwise.
                 let (src_l, src_r) = if routing == 4 {
                     ((pre_l[i] + pre_r[i]) * 0.5, (pre_l[i] - pre_r[i]) * 0.5)
@@ -2086,34 +2178,34 @@ impl Processor {
                 for ch in 0..2 {
                     let pre = if ch == 0 { src_l } else { src_r };
                     let fb = if ch == 0 { fb_l } else { fb_r };
-                    let s1 = shape(pre, self.phase, g1, bias);
+                    let s1 = shape(pre, self.phase, g1f, bias_f);
                     s1s[ch] = s1;
                     let out = match routing {
                         0 => s1,
                         1 => {
-                            let s2 = shape(s1, self.phase, g2, bias * 0.5);
+                            let s2 = shape(s1, self.phase, g2, bias_f * 0.5);
                             s1 * (1.0 - blend) + s2 * blend
                         }
                         2 => {
-                            let s2 = shape(pre, self.phase, g2, bias * 0.5);
+                            let s2 = shape(pre, self.phase, g2, bias_f * 0.5);
                             s1 * (1.0 - blend) + s2 * blend
                         }
                         4 => {
                             // Stage 1 processes mid, stage 2 processes side;
                             // decode happens below by treating outs as M/S.
                             if ch == 0 {
-                                shape(pre, self.phase, g1, bias)
+                                shape(pre, self.phase, g1f, bias_f)
                             } else {
-                                shape(pre, self.phase, g2, bias * 0.5)
+                                shape(pre, self.phase, g2, bias_f * 0.5)
                             }
                         }
                         5 => {
-                            let s2 = shape(fb * feedback, self.phase, g2, bias * 0.5);
+                            let s2 = shape(fb * feedback, self.phase, g2, bias_f * 0.5);
                             s1 * (1.0 - blend) + s2 * blend
                         }
                         6 => {
                             let delayed = self.buffer[delay_idx + ch];
-                            let s2 = shape(delayed, self.phase, g2, bias * 0.5);
+                            let s2 = shape(delayed, self.phase, g2, bias_f * 0.5);
                             s1 * (1.0 - blend) + s2 * blend
                         }
                         _ => s1,
@@ -2131,9 +2223,9 @@ impl Processor {
                     self.buffer[(self.write + 1) % len] = s1s[1] + fin_r * feedback;
                 } else if routing == 6 {
                     let writeback_l =
-                        shape(pre_l[i], self.phase, g1, bias) * 0.5 + fin_l * feedback;
+                        shape(pre_l[i], self.phase, g1f, bias_f) * 0.5 + fin_l * feedback;
                     let writeback_r =
-                        shape(pre_r[i], self.phase, g1, bias) * 0.5 + fin_r * feedback;
+                        shape(pre_r[i], self.phase, g1f, bias_f) * 0.5 + fin_r * feedback;
                     self.buffer[self.write] = writeback_l;
                     self.buffer[(self.write + 1) % len] = writeback_r;
                 } else {
@@ -3412,6 +3504,60 @@ mod tests {
             &low,
         );
         assert!(rms(&comp_on[4000..]) > rms(&comp_off[4000..]) * 1.2);
+    }
+
+    #[test]
+    fn roar_modulation_lfos_and_envelope_follower_behave() {
+        let tone = sine(44_100, 440.0, 44_100);
+        let rms =
+            |v: &[f32]| -> f32 { (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt() };
+        let mean = |v: &[f32]| -> f32 { v.iter().sum::<f32>() / v.len() as f32 };
+        // LFO1 Amount at 10 Hz: saturation depth oscillates — crest windows
+        // (amount max) are louder/more clipped than trough windows.
+        let lfo = run("roar", &[(11, 10.0), (12, 100.0), (5, 100.0)], &tone);
+        let crest = rms(&lfo[9482..10364]);
+        let trough = rms(&lfo[11687..12569]);
+        assert!(crest > trough * 1.15, "lfo crest {crest} trough {trough}");
+        let plain = run("roar", &[], &tone);
+        assert_ne!(lfo, plain);
+        // LFO1 Bias: output mean swings positive at LFO peak, negative at trough.
+        let biased = run("roar", &[(11, 10.0), (13, 100.0), (5, 100.0)], &tone);
+        let mean_crest = mean(&biased[9482..10364]);
+        let mean_trough = mean(&biased[11687..12569]);
+        assert!(
+            mean_crest > mean_trough + 0.02,
+            "bias crest {mean_crest} trough {mean_trough}"
+        );
+        // Envelope follower: gated bursts drive Amount — output during loud
+        // bursts differs from the envelope-off render.
+        let mut gated = vec![0.0f32; 44_100];
+        for (i, x) in gated.iter_mut().enumerate() {
+            let gate = (i / 5512) % 2 == 0;
+            *x = if gate {
+                (std::f32::consts::TAU * 440.0 * i as f32 / 44_100.0).sin() * 0.8
+            } else {
+                0.0
+            };
+        }
+        let env_on = run("roar", &[(0, 0.0), (17, 100.0), (5, 100.0)], &gated);
+        let env_off = run("roar", &[(0, 0.0)], &gated);
+        assert_ne!(env_on, env_off);
+        // During a loud burst the follower-driven saturation is heavier:
+        // RMS in the second burst exceeds the env-off render there.
+        let burst = 5512 * 2;
+        assert!(
+            rms(&env_on[burst..burst + 4410]) > rms(&env_off[burst..burst + 4410]) * 1.05,
+            "env burst {} off {}",
+            rms(&env_on[burst..burst + 4410]),
+            rms(&env_off[burst..burst + 4410])
+        );
+        // LFO waveform choice changes the sound (square vs sine at same rate/amount).
+        let square = run(
+            "roar",
+            &[(11, 10.0), (12, 100.0), (19, 2.0), (5, 100.0)],
+            &tone,
+        );
+        assert_ne!(square, lfo);
     }
 
     #[test]
