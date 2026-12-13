@@ -1612,10 +1612,16 @@ fn meld_osc(
             // by 1 at full Rough (previously reached 1.5). The noise is
             // smoothed with a 2-sample average (less aliasing harshness
             // than raw per-sample hash noise); Rough 0 is unchanged.
+            // With Rough occupying m2 there is no free Tone macro, so
+            // the square component pulse derives from Shape morph
+            // (0.5 - 0.3*morph^2, as in Sub): irrelevant at the sine
+            // endpoint, 20% duty at the exact square endpoint.
             let idx = (t * sr).round() as i64;
             let rough = (m2 as f64 / 100.0) * 0.5;
             let smooth_noise = (noise_at(idx) + noise_at(idx - 1)) * 0.5;
-            (basic_wave(m1 as f64 / 100.0, 0.5, phase, frac) + smooth_noise * rough) / (1.0 + rough)
+            let morph = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let pulse = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
+            (basic_wave(morph, pulse, phase, frac) + smooth_noise * rough) / (1.0 + rough)
         }
         15 => {
             // Fold Fm: FM (Amount/m1) at modulator ratio 1 whose
@@ -8211,6 +8217,59 @@ mod tests {
             (0.98..0.995).contains(&pos_frac_w),
             "wide duty {pos_frac_w}"
         );
+    }
+
+    #[test]
+    fn meld_noisy_shapes_morph_pulse_derivation_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        14,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let duty =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+
+        // Sine morph endpoint: the derived pulse is irrelevant and
+        // Rough 0 remains the plain sine.
+        let sine = seq(0.0, 0.0, 4_410);
+        let sine_err = sine
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(sine_err < 1e-9, "noisy sine endpoint error {sine_err}");
+
+        // Square morph endpoint at Rough 0: exact square at the
+        // morph-derived 20% pulse duty.
+        let square = seq(100.0, 0.0, 44_100);
+        assert!(square.iter().all(|y| y.abs() == 1.0));
+        let d_square = duty(&square);
+        assert!(
+            (0.17..0.23).contains(&d_square),
+            "noisy square duty {d_square}"
+        );
+
+        // Rough still adds bounded noise at the square endpoint and
+        // changes the render; intermediate morphs stay bounded.
+        let rough_square = seq(100.0, 100.0, 44_100);
+        assert!(rough_square.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(rough_square, square);
+        let mid = seq(50.0, 50.0, 4_410);
+        assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(mid, sine);
     }
 
     #[test]
