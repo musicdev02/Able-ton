@@ -1581,9 +1581,12 @@ fn meld_osc(
             // truncated long rings at dense rates. The sum is scaled
             // by 0.5*sqrt(4/window) — exactly the previous 0.5 at the
             // minimum window 4 — so wider windows keep comparable
-            // RMS instead of accumulating level.
+            // RMS instead of accumulating level. Tone sweeps ring
+            // time logarithmically 10..210 ms (10*21^Tone), matching
+            // Meld's other time/frequency sweeps: endpoints unchanged,
+            // midpoint now ~46 ms instead of 110 ms.
             let density = 1.0 + (m2 as f64 / 100.0) * 39.0;
-            let tau = 0.01 + (m1 as f64 / 100.0) * 0.2;
+            let tau = 0.01 * 21f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
             let window = ((3.0 * tau * density).ceil() as i64).clamp(4, 24);
             let cur = (t * density).floor() as i64;
             let mut sum = 0.0;
@@ -8299,6 +8302,49 @@ mod tests {
         );
         assert_ne!(dense, sparse);
         assert!(dense.iter().all(|y| y.is_finite()));
+    }
+
+    #[test]
+    fn meld_rain_tone_log_sweep_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        11,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // Density 1/s isolates the first droplet for the first
+        // 100 ms. Compare its 40-50 ms envelope to the first 10 ms:
+        // log Tone gives tau 10/21.4/45.8/210 ms at Tone
+        // 0/25/50/100 (previous linear midpoint was 110 ms).
+        for (tone, lo, hi) in [
+            (0.0f32, 0.01, 0.03),
+            (25.0, 0.13, 0.19),
+            (50.0, 0.39, 0.46),
+            (100.0, 0.80, 0.88),
+        ] {
+            let v = seq(tone, 4410);
+            let ratio = rms(&v[1764..2205]) / rms(&v[..441]).max(1e-9);
+            assert!(
+                (lo..hi).contains(&ratio),
+                "rain tone {tone} decay ratio {ratio}"
+            );
+            assert!(v.iter().all(|y| y.is_finite()));
+        }
     }
 
     #[test]
