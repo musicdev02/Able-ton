@@ -463,6 +463,12 @@ pub const ROAR_PARAMS: &[ParamSpec] = &[
     p("Env Bias", "%", 0.0, 100.0, 0.0),
     p("LFO1 Wave", "", 0.0, 4.0, 0.0),
     p("LFO2 Wave", "", 0.0, 4.0, 0.0),
+    p("Filter1 Type", "", 0.0, 8.0, 0.0),
+    p("Filter1 Freq", "Hz", 20.0, 18000.0, 1000.0),
+    p("Filter1 Q", "", 0.5, 10.0, 1.0),
+    p("Filter2 Type", "", 0.0, 8.0, 0.0),
+    p("Filter2 Freq", "Hz", 20.0, 18000.0, 1000.0),
+    p("Filter2 Q", "", 0.5, 10.0, 1.0),
 ];
 
 pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
@@ -953,6 +959,93 @@ fn roar_lfo_wave(kind: u8, phase: f32) -> f32 {
 /// 6 Full Wave Rectifier, 7 Polynomial, 8 Fractal, 9 Tri Fold,
 /// 10 Noise Injection, 11 Shards. `x` is already gained and biased;
 /// `phase` is a per-instance frame counter for the noise-based curves.
+/// Roar per-stage filter (v1 type list — the manual counts nine filter
+/// types but our catalog does not name them; 0 None (default), 1 Lowpass,
+/// 2 Highpass, 3 Bandpass, 4 Notch, 5 Peaking (+12 dB), 6 Low Shelf
+/// (+12 dB), 7 High Shelf (+12 dB), 8 Allpass). RBJ biquad, DF1 state
+/// [x1, x2, y1, y2] per channel.
+fn roar_filter(kind: u8, x: f32, freq: f32, q: f32, sr: f32, state: &mut [f32; 4]) -> f32 {
+    if kind == 0 {
+        return x;
+    }
+    let f = freq.clamp(20.0, sr * 0.49);
+    let w0 = std::f32::consts::TAU * f / sr;
+    let (sin_w, cos_w) = w0.sin_cos();
+    let alpha = sin_w / (2.0 * q.clamp(0.5, 10.0));
+    let gain_a: f32 = 10f32.powf(12.0 / 40.0);
+    let (b0, b1, b2, a0, a1, a2) = match kind {
+        1 => (
+            (1.0 - cos_w) / 2.0,
+            1.0 - cos_w,
+            (1.0 - cos_w) / 2.0,
+            1.0 + alpha,
+            -2.0 * cos_w,
+            1.0 - alpha,
+        ),
+        2 => (
+            (1.0 + cos_w) / 2.0,
+            -(1.0 + cos_w),
+            (1.0 + cos_w) / 2.0,
+            1.0 + alpha,
+            -2.0 * cos_w,
+            1.0 - alpha,
+        ),
+        3 => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos_w, 1.0 - alpha),
+        4 => (
+            1.0,
+            -2.0 * cos_w,
+            1.0,
+            1.0 + alpha,
+            -2.0 * cos_w,
+            1.0 - alpha,
+        ),
+        5 => (
+            1.0 + alpha * gain_a,
+            -2.0 * cos_w,
+            1.0 - alpha * gain_a,
+            1.0 + alpha / gain_a,
+            -2.0 * cos_w,
+            1.0 - alpha / gain_a,
+        ),
+        6 => {
+            let two_sqrt_a_alpha = 2.0 * gain_a.sqrt() * alpha;
+            (
+                gain_a * ((gain_a + 1.0) - (gain_a - 1.0) * cos_w + two_sqrt_a_alpha),
+                2.0 * gain_a * ((gain_a - 1.0) - (gain_a + 1.0) * cos_w),
+                gain_a * ((gain_a + 1.0) - (gain_a - 1.0) * cos_w - two_sqrt_a_alpha),
+                (gain_a + 1.0) + (gain_a - 1.0) * cos_w + two_sqrt_a_alpha,
+                -2.0 * ((gain_a - 1.0) + (gain_a + 1.0) * cos_w),
+                (gain_a + 1.0) + (gain_a - 1.0) * cos_w - two_sqrt_a_alpha,
+            )
+        }
+        7 => {
+            let two_sqrt_a_alpha = 2.0 * gain_a.sqrt() * alpha;
+            (
+                gain_a * ((gain_a + 1.0) + (gain_a - 1.0) * cos_w + two_sqrt_a_alpha),
+                -2.0 * gain_a * ((gain_a - 1.0) + (gain_a + 1.0) * cos_w),
+                gain_a * ((gain_a + 1.0) + (gain_a - 1.0) * cos_w - two_sqrt_a_alpha),
+                (gain_a + 1.0) - (gain_a - 1.0) * cos_w + two_sqrt_a_alpha,
+                2.0 * ((gain_a - 1.0) - (gain_a + 1.0) * cos_w),
+                (gain_a + 1.0) - (gain_a - 1.0) * cos_w - two_sqrt_a_alpha,
+            )
+        }
+        _ => (
+            1.0 - alpha,
+            -2.0 * cos_w,
+            1.0 + alpha,
+            1.0 + alpha,
+            -2.0 * cos_w,
+            1.0 - alpha,
+        ),
+    };
+    let y = (b0 * x + b1 * state[0] + b2 * state[1] - a1 * state[2] - a2 * state[3]) / a0;
+    state[1] = state[0];
+    state[0] = x;
+    state[3] = state[2];
+    state[2] = y;
+    y
+}
+
 fn roar_shape(curve: u8, x: f32, phase: f32) -> f32 {
     match curve {
         1 => x.clamp(-1.0, 1.0),
@@ -1026,6 +1119,7 @@ pub struct Processor {
     correction_notes: Vec<(f64, f64, f64, f64)>,
     corr_time: f64,
     corr_smooth: f64,
+    roar_filt: [[[f32; 4]; 2]; 2],
     st_cap_pos: usize,
     st_loop_pos: usize,
     st_have: bool,
@@ -1065,6 +1159,7 @@ impl Processor {
             correction_notes: Vec::new(),
             corr_time: 0.0,
             corr_smooth: 1.0,
+            roar_filt: [[[0.0; 4]; 2]; 2],
             st_cap_pos: 0,
             st_loop_pos: 0,
             st_have: false,
@@ -2191,6 +2286,38 @@ impl Processor {
             .unwrap_or(0.0)
             .round()
             .clamp(0.0, 4.0) as u8;
+        // Per-stage filters (v1): Filter 1 follows the stage-1 shaper,
+        // Filter 2 follows the stage-2/blend output (in the Mid/Side
+        // routing the side component is the stage-2 output, so only it
+        // takes Filter 2; Multi Band applies both to the summed bands).
+        let f1_type = self
+            .values
+            .get(21)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 8.0) as u8;
+        let f1_freq = self
+            .values
+            .get(22)
+            .copied()
+            .unwrap_or(1000.0)
+            .clamp(20.0, 18000.0);
+        let f1_q = self.values.get(23).copied().unwrap_or(1.0).clamp(0.5, 10.0);
+        let f2_type = self
+            .values
+            .get(24)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 8.0) as u8;
+        let f2_freq = self
+            .values
+            .get(25)
+            .copied()
+            .unwrap_or(1000.0)
+            .clamp(20.0, 18000.0);
+        let f2_q = self.values.get(26).copied().unwrap_or(1.0).clamp(0.5, 10.0);
         let bias_raw = (self.values.get(3).copied().unwrap_or(0.0) / 100.0).clamp(-1.0, 1.0);
         let mut mod_amt = vec![0.0f32; frames];
         let mut mod_bias = vec![0.0f32; frames];
@@ -2237,6 +2364,10 @@ impl Processor {
                         shape(bands[2], self.phase, g1f, bias_f),
                     ];
                     let out = shaped[0] + shaped[1] + shaped[2];
+                    let out =
+                        roar_filter(f1_type, out, f1_freq, f1_q, sr, &mut self.roar_filt[0][ch]);
+                    let out =
+                        roar_filter(f2_type, out, f2_freq, f2_q, sr, &mut self.roar_filt[1][ch]);
                     if ch == 0 {
                         wet_l[i] = out;
                     } else {
@@ -2266,6 +2397,8 @@ impl Processor {
                     let pre = if ch == 0 { src_l } else { src_r };
                     let fb = if ch == 0 { fb_l } else { fb_r };
                     let s1 = shape(pre, self.phase, g1f, bias_f);
+                    let s1 =
+                        roar_filter(f1_type, s1, f1_freq, f1_q, sr, &mut self.roar_filt[0][ch]);
                     s1s[ch] = s1;
                     let out = match routing {
                         0 => s1,
@@ -2278,10 +2411,11 @@ impl Processor {
                             s1 * (1.0 - blend) + s2 * blend
                         }
                         4 => {
-                            // Stage 1 processes mid, stage 2 processes side;
+                            // Stage 1 processes mid (already through
+                            // Filter 1 above), stage 2 processes side;
                             // decode happens below by treating outs as M/S.
                             if ch == 0 {
-                                shape(pre, self.phase, g1f, bias_f)
+                                s1
                             } else {
                                 shape(pre, self.phase, g2, bias_f * 0.5)
                             }
@@ -2296,6 +2430,13 @@ impl Processor {
                             s1 * (1.0 - blend) + s2 * blend
                         }
                         _ => s1,
+                    };
+                    // Filter 2 follows the stage-2/blend output; in the
+                    // Mid/Side routing only the side (stage-2) component.
+                    let out = if routing == 4 && ch == 0 {
+                        out
+                    } else {
+                        roar_filter(f2_type, out, f2_freq, f2_q, sr, &mut self.roar_filt[1][ch])
                     };
                     outs[ch] = out;
                 }
@@ -3820,6 +3961,97 @@ mod tests {
         assert_ne!(hi_res, crushed);
         assert!(hi_res.iter().all(|x| x.is_finite()));
         assert!(hi_res[4410].abs() > 0.02, "hi-res echo {}", hi_res[4410]);
+    }
+
+    #[test]
+    fn roar_per_stage_filters_behave() {
+        // Explicit None (0) on both stages renders bit-identically to the
+        // pre-filter defaults.
+        let tone = sine(44_100, 440.0, 44_100);
+        let plain = run("roar", &[], &tone);
+        let none = run("roar", &[(21, 0.0), (24, 0.0)], &tone);
+        assert_eq!(plain, none);
+        // Lowpass Filter 1 at 200 Hz crushes a 5 kHz tone vs no filter.
+        let hi = sine(44_100, 5000.0, 44_100);
+        let lp = run("roar", &[(6, 0.0), (21, 1.0), (22, 200.0)], &hi);
+        let dry = run("roar", &[(6, 0.0)], &hi);
+        assert!(
+            rms(&lp[20_000..]) < rms(&dry[20_000..]) * 0.4,
+            "lp {} dry {}",
+            rms(&lp[20_000..]),
+            rms(&dry[20_000..])
+        );
+        // Highpass Filter 2 at 2 kHz crushes a 100 Hz tone.
+        let lo = sine(44_100, 100.0, 44_100);
+        let hp = run("roar", &[(6, 0.0), (24, 2.0), (25, 2000.0)], &lo);
+        let dry_lo = run("roar", &[(6, 0.0)], &lo);
+        assert!(
+            rms(&hp[20_000..]) < rms(&dry_lo[20_000..]) * 0.4,
+            "hp {} dry {}",
+            rms(&hp[20_000..]),
+            rms(&dry_lo[20_000..])
+        );
+        // Notch Filter 1 at 440 Hz cuts a 440 Hz tone harder than the
+        // same notch parked at 5 kHz.
+        let notch_on = run(
+            "roar",
+            &[(6, 0.0), (21, 4.0), (22, 440.0), (23, 4.0)],
+            &tone,
+        );
+        let notch_off = run(
+            "roar",
+            &[(6, 0.0), (21, 4.0), (22, 5000.0), (23, 4.0)],
+            &tone,
+        );
+        assert!(
+            rms(&notch_on[20_000..]) < rms(&notch_off[20_000..]) * 0.7,
+            "notch on {} off {}",
+            rms(&notch_on[20_000..]),
+            rms(&notch_off[20_000..])
+        );
+        // Every non-None type on Filter 2 changes the render and stays
+        // finite; types are pairwise distinct buffers.
+        let mut renders: Vec<Vec<f32>> = Vec::new();
+        for kind in 1..=8usize {
+            let r = run(
+                "roar",
+                &[(6, 0.0), (24, kind as f32), (25, 1000.0), (26, 2.0)],
+                &tone,
+            );
+            assert!(r.iter().all(|x| x.is_finite()), "kind {kind} finite");
+            assert_ne!(r, plain, "kind {kind} differs from no filter");
+            for prev in &renders {
+                assert_ne!(&r, prev, "kind {kind} pairwise distinct");
+            }
+            renders.push(r);
+        }
+        // Frequency dependence: LP at 4 kHz passes far more 1 kHz than
+        // LP at 300 Hz (Filter 1, Single routing).
+        let mid = sine(44_100, 1000.0, 44_100);
+        let lp_lo = run("roar", &[(6, 0.0), (21, 1.0), (22, 300.0)], &mid);
+        let lp_hi = run("roar", &[(6, 0.0), (21, 1.0), (22, 4000.0)], &mid);
+        assert!(
+            rms(&lp_hi[20_000..]) > rms(&lp_lo[20_000..]) * 1.5,
+            "lp hi {} lo {}",
+            rms(&lp_hi[20_000..]),
+            rms(&lp_lo[20_000..])
+        );
+        // Serial routing with both filters engaged still sounds.
+        let serial = run(
+            "roar",
+            &[(21, 1.0), (22, 3000.0), (24, 3.0), (25, 440.0), (26, 1.5)],
+            &tone,
+        );
+        assert!(serial.iter().all(|x| x.is_finite()));
+        assert!(rms(&serial[20_000..]) > 0.02);
+        // Multi Band routing with filters engaged stays finite/sounding.
+        let mb = run(
+            "roar",
+            &[(6, 3.0), (21, 2.0), (22, 100.0), (24, 1.0), (25, 6000.0)],
+            &tone,
+        );
+        assert!(mb.iter().all(|x| x.is_finite()));
+        assert!(rms(&mb[20_000..]) > 0.02);
     }
 
     #[test]
