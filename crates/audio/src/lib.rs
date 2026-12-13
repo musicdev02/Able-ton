@@ -1806,10 +1806,13 @@ fn meld_osc(
         }
         21 => {
             // Chord: four saws on a chord shape (Shape), rotated by
-            // Inversion. Shape now crossfades between adjacent shapes
+            // Inversion. Shape crossfades between adjacent shapes
             // (semitone lerp per voice) instead of hard-switching at
             // zone boundaries; endpoints are pure: m1=0 is shape 0 and
-            // m1=100 is shape 5, exactly as before.
+            // m1=100 is shape 5, exactly as before. Inversion likewise
+            // blends fractionally between rotations (semitone lerp)
+            // instead of switching at quarter-knob boundaries;
+            // integer rotation anchors are unchanged.
             let shapes: [[i32; 4]; 6] = [
                 [0, 4, 7, 12],
                 [0, 3, 7, 12],
@@ -1821,12 +1824,18 @@ fn meld_osc(
             let pos = (m1 as f64 / 100.0 * 5.0).clamp(0.0, 5.0);
             let idx = pos.floor().min(4.0) as usize;
             let frac = pos - idx as f64;
-            let rot = ((m2 as f64 / 100.0) * 4.0).floor() as usize;
+            let rot_pos = ((m2 as f64 / 100.0) * 4.0).clamp(0.0, 4.0);
+            let rot = rot_pos.floor().min(4.0) as usize;
+            let rot_frac = rot_pos - rot as f64;
+            let next_rot = (rot + 1).min(4);
             let mut sum = 0.0;
             for i in 0..4 {
-                let semi_a = shapes[idx][(i + rot) % 4] + 12 * ((i + rot) / 4) as i32;
-                let semi_b = shapes[idx + 1][(i + rot) % 4] + 12 * ((i + rot) / 4) as i32;
-                let semi = semi_a as f64 * (1.0 - frac) + semi_b as f64 * frac;
+                let semi_at = |r: usize| -> f64 {
+                    let semi_a = shapes[idx][(i + r) % 4] + 12 * ((i + r) / 4) as i32;
+                    let semi_b = shapes[idx + 1][(i + r) % 4] + 12 * ((i + r) / 4) as i32;
+                    semi_a as f64 * (1.0 - frac) + semi_b as f64 * frac
+                };
+                let semi = semi_at(rot) * (1.0 - rot_frac) + semi_at(next_rot) * rot_frac;
                 let f = freq * 2f64.powf(semi / 12.0);
                 sum += 2.0 * (f * t).fract() - 1.0;
             }
@@ -8743,6 +8752,65 @@ mod tests {
             );
             assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
         }
+    }
+
+    #[test]
+    fn meld_chord_fractional_inversion_behaves() {
+        let seq = |m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        21,
+                        0.0,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let expected = |semis: [f64; 4], n: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    semis
+                        .iter()
+                        .map(|s| {
+                            let f = 440.0 * 2f64.powf(*s / 12.0);
+                            2.0 * (f * t).fract() - 1.0
+                        })
+                        .sum::<f64>()
+                        * 0.25
+                })
+                .collect()
+        };
+        let max_diff = |a: &[f64], b: &[f64]| -> f64 {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f64, f64::max)
+        };
+        // Shape 0 rotations: rot0 [0,4,7,12], rot1 [4,7,12,12],
+        // rot2 [7,12,12,16]. Fractional inversion sits at the
+        // semitone midpoint between adjacent rotations.
+        let half0 = seq(12.5, 4410);
+        let d0 = max_diff(&half0, &expected([2.0, 5.5, 9.5, 12.0], 4410));
+        assert!(d0 < 1e-9, "chord inversion 0.5 diff {d0}");
+        let half1 = seq(37.5, 4410);
+        let d1 = max_diff(&half1, &expected([5.5, 9.5, 12.0, 14.0], 4410));
+        assert!(d1 < 1e-9, "chord inversion 1.5 diff {d1}");
+        // Integer anchors are unchanged pure rotations.
+        let rot0 = seq(0.0, 4410);
+        assert!(max_diff(&rot0, &expected([0.0, 4.0, 7.0, 12.0], 4410)) < 1e-9);
+        let rot1 = seq(25.0, 4410);
+        assert!(max_diff(&rot1, &expected([4.0, 7.0, 12.0, 12.0], 4410)) < 1e-9);
+        assert_ne!(half0, rot0);
+        assert_ne!(half0, rot1);
     }
 
     #[test]
