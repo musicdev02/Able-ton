@@ -20,7 +20,7 @@ manual's description of each control.
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
-| 9 | Meld | v4: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank + ADSR + LFO + matrix, key tracking, glide, drive + limiter | see §1b | documented |
+| 9 | Meld | v5: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank + ADSR (Trigger/Loop/AD Loop modes) + 2 LFOs each + matrix, key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | stub | not started | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |

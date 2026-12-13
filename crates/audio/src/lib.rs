@@ -761,6 +761,14 @@ enum Voice {
         b_morph: f32,
         a_fdrive: f32,
         b_fdrive: f32,
+        a_mode: u8,
+        b_mode: u8,
+        a_lfo2_rate: f32,
+        a_lfo2_level: f32,
+        a_lfo2_detune: f32,
+        b_lfo2_rate: f32,
+        b_lfo2_level: f32,
+        b_lfo2_detune: f32,
     },
 }
 
@@ -867,6 +875,14 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_morph: value(36).clamp(0.0, 100.0) / 100.0,
             a_fdrive: value(37).clamp(0.0, 24.0),
             b_fdrive: value(38).clamp(0.0, 24.0),
+            a_mode: value(39).round().clamp(0.0, 3.0) as u8,
+            b_mode: value(40).round().clamp(0.0, 3.0) as u8,
+            a_lfo2_rate: value(41).clamp(0.01, 20.0),
+            a_lfo2_level: value(42).clamp(0.0, 100.0) / 100.0,
+            a_lfo2_detune: value(43).clamp(0.0, 100.0) / 100.0,
+            b_lfo2_rate: value(44).clamp(0.01, 20.0),
+            b_lfo2_level: value(45).clamp(0.0, 100.0) / 100.0,
+            b_lfo2_detune: value(46).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1701,6 +1717,14 @@ fn render_notes(
                     b_morph,
                     a_fdrive,
                     b_fdrive,
+                    a_mode,
+                    b_mode,
+                    a_lfo2_rate,
+                    a_lfo2_level,
+                    a_lfo2_detune,
+                    b_lfo2_rate,
+                    b_lfo2_level,
+                    b_lfo2_detune,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -1717,51 +1741,113 @@ fn render_notes(
                     } else {
                         base_freq
                     };
-                    // Per-engine ADSR (attack/decay/sustain while held,
-                    // linear release tail past note_len after the note).
-                    let adsr = |t: f64, atk: f32, dec: f32, sus: f32, rel: f32| -> f32 {
+                    // Per-engine ADSR with loop modes (manual §31.8.4):
+                    // 0 sustain-hold (our v2 default), 1 Trigger (plays
+                    // A-D-R once, sustain ignored), 2 Loop (whole A-D-R
+                    // cycle repeats), 3 AD Loop (attack+decay repeat while
+                    // held, then release). Release tails extend past
+                    // note_len in modes 0 and 3.
+                    let adsr = |t: f64, atk: f32, dec: f32, sus: f32, rel: f32, mode: u8| -> f32 {
                         let (a, d, r) = (
                             atk as f64 / 1000.0,
                             dec as f64 / 1000.0,
                             rel as f64 / 1000.0,
                         );
-                        if t < a {
-                            if a <= 0.0 {
-                                1.0
-                            } else {
-                                (t / a) as f32
-                            }
-                        } else if t < a + d {
-                            if d <= 0.0 {
-                                sus
-                            } else {
-                                (1.0 - (1.0 - sus as f64) * ((t - a) / d)) as f32
-                            }
-                        } else if t < note_len {
-                            sus
-                        } else if r <= 0.0 {
-                            0.0
+                        let attack = if a <= 0.0 {
+                            1.0f64
+                        } else if t < a {
+                            t / a
                         } else {
-                            (sus as f64 * (1.0 - (t - note_len) / r).max(0.0)) as f32
+                            1.0
+                        };
+                        let decay_to = |from: f64, to: f64, x: f64| -> f64 {
+                            if d <= 0.0 {
+                                to
+                            } else {
+                                from + (to - from) * x.clamp(0.0, 1.0)
+                            }
+                        };
+                        match mode {
+                            1 => {
+                                if t < a {
+                                    attack as f32
+                                } else if t < a + d {
+                                    decay_to(1.0, 0.0, (t - a) / d.max(1e-9)) as f32
+                                } else {
+                                    0.0
+                                }
+                            }
+                            2 => {
+                                let cycle = (a + d + r).max(0.001);
+                                let ph = t % cycle;
+                                if ph < a {
+                                    attack as f32
+                                } else if ph < a + d {
+                                    decay_to(1.0, sus as f64, (ph - a) / d.max(1e-9)) as f32
+                                } else if r <= 0.0 {
+                                    0.0
+                                } else {
+                                    (sus as f64 * (1.0 - (ph - a - d) / r).max(0.0)) as f32
+                                }
+                            }
+                            3 => {
+                                if t < a {
+                                    attack as f32
+                                } else if t < note_len {
+                                    if d <= 0.0 {
+                                        sus
+                                    } else {
+                                        let ph = (t - a) % d;
+                                        decay_to(1.0, sus as f64, ph / d) as f32
+                                    }
+                                } else if r <= 0.0 {
+                                    0.0
+                                } else {
+                                    (sus as f64 * (1.0 - (t - note_len) / r).max(0.0)) as f32
+                                }
+                            }
+                            _ => {
+                                if t < a {
+                                    attack as f32
+                                } else if t < a + d {
+                                    decay_to(1.0, sus as f64, (t - a) / d.max(1e-9)) as f32
+                                } else if t < note_len {
+                                    sus
+                                } else if r <= 0.0 {
+                                    0.0
+                                } else {
+                                    (sus as f64 * (1.0 - (t - note_len) / r).max(0.0)) as f32
+                                }
+                            }
                         }
                     };
                     let (ea, eb) = if link_env {
-                        let e = adsr(t, a_atk, a_dec, a_sus, a_rel);
+                        let e = adsr(t, a_atk, a_dec, a_sus, a_rel, a_mode);
                         (e, e)
                     } else {
                         (
-                            adsr(t, a_atk, a_dec, a_sus, a_rel),
-                            adsr(t, b_atk, b_dec, b_sus, b_rel),
+                            adsr(t, a_atk, a_dec, a_sus, a_rel, a_mode),
+                            adsr(t, b_atk, b_dec, b_sus, b_rel, b_mode),
                         )
                     };
                     let lfo_a = (TAU * a_lfo_rate as f64 * t).sin();
                     let lfo_b = (TAU * b_lfo_rate as f64 * t).sin();
+                    let lfo2_a = (TAU * a_lfo2_rate as f64 * t).sin();
+                    let lfo2_b = (TAU * b_lfo2_rate as f64 * t).sin();
                     let fa = f_now
-                        * 2f64
-                            .powf((a_detune as f64 + a_lfo_detune as f64 * 50.0 * lfo_a) / 1200.0);
+                        * 2f64.powf(
+                            (a_detune as f64
+                                + a_lfo_detune as f64 * 50.0 * lfo_a
+                                + a_lfo2_detune as f64 * 50.0 * lfo2_a)
+                                / 1200.0,
+                        );
                     let fb = f_now
-                        * 2f64
-                            .powf((b_detune as f64 + b_lfo_detune as f64 * 50.0 * lfo_b) / 1200.0);
+                        * 2f64.powf(
+                            (b_detune as f64
+                                + b_lfo_detune as f64 * 50.0 * lfo_b
+                                + b_lfo2_detune as f64 * 50.0 * lfo2_b)
+                                / 1200.0,
+                        );
                     let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch, sr);
                     let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch, sr);
                     let filt_a = meld_filter(
@@ -1798,10 +1884,18 @@ fn render_notes(
                     );
                     let level_a = a_gain
                         * ea
-                        * (1.0 + a_lfo_level * lfo_a as f32 + matrix_ba * lfo_b as f32).max(0.0);
+                        * (1.0
+                            + a_lfo_level * lfo_a as f32
+                            + a_lfo2_level * lfo2_a as f32
+                            + matrix_ba * lfo_b as f32)
+                            .max(0.0);
                     let level_b = b_gain
                         * eb
-                        * (1.0 + b_lfo_level * lfo_b as f32 + matrix_ab * lfo_a as f32).max(0.0);
+                        * (1.0
+                            + b_lfo_level * lfo_b as f32
+                            + b_lfo2_level * lfo2_b as f32
+                            + matrix_ab * lfo_a as f32)
+                            .max(0.0);
 
                     let mixed = filt_a * level_a + filt_b * level_b;
                     let g = db_gain(drive_db);
@@ -3603,6 +3697,102 @@ mod tests {
         assert_ne!(plate.left, membrane.left);
         assert!(plate.peak() > 0.02 && membrane.peak() > 0.02);
         assert!(tail(&plate) > 0.005 && tail(&membrane) > 0.005);
+    }
+
+    #[test]
+    fn meld_env_loop_modes_and_lfo2_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 2.0, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // Trigger (mode 1): sustain 100 ignored — silent after attack+decay.
+        let triggered = build(&[(18, 100.0), (17, 50.0), (39, 1.0)]);
+        assert!(peak(&triggered, 0.0, 0.03) > 0.03);
+        assert!(
+            peak(&triggered, 0.4, 0.5) < 0.01,
+            "trigger late {}",
+            peak(&triggered, 0.4, 0.5)
+        );
+        // Loop (mode 2): cycle 5+100+100=205 ms repeats — loud again at 0.45 s.
+        let looped = build(&[(18, 0.0), (17, 100.0), (19, 100.0), (39, 2.0)]);
+        assert!(
+            peak(&looped, 0.44, 0.5) > 0.03,
+            "loop late {}",
+            peak(&looped, 0.44, 0.5)
+        );
+        // AD Loop (mode 3): attack+decay repeats while held — loud late too.
+        let adloop = build(&[(18, 0.0), (17, 50.0), (39, 3.0)]);
+        assert!(
+            peak(&adloop, 0.44, 0.5) > 0.03,
+            "adloop late {}",
+            peak(&adloop, 0.44, 0.5)
+        );
+        // Sustain-hold (mode 0, default): sustain 0 stays silent late.
+        let held = build(&[(18, 0.0), (17, 50.0), (39, 0.0)]);
+        assert!(peak(&held, 0.44, 0.5) < 0.01);
+        // Link envelopes: B in Trigger mode follows A's sustain-hold when linked.
+        let linked = build(&[
+            (5, 0.0),
+            (9, 0.0),
+            (18, 100.0),
+            (22, 100.0),
+            (40, 1.0),
+            (24, 1.0),
+        ]);
+        let unlinked = build(&[
+            (5, 0.0),
+            (9, 0.0),
+            (18, 100.0),
+            (22, 100.0),
+            (40, 1.0),
+            (24, 0.0),
+        ]);
+        let rms = |m: &Mixdown| -> f32 {
+            let s: f32 = m.left[17_640..22_050].iter().map(|x| x * x).sum();
+            (s / 4410.0).sqrt()
+        };
+        assert!(
+            rms(&linked) > rms(&unlinked) * 1.15,
+            "linked {} unlinked {}",
+            rms(&linked),
+            rms(&unlinked)
+        );
+        // LFO2 level tremolo at 10 Hz (LFO1 amounts zero).
+        let lfo2 = build(&[(18, 100.0), (41, 10.0), (42, 100.0)]);
+        let crest = peak(&lfo2, 0.22, 0.23);
+        let trough = peak(&lfo2, 0.27, 0.28);
+        assert!(crest > trough * 2.5, "lfo2 crest {crest} trough {trough}");
+        // LFO2 detune changes the buffer vs no LFO2.
+        let detuned = build(&[(18, 100.0), (41, 2.0), (43, 100.0)]);
+        let plain = build(&[(18, 100.0)]);
+        assert_ne!(detuned.left, plain.left);
     }
 
     #[test]
