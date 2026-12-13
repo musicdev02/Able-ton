@@ -684,6 +684,7 @@ fn value_at(lane: &ableton_model::AutomationLane, time: f64) -> f32 {
 /// The voice a MIDI track plays through. Instruments are chosen by the first instrument device
 /// on the track; a track with no instrument plays the plain test sine.
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)]
 enum Voice {
     Sine,
     Simpler {
@@ -796,6 +797,20 @@ enum Voice {
         b_lfo2_wave: u8,
         matrix_ab_dest: u8,
         matrix_ba_dest: u8,
+        a_mod_atk: f32,
+        a_mod_dec: f32,
+        a_mod_final: f32,
+        a_mod_rel: f32,
+        a_mod_init: f32,
+        a_mod_peak: f32,
+        b_mod_atk: f32,
+        b_mod_dec: f32,
+        b_mod_final: f32,
+        b_mod_rel: f32,
+        b_mod_init: f32,
+        b_mod_peak: f32,
+        mod_ab_amt: f32,
+        mod_ba_amt: f32,
     },
 }
 
@@ -922,6 +937,20 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_lfo2_wave: value(56).round().clamp(0.0, 5.0) as u8,
             matrix_ab_dest: value(57).round().clamp(0.0, 3.0) as u8,
             matrix_ba_dest: value(58).round().clamp(0.0, 3.0) as u8,
+            a_mod_atk: value(59).clamp(0.0, 2000.0),
+            a_mod_dec: value(60).clamp(0.0, 4000.0),
+            a_mod_final: value(61).clamp(-100.0, 100.0) / 100.0,
+            a_mod_rel: value(62).clamp(0.0, 4000.0),
+            a_mod_init: value(63).clamp(-100.0, 100.0) / 100.0,
+            a_mod_peak: value(64).clamp(-100.0, 100.0) / 100.0,
+            b_mod_atk: value(65).clamp(0.0, 2000.0),
+            b_mod_dec: value(66).clamp(0.0, 4000.0),
+            b_mod_final: value(67).clamp(-100.0, 100.0) / 100.0,
+            b_mod_rel: value(68).clamp(0.0, 4000.0),
+            b_mod_init: value(69).clamp(-100.0, 100.0) / 100.0,
+            b_mod_peak: value(70).clamp(-100.0, 100.0) / 100.0,
+            mod_ab_amt: value(71).clamp(0.0, 100.0) / 100.0,
+            mod_ba_amt: value(72).clamp(0.0, 100.0) / 100.0,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1830,6 +1859,20 @@ fn render_notes(
                     b_lfo2_wave,
                     matrix_ab_dest,
                     matrix_ba_dest,
+                    a_mod_atk,
+                    a_mod_dec,
+                    a_mod_final,
+                    a_mod_rel,
+                    a_mod_init,
+                    a_mod_peak,
+                    b_mod_atk,
+                    b_mod_dec,
+                    b_mod_final,
+                    b_mod_rel,
+                    b_mod_init,
+                    b_mod_peak,
+                    mod_ab_amt,
+                    mod_ba_amt,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -1935,6 +1978,79 @@ fn render_notes(
                             adsr(t, b_atk, b_dec, b_sus, b_rel, b_mode),
                         )
                     };
+                    // Modulation envelopes (§31.8.4 v1): bipolar piecewise
+                    // Initial -> (attack) -> Peak -> (decay) -> Final while
+                    // held, then release back toward Initial. Sustain-hold
+                    // only in this v1 (no mod-env loop modes). Linked
+                    // envelopes make B follow A's mod-env parameters.
+                    let modenv = |t: f64,
+                                  atk: f32,
+                                  dec: f32,
+                                  fin: f32,
+                                  rel: f32,
+                                  init: f32,
+                                  peak: f32|
+                     -> f32 {
+                        let (a, d, r) = (
+                            atk as f64 / 1000.0,
+                            dec as f64 / 1000.0,
+                            rel as f64 / 1000.0,
+                        );
+                        let (init, peak, fin) = (init as f64, peak as f64, fin as f64);
+                        if t < a {
+                            if a <= 0.0 {
+                                peak as f32
+                            } else {
+                                (init + (peak - init) * (t / a)) as f32
+                            }
+                        } else if t < a + d {
+                            if d <= 0.0 {
+                                fin as f32
+                            } else {
+                                (peak + (fin - peak) * ((t - a) / d)) as f32
+                            }
+                        } else if t < note_len {
+                            fin as f32
+                        } else if r <= 0.0 {
+                            init as f32
+                        } else {
+                            let prog = ((t - note_len) / r).clamp(0.0, 1.0);
+                            (fin + (init - fin) * prog) as f32
+                        }
+                    };
+                    let (mod_a, mod_b) = if link_env {
+                        let e = modenv(
+                            t,
+                            a_mod_atk,
+                            a_mod_dec,
+                            a_mod_final,
+                            a_mod_rel,
+                            a_mod_init,
+                            a_mod_peak,
+                        );
+                        (e, e)
+                    } else {
+                        (
+                            modenv(
+                                t,
+                                a_mod_atk,
+                                a_mod_dec,
+                                a_mod_final,
+                                a_mod_rel,
+                                a_mod_init,
+                                a_mod_peak,
+                            ),
+                            modenv(
+                                t,
+                                b_mod_atk,
+                                b_mod_dec,
+                                b_mod_final,
+                                b_mod_rel,
+                                b_mod_init,
+                                b_mod_peak,
+                            ),
+                        )
+                    };
                     let seed_base = 0xA5A5_0000u64 ^ ((note.pitch as u64) << 8);
                     let lfo_a = meld_lfo(a_lfo_wave, a_lfo_rate as f64, t, seed_base ^ 0xA1);
                     let lfo_b = meld_lfo(b_lfo_wave, b_lfo_rate as f64, t, seed_base ^ 0xB2);
@@ -1943,35 +2059,43 @@ fn render_notes(
                     // Matrix destinations (§31.8.6 v1): 0 Level (v2 default),
                     // 1 Detune (+/-50c), 2 Cutoff (+/-1 octave), 3 Morph (+/-1).
                     // A destination other than Level removes the level term.
-                    let m_ab_level = if matrix_ab_dest == 0 { matrix_ab } else { 0.0 };
-                    let m_ba_level = if matrix_ba_dest == 0 { matrix_ba } else { 0.0 };
+                    // Generalized matrix source per direction: the
+                    // cross-engine LFO term plus the source engine's
+                    // modulation envelope term, summed (clamped to
+                    // +/-2), then routed by the destination selector.
+                    // With mod-env amounts at their 0 defaults this is
+                    // exactly the v7 LFO-only matrix.
+                    let src_ab = (matrix_ab * lfo_a as f32 + mod_ab_amt * mod_a).clamp(-2.0, 2.0);
+                    let src_ba = (matrix_ba * lfo_b as f32 + mod_ba_amt * mod_b).clamp(-2.0, 2.0);
+                    let m_ab_src = if matrix_ab_dest == 0 { src_ab } else { 0.0 };
+                    let m_ba_src = if matrix_ba_dest == 0 { src_ba } else { 0.0 };
                     let a_det_x = if matrix_ba_dest == 1 {
-                        matrix_ba as f64 * 50.0 * lfo_b
+                        src_ba as f64 * 50.0
                     } else {
                         0.0
                     };
                     let b_det_x = if matrix_ab_dest == 1 {
-                        matrix_ab as f64 * 50.0 * lfo_a
+                        src_ab as f64 * 50.0
                     } else {
                         0.0
                     };
                     let a_cut_x = if matrix_ba_dest == 2 {
-                        2f64.powf(matrix_ba as f64 * lfo_b)
+                        2f64.powf(src_ba as f64)
                     } else {
                         1.0
                     };
                     let b_cut_x = if matrix_ab_dest == 2 {
-                        2f64.powf(matrix_ab as f64 * lfo_a)
+                        2f64.powf(src_ab as f64)
                     } else {
                         1.0
                     };
                     let a_morph_x = if matrix_ba_dest == 3 {
-                        (a_morph + matrix_ba * lfo_b as f32).clamp(0.0, 1.0)
+                        (a_morph + src_ba).clamp(0.0, 1.0)
                     } else {
                         a_morph
                     };
                     let b_morph_x = if matrix_ab_dest == 3 {
-                        (b_morph + matrix_ab * lfo_a as f32).clamp(0.0, 1.0)
+                        (b_morph + src_ab).clamp(0.0, 1.0)
                     } else {
                         b_morph
                     };
@@ -2065,14 +2189,14 @@ fn render_notes(
                         * (1.0
                             + a_lfo_level * lfo_a as f32
                             + a_lfo2_level * lfo2_a as f32
-                            + m_ba_level * lfo_b as f32)
+                            + m_ba_src)
                             .max(0.0);
                     let level_b = b_gain
                         * eb
                         * (1.0
                             + b_lfo_level * lfo_b as f32
                             + b_lfo2_level * lfo2_b as f32
-                            + m_ab_level * lfo_a as f32)
+                            + m_ab_src)
                             .max(0.0);
 
                     let mixed = filt_a * level_a + filt_b * level_b;
@@ -4258,6 +4382,192 @@ mod tests {
         // B->A destination works too (A sounding, B silent, B LFO detunes A).
         let ba_det = build(&[(9, -35.0), (28, 2.0), (32, 100.0), (58, 1.0)]);
         assert_ne!(ba_det.left, plain.left);
+    }
+
+    #[test]
+    fn meld_modulation_envelopes_drive_the_matrix() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], secs: f64| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[18] = 100.0;
+            state.values[22] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, secs, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // B sounding alone (A level -35 dB) unless a case says otherwise.
+        let b_alone: [(usize, f32); 1] = [(4, -35.0)];
+        let with_b = |extra: &[(usize, f32)], secs: f64| {
+            let mut v: Vec<(usize, f32)> = b_alone.to_vec();
+            v.extend_from_slice(extra);
+            build(&v, secs)
+        };
+        // Default mod-env amounts (0) render bit-identically to no params.
+        let plain = with_b(&[], 0.5);
+        let explicit = with_b(
+            &[
+                (59, 10.0),
+                (60, 100.0),
+                (61, 0.0),
+                (62, 100.0),
+                (63, 0.0),
+                (64, 100.0),
+                (71, 0.0),
+                (72, 0.0),
+            ],
+            0.5,
+        );
+        assert_eq!(plain.left, explicit.left);
+        assert!(peak(&plain, 0.1, 0.3) > 0.03);
+        // Level destination, Peak=100 decaying to Final=0 (decay 200 ms):
+        // early window (envelope near peak) is ~2x the late window (Final).
+        let env_level = with_b(
+            &[
+                (59, 10.0),
+                (60, 200.0),
+                (61, 0.0),
+                (64, 100.0),
+                (71, 100.0),
+                (57, 0.0),
+            ],
+            0.5,
+        );
+        let early = peak(&env_level, 0.02, 0.05);
+        let late = peak(&env_level, 0.4, 0.5);
+        assert!(early > late * 1.5, "modenv level early {early} late {late}");
+        assert_ne!(env_level.left, plain.left);
+        // Shape ordering Initial(0) -> Peak(0) -> Final(100): quiet early,
+        // loud late — the reverse ratio of the case above.
+        let rising = with_b(
+            &[
+                (59, 10.0),
+                (60, 200.0),
+                (61, 100.0),
+                (63, 0.0),
+                (64, 0.0),
+                (71, 100.0),
+            ],
+            0.5,
+        );
+        let r_early = peak(&rising, 0.02, 0.05);
+        let r_late = peak(&rising, 0.4, 0.5);
+        assert!(
+            r_late > r_early * 1.5,
+            "modenv rising early {r_early} late {r_late}"
+        );
+        // Bipolar constant -1 (Initial=Peak=Final=-100) at amount 100 on
+        // Level mutes B entirely: (1 + -1) = 0.
+        let muted = with_b(
+            &[
+                (61, -100.0),
+                (63, -100.0),
+                (64, -100.0),
+                (71, 100.0),
+                (57, 0.0),
+            ],
+            0.5,
+        );
+        assert!(
+            peak(&muted, 0.05, 0.45) < 0.005,
+            "muted peak {}",
+            peak(&muted, 0.05, 0.45)
+        );
+        // Detune and Cutoff destinations driven by the mod envelope each
+        // differ from the Level-destination render and from no routing.
+        let env_detune = with_b(
+            &[(59, 10.0), (60, 200.0), (64, 100.0), (71, 100.0), (57, 1.0)],
+            0.5,
+        );
+        assert_ne!(env_detune.left, plain.left);
+        assert_ne!(env_detune.left, env_level.left);
+        let env_cut = with_b(
+            &[
+                (34, 1.0),
+                (11, 300.0),
+                (60, 200.0),
+                (64, 100.0),
+                (71, 100.0),
+                (57, 2.0),
+            ],
+            0.5,
+        );
+        let env_cut_static = with_b(&[(34, 1.0), (11, 300.0), (71, 0.0)], 0.5);
+        assert_ne!(env_cut.left, env_cut_static.left);
+        // Linked envelopes: B's mod env (constant -100, would mute A via
+        // the B->A Level routing) follows A's (constant +100) when Link
+        // Envelopes is on. A sounds alone here (B level -35 dB).
+        let link_params: [(usize, f32); 9] = [
+            (24, 1.0),
+            (9, -35.0),
+            (61, 100.0),
+            (63, 0.0),
+            (64, 100.0),
+            (67, -100.0),
+            (69, -100.0),
+            (70, -100.0),
+            (72, 100.0),
+        ];
+        let linked = build(&link_params, 0.5);
+        assert!(
+            peak(&linked, 0.3, 0.45) > 0.03,
+            "linked modenv should sound, peak {}",
+            peak(&linked, 0.3, 0.45)
+        );
+        let mut unlinked_params = link_params;
+        unlinked_params[0].1 = 0.0;
+        let unlinked = build(&unlinked_params, 0.5);
+        assert!(
+            peak(&unlinked, 0.3, 0.45) < 0.005,
+            "unlinked modenv should mute, peak {}",
+            peak(&unlinked, 0.3, 0.45)
+        );
+        // Release returns toward Initial: Final=100 constant while held,
+        // released to Initial=0 over 100 ms after the 0.5 s note; with a
+        // long amp release the late tail thins toward unity level factor.
+        let rel = with_b(
+            &[
+                (23, 4000.0),
+                (59, 0.0),
+                (60, 0.0),
+                (61, 100.0),
+                (62, 100.0),
+                (63, 0.0),
+                (64, 100.0),
+                (71, 100.0),
+            ],
+            1.0,
+        );
+        let held = peak(&rel, 0.42, 0.48);
+        let tail_early = peak(&rel, 0.52, 0.56);
+        let tail_late = peak(&rel, 0.68, 0.8);
+        assert!(held > 0.03);
+        assert!(
+            tail_early > tail_late * 1.25,
+            "modenv release early {tail_early} late {tail_late}"
+        );
     }
 
     #[test]

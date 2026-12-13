@@ -422,6 +422,20 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("B LFO2 Wave", "", 0.0, 5.0, 0.0),
     p("Matrix A->B Dest", "", 0.0, 3.0, 0.0),
     p("Matrix B->A Dest", "", 0.0, 3.0, 0.0),
+    p("A ModEnv Attack", "ms", 0.0, 2000.0, 10.0),
+    p("A ModEnv Decay", "ms", 0.0, 4000.0, 100.0),
+    p("A ModEnv Final", "%", -100.0, 100.0, 0.0),
+    p("A ModEnv Release", "ms", 0.0, 4000.0, 100.0),
+    p("A ModEnv Initial", "%", -100.0, 100.0, 0.0),
+    p("A ModEnv Peak", "%", -100.0, 100.0, 100.0),
+    p("B ModEnv Attack", "ms", 0.0, 2000.0, 10.0),
+    p("B ModEnv Decay", "ms", 0.0, 4000.0, 100.0),
+    p("B ModEnv Final", "%", -100.0, 100.0, 0.0),
+    p("B ModEnv Release", "ms", 0.0, 4000.0, 100.0),
+    p("B ModEnv Initial", "%", -100.0, 100.0, 0.0),
+    p("B ModEnv Peak", "%", -100.0, 100.0, 100.0),
+    p("A ModEnv->B Amt", "%", 0.0, 100.0, 0.0),
+    p("B ModEnv->A Amt", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[

@@ -20,7 +20,7 @@ manual's description of each control.
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
-| 9 | Meld | v7: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank + ADSR (Trigger/Loop/AD Loop modes) + 2 LFOs each (6 waveforms incl. random S&H) + matrix with Level/Detune/Cutoff/Morph destinations, scale awareness (engine snap + resonator filter snap), stacked voices with spread, key tracking, glide, drive + limiter | see §1b | documented |
+| 9 | Meld | v8: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank + ADSR (Trigger/Loop/AD Loop modes) + modulation envelopes (Initial/Peak/Final, cross-engine via matrix) + 2 LFOs each (6 waveforms incl. random S&H) + matrix with Level/Detune/Cutoff/Morph destinations, scale awareness (engine snap + resonator filter snap), stacked voices with spread, key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | stub | not started | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
