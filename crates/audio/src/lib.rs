@@ -1581,10 +1581,15 @@ fn meld_osc(
         }
         12 => {
             // Bubble: chirping droplets rising in pitch within each
-            // event; Spread randomizes each bubble's pitch excursion.
-            // Bubbles overlap analytically (sum over the last 4,
-            // scaled by 0.5) like Rain.
+            // event; Spread randomizes each bubble's pitch excursion
+            // and lengthens its lifetime to 1..2 event spacings
+            // (1 + Spread), so the previous droplet genuinely
+            // overlaps the next instead of ending exactly at the
+            // boundary. Spread 0 keeps the previous one-spacing
+            // envelope. Bubbles overlap analytically (sum over the
+            // last 4, scaled by 0.5) like Rain.
             let density = 1.0 + (m1 as f64 / 100.0) * 29.0;
+            let lifetime_spacings = 1.0 + (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let cur = (t * density).floor() as i64;
             let mut sum = 0.0;
             for e in (cur - 3)..=cur {
@@ -1592,7 +1597,7 @@ fn meld_osc(
                     continue;
                 }
                 let age = t - e as f64 / density;
-                let p = (age * density).clamp(0.0, 1.0);
+                let p = (age * density / lifetime_spacings).clamp(0.0, 1.0);
                 let spread = 0.5
                     + hash01(((pitch as u64) << 32) | (e as u64 ^ 0xbb66)) * (m2 as f64 / 100.0);
                 let chirp = 1.0 + p * spread;
@@ -7871,6 +7876,58 @@ mod tests {
         let mid = seq(100.0, 18.0, 44_100);
         assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 2.0));
         assert_ne!(mid, dense_long);
+    }
+
+    #[test]
+    fn meld_bubble_spread_lifetime_envelope_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        12,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // Density ~10/s from m1=31: the first boundary is at ~100 ms.
+        // Measure the final 10% before it, where the old
+        // one-spacing envelope had already faded to near zero.
+        let pre_boundary = |v: &[f64]| rms(&v[3969..4410]);
+        let still = seq(31.0, 0.0, 8820);
+        let r_still = pre_boundary(&still);
+        assert!(r_still < 0.1, "spread0 pre-boundary rms {r_still}");
+        assert_eq!(still[0], 0.0);
+
+        // Spread 50/100 lengthens the bubble to 1.5/2 spacings, so
+        // the same pre-boundary window is still near the envelope
+        // peak instead of faded out.
+        let mid = seq(31.0, 50.0, 8820);
+        let r_mid = pre_boundary(&mid);
+        assert!(
+            (0.26..0.38).contains(&r_mid),
+            "spread50 pre-boundary rms {r_mid}"
+        );
+        let wide = seq(31.0, 100.0, 8820);
+        let r_wide = pre_boundary(&wide);
+        assert!(
+            (0.28..0.42).contains(&r_wide),
+            "spread100 pre-boundary rms {r_wide}"
+        );
+        assert!(wide.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(wide, still);
+        assert_ne!(wide, mid);
     }
 
     #[test]
