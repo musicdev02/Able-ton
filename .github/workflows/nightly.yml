@@ -1,0 +1,43 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libasound2-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev xvfb
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ableton-app
+      - name: smoke test
+        run: |
+          ./target/release/ableton-cli check
+          ./target/release/ableton-cli demo out/demo.ablt
+          ./target/release/ableton-cli export out/demo.ablt out/demo.wav 4
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            ./target/release/ableton --screenshot out/nightly.png --size 1920x1080
+          test -s out/nightly.png
+      - name: package
+        run: |
+          name=able-ton-nightly-linux-x86_64-$(date -u +%Y%m%d)
+          mkdir -p "dist/$name"
+          cp target/release/ableton target/release/ableton-cli \
+            README.md LICENSE-MIT LICENSE-APACHE NOTICE ATTRIBUTION.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          echo "ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: able-ton-nightly-linux-x86_64
+          path: ${{ env.ARCHIVE }}
+          retention-days: 14
