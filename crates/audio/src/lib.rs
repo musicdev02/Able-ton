@@ -1376,8 +1376,11 @@ fn meld_osc(
             // cents (sigma widens with spacing), replacing the fixed
             // linear taper: at wide spacing the edge voices sit
             // further down the bell, at narrow spacing they're near
-            // unity. At spacing 0 all weights are 1 (unison identity).
-            let sigma = 60.0 + spacing * 2.0;
+            // unity. Sigma growth uses a square spacing curve
+            // (60 + 100*(spacing/50)^2): endpoints 60/160c unchanged,
+            // midpoint now 85c instead of 110c. At spacing 0 all
+            // weights are 1 (unison identity).
+            let sigma = 60.0 + 100.0 * (spacing / 50.0) * (spacing / 50.0);
             for k in -3i32..=3 {
                 let wgt = (-0.5 * ((k as f64 * spacing) / sigma).powi(2)).exp();
                 let f = freq * 2f64.powf((k as f64 * spacing + wobble) / 1200.0);
@@ -9864,9 +9867,9 @@ mod tests {
         // 1 s swarm against sines at each voice frequency. With
         // Amount 0 (no wobble) and spacing ~25c (m2=71 under the
         // square spacing curve), the edge voice (k=+3) should sit
-        // at ~0.79 of the center voice under the Gaussian taper
-        // (sigma = 60 + 2*spacing cents), not the old fixed linear
-        // taper value 0.64.
+        // at ~0.68 of the center voice under the Gaussian taper
+        // with square sigma growth (sigma ~85c at 25c spacing),
+        // instead of the previous linear-sigma ~0.79.
         let seq = |m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
             (0..n)
@@ -9897,12 +9900,12 @@ mod tests {
         let at25 = seq(71.0, 44_100);
         let ratio25 = voice_amp(&at25, 75.6) / voice_amp(&at25, 0.0).max(1e-9);
         assert!(
-            (0.68..0.9).contains(&ratio25),
+            (0.62..0.72).contains(&ratio25),
             "swarm edge ratio at 25c spacing {ratio25}"
         );
         // Square spacing curve: m2=50 now gives 12.5c spacing, so
-        // the edge voice sits 37.5c out at ~0.91 of center (sigma
-        // 85c) instead of 75c out.
+        // the edge voice sits 37.5c out at ~0.85 of center (square
+        // sigma ~66c) instead of 75c out.
         let at125 = seq(50.0, 176_400);
         let ratio125 = voice_amp(&at125, 37.5) / voice_amp(&at125, 0.0).max(1e-9);
         assert!(
