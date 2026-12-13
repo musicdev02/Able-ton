@@ -23,7 +23,7 @@ Target names the milestone that would close the gap.
 | 8 | Macros as modulators | Macros can drive modulation targets | shipped: a modulation targeted at `macro:<index>` drives mapped parameters in the render | M9 |
 | 9 | Macro buttons | Buttons for Macros | shipped: button macros snap to 0/1, draw filled when on, and expose a toggle in the accessibility tree | M9 |
 | 10 | Macro order | Reorder Macros | shipped: `macro.move` reorders a track's macros and remaps its mappings | M9 |
-| 11 | Round Robin | Cycle notes through chains | partial: the `roundrobin` MIDI effect cycles successive notes through chains transposed by a per-chain interval; live rack chain cycling is pending | M9 |
+| 11 | Round Robin | Cycle notes through chains | partial: the `roundrobin` MIDI effect cycles successive notes through chains transposed by a per-chain interval, and an Instrument Rack with Round Robin on now cycles successive MIDI-clip notes (chronological order) through its chain instruments in the render; audio-effect rack cycling and step-clips are pending | M9 |
 | 12 | Looplet | Layers and loops one sample with four playheads | partial: four detuned playheads of the synth voice with Spread/Volume shipped; sample-backed playheads are pending | M5 |
 | 13 | Transient Shaper | Shapes attack and sustain separately | shipped: fast/slow envelope difference boosts onsets, Sustain scales the settled tail | M5 |
 | 14 | Clipper | Tames peaks or drives into soft clip | shipped: tanh soft clip bounded by Threshold with Drive | M5 |

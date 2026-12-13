@@ -162,7 +162,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 | 50 | Electric | tine voice: fixed fundamental with inharmonic partials decaying at different rates | instrument |
 | 51 | Drift | saw through a low-pass with a sub-octave sine | instrument |
 | 52 | External Instrument | MIDI channel + return gain routing device (no local sound) | 2 bars |
-| 53 | Instrument Rack | chain host for instruments; playback descends to the first instrument in the chain | chain cells |
+| 53 | Instrument Rack | chain host for instruments; playback descends to the first instrument in the chain, or cycles successive MIDI notes through chain instruments when Round Robin is on | chain cells |
 | 54 | Grain Delay | overlap-add grains at Pitch with deterministic Spray offsets | 4 bars |
 | 55 | Hybrid Reverb | generated-noise convolution (capped taps) blended with the algorithmic tail | 3 bars |
 | 56 | Vocoder | four-band ring modulation by internal carriers (no sidechain in this engine) | 2 bars |

@@ -299,7 +299,10 @@ pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[
     p("Return Gain", "dB", -35.0, 6.0, 0.0),
 ];
 
-pub const INSTRRACK_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+pub const INSTRRACK_PARAMS: &[ParamSpec] = &[
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Round Robin", "", 0.0, 1.0, 0.0),
+];
 
 pub const GRAINDELAY_PARAMS: &[ParamSpec] = &[
     p("Grain", "ms", 5.0, 500.0, 100.0),

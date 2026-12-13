@@ -357,6 +357,7 @@ fn render_clips_map(
     mix.left.resize(frames, 0.0);
     mix.right.resize(frames, 0.0);
     let voice = voice_for(track);
+    let robin = robin_voices(track);
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -382,6 +383,7 @@ fn render_clips_map(
                 tempo,
                 [track.volume, track.volume],
                 voice,
+                robin.as_deref(),
             );
             continue;
         }
@@ -844,6 +846,23 @@ enum Voice {
         a_fmacro2: f32,
         b_fmacro2: f32,
     },
+}
+
+/// Round Robin voices (Live 13 delta row 11, v1): when the track's
+/// Instrument Rack has Round Robin on, collect one voice per chain
+/// instrument so successive notes (in chronological order) cycle
+/// through them. `None` when off or fewer than two instruments.
+fn robin_voices(track: &Track) -> Option<Vec<Voice>> {
+    let rack = track
+        .devices
+        .iter()
+        .find(|d| d.id == "instrrack" && d.values.get(1).copied().unwrap_or(0.0) > 0.5)?;
+    let voices: Vec<Voice> = rack.chain.iter().filter_map(voice_from_device).collect();
+    if voices.len() >= 2 {
+        Some(voices)
+    } else {
+        None
+    }
 }
 
 fn voice_for(track: &Track) -> Voice {
@@ -1764,6 +1783,7 @@ fn meld_filter(
 }
 
 /// Render a MIDI clip through `voice`: one note at a time, placed at clip start plus note start.
+#[allow(clippy::too_many_arguments)]
 fn render_notes(
     clip: &Clip,
     mix: &mut Mixdown,
@@ -1772,6 +1792,7 @@ fn render_notes(
     tempo: f64,
     gains: [f32; 2],
     voice: Voice,
+    robin: Option<&[Voice]>,
 ) {
     let [gain_l, gain_r] = gains;
     let sr = sample_rate as f64;
@@ -1845,7 +1866,27 @@ fn render_notes(
         }
         plans
     };
+    // Round Robin ranks: chronological position of each note (by
+    // start, then pitch), cycling through the rack's chain voices.
+    let robin_rank: Vec<usize> = {
+        let mut order: Vec<usize> = (0..clip.notes.len()).collect();
+        order.sort_by(|&a, &b| {
+            clip.notes[a]
+                .start
+                .total_cmp(&clip.notes[b].start)
+                .then(clip.notes[a].pitch.cmp(&clip.notes[b].pitch))
+        });
+        let mut rank = vec![0usize; clip.notes.len()];
+        for (r, idx) in order.iter().enumerate() {
+            rank[*idx] = r;
+        }
+        rank
+    };
     for (note_index, note) in clip.notes.iter().enumerate() {
+        let voice = match robin {
+            Some(voices) if !voices.is_empty() => voices[robin_rank[note_index] % voices.len()],
+            _ => voice,
+        };
         let (skip, span, gain) = match voice {
             Voice::Sine => (0.0, 1.0, 1.0),
             Voice::Simpler { start, end, gain } => {
@@ -6660,6 +6701,84 @@ mod tests {
         assert_ne!(squelch_fb.left, squelch_plain.left);
         assert!(squelch_fb.peak() > 0.02);
         assert!(squelch_fb.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn instrrack_round_robin_cycles_notes_through_chains() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |rr: f32, engines: &[usize]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Hit", 4.0).unwrap();
+            // Inserted out of chronological order on purpose: cycling
+            // must follow note time, not insertion order.
+            for start in [0.5, 0.0, 0.75, 0.25] {
+                set.add_note(
+                    clip,
+                    Note {
+                        pitch: 36,
+                        start,
+                        duration: 0.2,
+                        velocity: 127,
+                    },
+                )
+                .unwrap();
+            }
+            let mut rack = default_state("instrrack").unwrap();
+            if rack.values.len() < 2 {
+                rack.values.resize(2, 0.0);
+            }
+            rack.values[1] = rr;
+            for e in engines {
+                let mut ds = default_state("drumsynth").unwrap();
+                ds.values[0] = 0.3;
+                ds.values[3] = *e as f32;
+                rack.chain.push(ds);
+            }
+            set.add_device(track, rack).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        // Chain: [chirp sine (0), square blip (2)].
+        let off = build(0.0, &[0, 2]);
+        let on = build(1.0, &[0, 2]);
+        // RR off: every note is the first chain instrument (chirp);
+        // per-note windows (aligned +50..150 ms into each hit) match.
+        let off0 = rms(&off, 0.05, 0.15);
+        let off1 = rms(&off, 0.3, 0.4);
+        assert!(
+            (off1 / off0.max(1e-9) - 1.0).abs() < 0.2,
+            "rr-off windows {off0} {off1}"
+        );
+        // RR on: note 1 (t=0.25) is the square blip — RMS ~1.4x the
+        // sine chirp of note 0; note 2 (t=0.5) cycles back to chirp.
+        let on0 = rms(&on, 0.05, 0.15);
+        let on1 = rms(&on, 0.3, 0.4);
+        let on2 = rms(&on, 0.55, 0.65);
+        assert!(
+            on1 > on0 * 1.2,
+            "rr note1 square {on1} vs note0 chirp {on0}"
+        );
+        assert!(
+            on2 < on1 * 0.85,
+            "rr note2 back to chirp {on2} vs square {on1}"
+        );
+        assert!(
+            (on2 / on0.max(1e-9) - 1.0).abs() < 0.25,
+            "rr note2 chirp {on2} vs note0 {on0}"
+        );
+        // First hit is identical with RR on or off (same first voice).
+        assert!((rms(&on, 0.0, 0.2) / rms(&off, 0.0, 0.2).max(1e-9) - 1.0).abs() < 0.05);
+        // Single-instrument rack: RR on behaves exactly like off.
+        let single_on = build(1.0, &[0]);
+        let single_off = build(0.0, &[0]);
+        assert_eq!(single_on.left, single_off.left);
     }
 
     #[test]
