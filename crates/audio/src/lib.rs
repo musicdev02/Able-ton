@@ -823,6 +823,8 @@ enum Voice {
         poly_voices: usize,
         legato: bool,
         stack_phase: f32,
+        a_mod_mode: u8,
+        b_mod_mode: u8,
     },
 }
 
@@ -973,6 +975,8 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             poly_voices: value(80).round().clamp(0.0, 10.0) as usize + 2,
             legato: value(81).round() > 0.5,
             stack_phase: value(82).clamp(0.0, 100.0) / 100.0,
+            a_mod_mode: value(83).round().clamp(0.0, 3.0) as u8,
+            b_mod_mode: value(84).round().clamp(0.0, 3.0) as u8,
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -2003,6 +2007,8 @@ fn render_notes(
                     rand_ab_amt,
                     rand_ba_amt,
                     stack_phase,
+                    a_mod_mode,
+                    b_mod_mode,
                     ..
                 } => {
                     // Legato (Mono): envelopes/LFOs/oscillator phase run
@@ -2118,18 +2124,24 @@ fn render_notes(
                             )
                         }
                     };
-                    // Modulation envelopes (§31.8.4 v1): bipolar piecewise
-                    // Initial -> (attack) -> Peak -> (decay) -> Final while
-                    // held, then release back toward Initial. Sustain-hold
-                    // only in this v1 (no mod-env loop modes). Linked
-                    // envelopes make B follow A's mod-env parameters.
+                    // Modulation envelopes (§31.8.4): bipolar piecewise
+                    // Initial -> (attack) -> Peak -> (decay) -> Final,
+                    // with loop modes mirroring the amp envelopes:
+                    // 0 sustain-hold (Final while held, release to
+                    // Initial), 1 Trigger (one shot decaying Peak back
+                    // to Initial, Final ignored), 2 Loop (whole
+                    // Initial-Peak-Final-Initial cycle repeats), 3 AD
+                    // Loop (attack once, then Peak->Final decay repeats
+                    // while held, then release to Initial). Linked
+                    // envelopes make B follow A's mod-env params and mode.
                     let modenv = |t: f64,
                                   atk: f32,
                                   dec: f32,
                                   fin: f32,
                                   rel: f32,
                                   init: f32,
-                                  peak: f32|
+                                  peak: f32,
+                                  mode: u8|
                      -> f32 {
                         let (a, d, r) = (
                             atk as f64 / 1000.0,
@@ -2137,25 +2149,83 @@ fn render_notes(
                             rel as f64 / 1000.0,
                         );
                         let (init, peak, fin) = (init as f64, peak as f64, fin as f64);
-                        if t < a {
+                        let attack_at = |tt: f64| -> f64 {
                             if a <= 0.0 {
-                                peak as f32
+                                peak
+                            } else if tt < a {
+                                init + (peak - init) * (tt / a)
                             } else {
-                                (init + (peak - init) * (t / a)) as f32
+                                peak
                             }
-                        } else if t < a + d {
-                            if d <= 0.0 {
-                                fin as f32
+                        };
+                        let release_tail = |from: f64| -> f64 {
+                            if r <= 0.0 {
+                                init
                             } else {
-                                (peak + (fin - peak) * ((t - a) / d)) as f32
+                                let prog = ((t - note_len) / r).clamp(0.0, 1.0);
+                                from + (init - from) * prog
                             }
-                        } else if t < note_len {
-                            fin as f32
-                        } else if r <= 0.0 {
-                            init as f32
-                        } else {
-                            let prog = ((t - note_len) / r).clamp(0.0, 1.0);
-                            (fin + (init - fin) * prog) as f32
+                        };
+                        match mode {
+                            1 => {
+                                if t < a {
+                                    attack_at(t) as f32
+                                } else if t < a + d {
+                                    if d <= 0.0 {
+                                        init as f32
+                                    } else {
+                                        (peak + (init - peak) * ((t - a) / d)) as f32
+                                    }
+                                } else {
+                                    init as f32
+                                }
+                            }
+                            2 => {
+                                let cycle = (a + d + r).max(0.001);
+                                let ph = t % cycle;
+                                if ph < a {
+                                    attack_at(ph) as f32
+                                } else if ph < a + d {
+                                    if d <= 0.0 {
+                                        fin as f32
+                                    } else {
+                                        (peak + (fin - peak) * ((ph - a) / d)) as f32
+                                    }
+                                } else if r <= 0.0 {
+                                    init as f32
+                                } else {
+                                    (fin + (init - fin) * ((ph - a - d) / r)) as f32
+                                }
+                            }
+                            3 => {
+                                if t < a {
+                                    attack_at(t) as f32
+                                } else if t < note_len {
+                                    if d <= 0.0 {
+                                        fin as f32
+                                    } else {
+                                        let ph = (t - a) % d;
+                                        (peak + (fin - peak) * (ph / d)) as f32
+                                    }
+                                } else {
+                                    release_tail(fin) as f32
+                                }
+                            }
+                            _ => {
+                                if t < a {
+                                    attack_at(t) as f32
+                                } else if t < a + d {
+                                    if d <= 0.0 {
+                                        fin as f32
+                                    } else {
+                                        (peak + (fin - peak) * ((t - a) / d)) as f32
+                                    }
+                                } else if t < note_len {
+                                    fin as f32
+                                } else {
+                                    release_tail(fin) as f32
+                                }
+                            }
                         }
                     };
                     let (mod_a, mod_b) = if link_env {
@@ -2167,6 +2237,7 @@ fn render_notes(
                             a_mod_rel,
                             a_mod_init,
                             a_mod_peak,
+                            a_mod_mode,
                         );
                         (e, e)
                     } else {
@@ -2179,6 +2250,7 @@ fn render_notes(
                                 a_mod_rel,
                                 a_mod_init,
                                 a_mod_peak,
+                                a_mod_mode,
                             ),
                             modenv(
                                 t,
@@ -2188,6 +2260,7 @@ fn render_notes(
                                 b_mod_rel,
                                 b_mod_init,
                                 b_mod_peak,
+                                b_mod_mode,
                             ),
                         )
                     };
@@ -5175,6 +5248,119 @@ mod tests {
         assert_ne!(plate_stack.left, plate_single.left);
         assert!(plate_stack.peak() > 0.02);
         assert!(plate_stack.left.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn meld_modenv_loop_modes_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)]| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 0.5,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[18] = 100.0;
+            state.values[22] = 100.0;
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown, from: f64, to: f64| {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            m.left[a..b.min(m.left.len())]
+                .iter()
+                .fold(0.0f32, |x, y| x.max(y.abs()))
+        };
+        // B sounding alone; A mod-env (Initial 0, Peak 100) drives B's
+        // Level (amount 71 = 100, destination 57 = Level).
+        let b_alone = |extra: &[(usize, f32)]| {
+            let mut v: Vec<(usize, f32)> = vec![(4, -35.0), (71, 100.0), (57, 0.0)];
+            v.extend_from_slice(extra);
+            build(&v)
+        };
+        // Defaults identity: explicit mode 0 == plain (amounts on).
+        let hold = b_alone(&[(61, 100.0), (64, 100.0), (83, 0.0)]);
+        let hold_implicit = b_alone(&[(61, 100.0), (64, 100.0)]);
+        assert_eq!(hold.left, hold_implicit.left);
+        // Trigger (1): decays Peak -> Initial (0) over 100 ms and stays
+        // at Initial — Final (100) is ignored, so late is quiet while
+        // sustain-hold stays loud at Final.
+        let trigger = b_alone(&[(60, 100.0), (61, 100.0), (64, 100.0), (83, 1.0)]);
+        assert!(
+            peak(&trigger, 0.4, 0.5) < peak(&hold, 0.4, 0.5) * 0.65,
+            "trigger late {} hold late {}",
+            peak(&trigger, 0.4, 0.5),
+            peak(&hold, 0.4, 0.5)
+        );
+        // Both are loud right after the attack (Peak reached).
+        assert!(peak(&trigger, 0.015, 0.045) > peak(&trigger, 0.4, 0.5) * 1.4);
+        // Loop (2): cycle = 10 + 90 + 100 = 200 ms. A fresh attack peaks
+        // again just after 0.40 s, where sustain-hold (Final 0) is quiet.
+        let looped = b_alone(&[(60, 90.0), (62, 100.0), (61, 0.0), (64, 100.0), (83, 2.0)]);
+        let held0 = b_alone(&[(60, 90.0), (62, 100.0), (61, 0.0), (64, 100.0), (83, 0.0)]);
+        assert!(
+            peak(&looped, 0.405, 0.42) > peak(&held0, 0.405, 0.42) * 1.4,
+            "loop cycle peak {} held {}",
+            peak(&looped, 0.405, 0.42),
+            peak(&held0, 0.405, 0.42)
+        );
+        // AD Loop (3): attack once (10 ms), then Peak->Final decay
+        // (50 ms) repeats while held: envelope jumps back to Peak at
+        // 0.46 s. Sustain-hold sits at Final (0) there.
+        let adloop = b_alone(&[(60, 50.0), (61, 0.0), (64, 100.0), (83, 3.0)]);
+        let adhold = b_alone(&[(60, 50.0), (61, 0.0), (64, 100.0), (83, 0.0)]);
+        assert!(
+            peak(&adloop, 0.458, 0.468) > peak(&adhold, 0.458, 0.468) * 1.4,
+            "adloop peak {} hold {}",
+            peak(&adloop, 0.458, 0.468),
+            peak(&adhold, 0.458, 0.468)
+        );
+        // Linked envelopes: B's mod-env mode (Trigger) follows A's
+        // sustain-hold mode when linked, so B->A Level stays loud late;
+        // unlinked, B's Trigger decays to Initial and A returns to base.
+        let a_sounding = |extra: &[(usize, f32)]| {
+            // Drive 0 and A at -12 dB: the default +12 dB tanh and the
+            // output clamp would both saturate and mask the
+            // linked/unlinked level contrast.
+            let mut v: Vec<(usize, f32)> =
+                vec![(12, 0.0), (4, -12.0), (9, -35.0), (72, 100.0), (58, 0.0)];
+            v.extend_from_slice(extra);
+            build(&v)
+        };
+        let link_base: [(usize, f32); 5] = [
+            (61, 100.0),
+            (64, 100.0),
+            (67, 100.0),
+            (70, 100.0),
+            (84, 1.0),
+        ];
+        let mut lv: Vec<(usize, f32)> = vec![(24, 1.0)];
+        lv.extend_from_slice(&link_base);
+        let linked = a_sounding(&lv);
+        let unlinked = a_sounding(&link_base);
+        assert!(
+            peak(&linked, 0.4, 0.5) > peak(&unlinked, 0.4, 0.5) * 1.35,
+            "linked late {} unlinked late {}",
+            peak(&linked, 0.4, 0.5),
+            peak(&unlinked, 0.4, 0.5)
+        );
+        // Modes also route through non-Level destinations (Detune).
+        let trig_detune = b_alone(&[(60, 100.0), (61, 100.0), (64, 100.0), (83, 1.0), (57, 1.0)]);
+        let hold_detune = b_alone(&[(60, 100.0), (61, 100.0), (64, 100.0), (83, 0.0), (57, 1.0)]);
+        assert_ne!(trig_detune.left, hold_detune.left);
     }
 
     #[test]
