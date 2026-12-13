@@ -755,6 +755,12 @@ enum Voice {
         b_lfo_detune: f32,
         matrix_ab: f32,
         matrix_ba: f32,
+        a_ftype: u8,
+        b_ftype: u8,
+        a_morph: f32,
+        b_morph: f32,
+        a_fdrive: f32,
+        b_fdrive: f32,
     },
 }
 
@@ -855,6 +861,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             b_lfo_detune: value(30).clamp(0.0, 100.0) / 100.0,
             matrix_ab: value(31).clamp(0.0, 100.0) / 100.0,
             matrix_ba: value(32).clamp(0.0, 100.0) / 100.0,
+            a_ftype: value(33).round().clamp(0.0, 8.0) as u8,
+            b_ftype: value(34).round().clamp(0.0, 8.0) as u8,
+            a_morph: value(35).clamp(0.0, 100.0) / 100.0,
+            b_morph: value(36).clamp(0.0, 100.0) / 100.0,
+            a_fdrive: value(37).clamp(0.0, 24.0),
+            b_fdrive: value(38).clamp(0.0, 24.0),
         }),
         // Impulse: a one-shot slice, played like Simpler over Start..Start+Length.
         "impulse" => {
@@ -1034,6 +1046,145 @@ fn meld_osc(kind: u8, m1: f32, m2: f32, freq: f64, t: f64, pitch: u8) -> f64 {
     }
 }
 
+/// One Meld engine filter (manual §31.8.9 v1 subset): 0 one-pole LP,
+/// 1 SVF with L-B-H-N morph, 2 MS2 LP, 3 MS2 HP, 4 six-stage Phaser,
+/// 5 Comb+ (feedforward), 6 Comb− (feedback), 7 EQ Peak, 8 EQ Notch.
+/// `morph` is the morph/Q macro (0..1); `drive_db` pre-saturates SVF/MS2.
+#[allow(clippy::too_many_arguments)]
+fn meld_filter(
+    kind: u8,
+    x: f32,
+    cutoff: f32,
+    morph: f32,
+    drive_db: f32,
+    sr: f64,
+    t: f64,
+    svf: &mut [f32; 2],
+    ph: &mut [f32; 6],
+    eq: &mut [f32; 4],
+    comb: &mut [f32],
+    comb_pos: usize,
+) -> f32 {
+    let drive_g = db_gain(drive_db);
+    let saturate = |v: f32| -> f32 {
+        if drive_db > 0.0 {
+            (v * drive_g).tanh() / drive_g.sqrt().max(1.0)
+        } else {
+            v
+        }
+    };
+    match kind {
+        1 => {
+            // Chamberlin SVF; morph blends LP -> BP -> HP -> Notch outputs.
+            let input = saturate(x);
+            let f =
+                (2.0 * (std::f64::consts::PI * cutoff as f64 / sr).sin()).clamp(0.01, 1.8) as f32;
+            let r = 0.6f32;
+            svf[0] += f * svf[1];
+            let hp = input - svf[0] - svf[1] * r;
+            svf[1] += f * hp;
+            let lp = svf[0];
+            let bp = svf[1];
+            let notch = hp + lp;
+            let outs = [lp, bp, hp, notch];
+            let pos = (morph.clamp(0.0, 1.0) * 3.0).min(2.999);
+            let idx = pos.floor() as usize;
+            let frac = pos - idx as f32;
+            outs[idx] * (1.0 - frac) + outs[idx + 1] * frac
+        }
+        2 => {
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            let sat = saturate(x * drive_g.max(1.0));
+            svf[0] += (a as f32) * (sat - svf[0]);
+            (svf[0] * 1.5).tanh()
+        }
+        3 => {
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            let sat = saturate(x * drive_g.max(1.0));
+            svf[0] += (a as f32) * (sat - svf[0]);
+            sat - svf[0]
+        }
+        4 => {
+            // Six-stage phaser, coefficient swept slowly, morph = feedback.
+            let sweep = 1.0 + 0.3 * (TAU * 0.5 * t).sin();
+            let c = (-TAU * (cutoff as f64 * sweep) / sr).exp() as f32;
+            let feedback = morph.clamp(0.0, 1.0) * 0.7;
+            let mut signal = x + eq[0] * feedback;
+            for stage in ph.iter_mut() {
+                let y = -c * signal + *stage;
+                *stage = signal + c * y;
+                signal = y;
+            }
+            eq[0] = signal;
+            signal
+        }
+        5 | 6 => {
+            if comb.is_empty() {
+                return x;
+            }
+            let at = comb_pos % comb.len();
+            if kind == 5 {
+                let y = x + comb[at] * morph;
+                comb[at] = x;
+                y
+            } else {
+                let y = x + comb[at] * morph;
+                comb[at] = y;
+                y
+            }
+        }
+        7 | 8 => {
+            let w = TAU * cutoff as f64 / sr;
+            let q = (0.5 + morph as f64 * 3.5).max(0.1);
+            let (b0, b1, b2, a1, a2) = if kind == 7 {
+                let gain_db = (morph as f64 - 0.5) * 24.0;
+                let big_a = 10f64.powf(gain_db / 40.0);
+                let alpha = w.sin() / (2.0 * q);
+                let cos_w = w.cos();
+                (
+                    1.0 + alpha * big_a,
+                    -2.0 * cos_w,
+                    1.0 - alpha * big_a,
+                    -2.0 * cos_w,
+                    1.0 - alpha / big_a,
+                )
+            } else {
+                let alpha = w.sin() / (2.0 * q);
+                let cos_w = w.cos();
+                (1.0, -2.0 * cos_w, 1.0, -2.0 * cos_w, 1.0 - alpha)
+            };
+            let a0 = if kind == 7 {
+                let (alpha, big_a) = {
+                    let gain_db = (morph as f64 - 0.5) * 24.0;
+                    let big_a = 10f64.powf(gain_db / 40.0);
+                    (w.sin() / (2.0 * q), big_a)
+                };
+                1.0 + alpha / big_a
+            } else {
+                1.0 + w.sin() / (2.0 * q)
+            };
+            let (nb0, nb1, nb2, na1, na2) = (
+                (b0 / a0) as f32,
+                (b1 / a0) as f32,
+                (b2 / a0) as f32,
+                (a1 / a0) as f32,
+                (a2 / a0) as f32,
+            );
+            let y = nb0 * x + nb1 * eq[0] + nb2 * eq[1] - na1 * eq[2] - na2 * eq[3];
+            eq[1] = eq[0];
+            eq[0] = x;
+            eq[3] = eq[2];
+            eq[2] = y;
+            y
+        }
+        _ => {
+            let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
+            svf[0] += a as f32 * (x - svf[0]);
+            svf[0]
+        }
+    }
+}
+
 /// Render a MIDI clip through `voice`: one note at a time, placed at clip start plus note start.
 fn render_notes(
     clip: &Clip,
@@ -1105,8 +1256,25 @@ fn render_notes(
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
         let mut drift_lp = 0.0f32;
-        let mut meld_lp_a = 0.0f32;
-        let mut meld_lp_b = 0.0f32;
+        let mut meld_svf_a = [0.0f32; 2];
+        let mut meld_svf_b = [0.0f32; 2];
+        let mut meld_ph_a = [0.0f32; 6];
+        let mut meld_ph_b = [0.0f32; 6];
+        let mut meld_eq_a = [0.0f32; 4];
+        let mut meld_eq_b = [0.0f32; 4];
+        let (comb_len_a, comb_len_b) = if let Voice::Meld {
+            a_cutoff, b_cutoff, ..
+        } = voice
+        {
+            (
+                ((sr / a_cutoff as f64).round() as usize).clamp(1, 8192),
+                ((sr / b_cutoff as f64).round() as usize).clamp(1, 8192),
+            )
+        } else {
+            (1, 1)
+        };
+        let mut meld_comb_a = vec![0.0f32; comb_len_a];
+        let mut meld_comb_b = vec![0.0f32; comb_len_b];
         for i in 0..length {
             let out = start + i;
             if out >= frames {
@@ -1284,6 +1452,12 @@ fn render_notes(
                     b_lfo_detune,
                     matrix_ab,
                     matrix_ba,
+                    a_ftype,
+                    b_ftype,
+                    a_morph,
+                    b_morph,
+                    a_fdrive,
+                    b_fdrive,
                     ..
                 } => {
                     let t = i as f64 / sr;
@@ -1347,10 +1521,34 @@ fn render_notes(
                             .powf((b_detune as f64 + b_lfo_detune as f64 * 50.0 * lfo_b) / 1200.0);
                     let oa = meld_osc(a_type, a_m1, a_m2, fa, t, note.pitch);
                     let ob = meld_osc(b_type, b_m1, b_m2, fb, t, note.pitch);
-                    let aa = 1.0 - (-TAU * a_cutoff as f64 / sr).exp();
-                    let ab = 1.0 - (-TAU * b_cutoff as f64 / sr).exp();
-                    meld_lp_a += aa as f32 * (oa as f32 - meld_lp_a);
-                    meld_lp_b += ab as f32 * (ob as f32 - meld_lp_b);
+                    let filt_a = meld_filter(
+                        a_ftype,
+                        oa as f32,
+                        a_cutoff,
+                        a_morph,
+                        a_fdrive,
+                        sr,
+                        t,
+                        &mut meld_svf_a,
+                        &mut meld_ph_a,
+                        &mut meld_eq_a,
+                        &mut meld_comb_a,
+                        i,
+                    );
+                    let filt_b = meld_filter(
+                        b_ftype,
+                        ob as f32,
+                        b_cutoff,
+                        b_morph,
+                        b_fdrive,
+                        sr,
+                        t,
+                        &mut meld_svf_b,
+                        &mut meld_ph_b,
+                        &mut meld_eq_b,
+                        &mut meld_comb_b,
+                        i,
+                    );
                     let level_a = a_gain
                         * ea
                         * (1.0 + a_lfo_level * lfo_a as f32 + matrix_ba * lfo_b as f32).max(0.0);
@@ -1358,7 +1556,7 @@ fn render_notes(
                         * eb
                         * (1.0 + b_lfo_level * lfo_b as f32 + matrix_ab * lfo_a as f32).max(0.0);
 
-                    let mixed = meld_lp_a * level_a + meld_lp_b * level_b;
+                    let mixed = filt_a * level_a + filt_b * level_b;
                     let g = db_gain(drive_db);
                     let driven = if drive_db > 0.0 {
                         (mixed * g).tanh() / g.sqrt().max(1.0)
@@ -2920,6 +3118,89 @@ mod tests {
         let loud = crackle.left.iter().filter(|x| x.abs() > 0.05).count();
         let frac = loud as f64 / crackle.left.len() as f64;
         assert!(frac > 0.001 && frac < 0.5, "crackle density frac {frac}");
+    }
+
+    #[test]
+    fn meld_filter_types_behave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |pitch: u8, ftype: f32, morph: f32, fdrive: f32, cutoff: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[10] = cutoff;
+            state.values[18] = 100.0;
+            state.values[33] = ftype;
+            state.values[35] = morph;
+            state.values[37] = fdrive;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        let rms = |m: &Mixdown| -> f32 {
+            let s: f32 = m.left.iter().map(|x| x * x).sum();
+            (s / m.left.len() as f32).sqrt()
+        };
+        let tail = |m: &Mixdown| -> f32 {
+            let s: f32 = m.left[20_000..].iter().map(|x| x * x).sum();
+            (s / (m.left.len() - 20_000) as f32).sqrt()
+        };
+        // SVF morph 0 = LP (high note attenuated), morph 100 = HP (low attenuated).
+        let svf_lp = build(93, 1.0, 0.0, 0.0, 1000.0);
+        let lp_plain = build(93, 0.0, 50.0, 0.0, 1000.0);
+        assert!(tail(&svf_lp) < tail(&lp_plain) * 1.6);
+        // Morph stops: 0=LP, 33=BP, 66=HP, 100=Notch (manual L-B-H-N control).
+        let svf_hp = build(45, 1.0, 67.0, 0.0, 1000.0);
+        let hp_plain = build(45, 0.0, 50.0, 0.0, 1000.0);
+        assert!(
+            tail(&svf_hp) < tail(&hp_plain) * 0.7,
+            "svf hp {} plain {}",
+            tail(&svf_hp),
+            tail(&hp_plain)
+        );
+        // MS2 LP with drive differs from clean SVF LP at same settings.
+        let ms2 = build(93, 2.0, 50.0, 18.0, 1000.0);
+        assert_ne!(ms2.left, svf_lp.left);
+        assert!(ms2.peak() > 0.02);
+        // MS2 HP attenuates the low note.
+        let ms2hp = build(45, 3.0, 50.0, 0.0, 1000.0);
+        assert!(tail(&ms2hp) < tail(&hp_plain));
+        // Phaser sounds and differs from plain LP.
+        let phaser = build(69, 4.0, 70.0, 0.0, 1000.0);
+        assert!(phaser.peak() > 0.03);
+        assert_ne!(phaser.left, lp_plain.left);
+        // Comb+ vs Comb- differ; both ring at the cutoff-tuned delay.
+        let comb_plus = build(69, 5.0, 80.0, 0.0, 440.0);
+        let comb_minus = build(69, 6.0, 80.0, 0.0, 440.0);
+        assert_ne!(comb_plus.left, comb_minus.left);
+        assert!(comb_plus.peak() > 0.03 && comb_minus.peak() > 0.03);
+        // EQ Peak boosts the cutoff note; EQ Notch cuts it.
+        let peak_on = build(69, 7.0, 100.0, 0.0, 440.0);
+        let notch_on = build(69, 8.0, 50.0, 0.0, 440.0);
+        let plain69 = build(69, 0.0, 50.0, 0.0, 12000.0);
+        assert!(
+            rms(&peak_on) > rms(&plain69) * 1.3,
+            "peak {} plain {}",
+            rms(&peak_on),
+            rms(&plain69)
+        );
+        assert!(
+            rms(&notch_on) < rms(&plain69) * 0.6,
+            "notch {} plain {}",
+            rms(&notch_on),
+            rms(&plain69)
+        );
     }
 
     #[test]

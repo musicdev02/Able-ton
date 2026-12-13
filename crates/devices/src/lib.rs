@@ -396,6 +396,12 @@ pub const MELD_PARAMS: &[ParamSpec] = &[
     p("B LFO Detune", "%", 0.0, 100.0, 0.0),
     p("Matrix A->B", "%", 0.0, 100.0, 0.0),
     p("Matrix B->A", "%", 0.0, 100.0, 0.0),
+    p("A Filter Type", "", 0.0, 8.0, 0.0),
+    p("B Filter Type", "", 0.0, 8.0, 0.0),
+    p("A Filter Morph", "%", 0.0, 100.0, 50.0),
+    p("B Filter Morph", "%", 0.0, 100.0, 50.0),
+    p("A Filter Drive", "dB", 0.0, 24.0, 0.0),
+    p("B Filter Drive", "dB", 0.0, 24.0, 0.0),
 ];
 
 pub const AUTOSHIFT_PARAMS: &[ParamSpec] = &[
