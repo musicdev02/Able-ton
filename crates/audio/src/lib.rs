@@ -1611,6 +1611,15 @@ fn meld_modal_ratios(plate: bool) -> [f64; 32] {
     ratios
 }
 
+/// Chamberlin SVF coefficient clamp for stability: the state matrix
+/// is stable iff f² + 2fr < 4 (Jury criterion), which the default
+/// 12 kHz cutoff violated at r=0.6 (f=1.51: 4.09 > 4, states blew up
+/// to NaN). Clamp f to f² + 2fr <= 3.6 with margin.
+fn meld_svf_stable_f(f: f32, r: f32) -> f32 {
+    let f_max = -r + (r * r + 3.6).sqrt();
+    f.min(f_max.max(0.01))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn meld_filter(
     kind: u8,
@@ -1644,6 +1653,7 @@ fn meld_filter(
             let f =
                 (2.0 * (std::f64::consts::PI * cutoff as f64 / sr).sin()).clamp(0.01, 1.8) as f32;
             let r = (1.2 - macro2 * 1.2).clamp(0.02, 0.99);
+            let f = meld_svf_stable_f(f, r);
             svf[0] += f * svf[1];
             let hp = input - svf[0] - svf[1] * r;
             svf[1] += f * hp;
@@ -1762,6 +1772,7 @@ fn meld_filter(
             let f =
                 (2.0 * (std::f64::consts::PI * cutoff as f64 / sr).sin()).clamp(0.01, 1.8) as f32;
             let r = (1.2 - macro2 * 1.2).clamp(0.02, 0.99);
+            let f = meld_svf_stable_f(f, r);
             svf[0] += f * svf[1];
             let hp = input - svf[0] - svf[1] * r;
             svf[1] += f * hp;
@@ -7720,6 +7731,66 @@ mod tests {
         let rising = seq(8, 100.0, 50.0, 88_200);
         assert!(rising.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         assert!(rms(&rising) > 0.1);
+    }
+
+    #[test]
+    fn meld_svf_high_cutoff_stays_finite() {
+        // Regression: Chamberlin SVF at the default 12 kHz cutoff
+        // violated f² + 2fr < 4 (f=1.51, r=0.6) and blew up to NaN.
+        // The stability clamp must keep every SVF-family type finite
+        // at high cutoffs while still sounding.
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |ftype: f32, cutoff: f32, macro2: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 8.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 1.0,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            let mut state = default_state("meld").unwrap();
+            state.values[9] = -35.0;
+            state.values[18] = 100.0;
+            state.values[33] = ftype;
+            state.values[35] = 0.0; // LP morph stop so the note passes
+            state.values[10] = cutoff;
+            state.values[101] = macro2;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100)
+        };
+        for ftype in [1.0f32, 9.0] {
+            for cutoff in [12_000.0f32, 18_000.0] {
+                for macro2 in [0.0f32, 50.0, 100.0] {
+                    let m = build(ftype, cutoff, macro2);
+                    assert!(
+                        m.left.iter().all(|x| x.is_finite()),
+                        "type {ftype} cutoff {cutoff} macro2 {macro2} finite"
+                    );
+                    // SVF in LP mode passes the note; OSR is a band-pass
+                    // far below cutoff here, so only non-silence is asserted.
+                    let min_peak = if ftype == 1.0 { 0.01 } else { 0.001 };
+                    assert!(
+                        m.peak() > min_peak,
+                        "type {ftype} cutoff {cutoff} macro2 {macro2} sounds, peak {}",
+                        m.peak()
+                    );
+                    assert!(m.peak() < 2.0, "type {ftype} cutoff {cutoff} bounded");
+                }
+            }
+        }
+        // Helper: clamp bound satisfies f² + 2fr <= 3.6 (with margin)
+        // and leaves low coefficients untouched.
+        assert!((meld_svf_stable_f(0.5, 0.6) - 0.5).abs() < 1e-6);
+        let clamped = meld_svf_stable_f(1.51, 0.6);
+        assert!(clamped * clamped + 2.0 * clamped * 0.6 <= 3.61);
+        assert!(meld_svf_stable_f(1.8, 0.02) <= 1.8);
     }
 
     #[test]
