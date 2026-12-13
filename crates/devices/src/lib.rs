@@ -469,6 +469,12 @@ pub const ROAR_PARAMS: &[ParamSpec] = &[
     p("Filter2 Type", "", 0.0, 8.0, 0.0),
     p("Filter2 Freq", "Hz", 20.0, 18000.0, 1000.0),
     p("Filter2 Q", "", 0.5, 10.0, 1.0),
+    p("Comp On", "", 0.0, 1.0, 0.0),
+    p("Comp Threshold", "dB", -48.0, 0.0, -12.0),
+    p("Comp Ratio", ":1", 1.0, 20.0, 4.0),
+    p("Comp Attack", "ms", 0.1, 100.0, 10.0),
+    p("Comp Release", "ms", 10.0, 1000.0, 100.0),
+    p("Comp Makeup", "dB", 0.0, 24.0, 0.0),
 ];
 
 pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
@@ -1120,6 +1126,8 @@ pub struct Processor {
     corr_time: f64,
     corr_smooth: f64,
     roar_filt: [[[f32; 4]; 2]; 2],
+    roar_comp_env: f32,
+    roar_comp_gain: f32,
     st_cap_pos: usize,
     st_loop_pos: usize,
     st_have: bool,
@@ -1160,6 +1168,8 @@ impl Processor {
             corr_time: 0.0,
             corr_smooth: 1.0,
             roar_filt: [[[0.0; 4]; 2]; 2],
+            roar_comp_env: 0.0,
+            roar_comp_gain: 1.0,
             st_cap_pos: 0,
             st_loop_pos: 0,
             st_have: false,
@@ -2464,6 +2474,53 @@ impl Processor {
                 wet_r[i] = fin_r;
                 self.write = (self.write + 2) % len;
                 self.phase += 1.0;
+            }
+        }
+        // Built-in compressor (§29.33 v1): peak detector with attack/
+        // release smoothing on the wet signal, static ratio curve,
+        // optional makeup gain. Off by default (renders unchanged).
+        let comp_on = self.values.get(27).copied().unwrap_or(0.0) > 0.5;
+        if comp_on {
+            let thr_lin = db_to_gain(self.values.get(28).copied().unwrap_or(-12.0));
+            let ratio = self.values.get(29).copied().unwrap_or(4.0).clamp(1.0, 20.0);
+            let atk_ms = self
+                .values
+                .get(30)
+                .copied()
+                .unwrap_or(10.0)
+                .clamp(0.1, 100.0);
+            let rel_ms = self
+                .values
+                .get(31)
+                .copied()
+                .unwrap_or(100.0)
+                .clamp(10.0, 1000.0);
+            let makeup = db_to_gain(self.values.get(32).copied().unwrap_or(0.0));
+            let atk_c = 1.0 - (-1.0 / ((atk_ms / 1000.0) * sr).max(1.0)).exp();
+            let rel_c = 1.0 - (-1.0 / ((rel_ms / 1000.0) * sr).max(1.0)).exp();
+            let exponent = 1.0 - 1.0 / ratio;
+            for i in 0..frames {
+                let level = wet_l[i].abs().max(wet_r[i].abs());
+                let det_coeff = if level > self.roar_comp_env {
+                    atk_c
+                } else {
+                    rel_c
+                };
+                self.roar_comp_env += (level - self.roar_comp_env) * det_coeff;
+                let target_gain = if self.roar_comp_env > thr_lin && thr_lin > 0.0 {
+                    (thr_lin / self.roar_comp_env).powf(exponent)
+                } else {
+                    1.0
+                };
+                let gain_coeff = if target_gain < self.roar_comp_gain {
+                    atk_c
+                } else {
+                    rel_c
+                };
+                self.roar_comp_gain += (target_gain - self.roar_comp_gain) * gain_coeff;
+                let g = self.roar_comp_gain * makeup;
+                wet_l[i] *= g;
+                wet_r[i] *= g;
             }
         }
         // Color compensation: inverse tone shelf after the stages.
@@ -4052,6 +4109,84 @@ mod tests {
         );
         assert!(mb.iter().all(|x| x.is_finite()));
         assert!(rms(&mb[20_000..]) > 0.02);
+    }
+
+    #[test]
+    fn roar_builtin_compressor_behaves() {
+        // Off by default: explicit off renders bit-identically.
+        let tone = sine(44_100, 440.0, 44_100);
+        let plain = run("roar", &[], &tone);
+        let off = run("roar", &[(27, 0.0)], &tone);
+        assert_eq!(plain, off);
+        // Loud tone (peak ~0.9 after the stages) at threshold -12 dB,
+        // ratio 20: steady-state RMS and peak both come down vs off.
+        let mut loud = sine(44_100, 440.0, 44_100);
+        for x in &mut loud {
+            *x *= 0.9;
+        }
+        let comp = run(
+            "roar",
+            &[(27, 1.0), (28, -12.0), (29, 20.0), (30, 1.0), (31, 100.0)],
+            &loud,
+        );
+        let dry = run("roar", &[], &loud);
+        let peak = |v: &[f32]| v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(
+            rms(&comp[20_000..]) < rms(&dry[20_000..]) * 0.75,
+            "comp rms {} dry {}",
+            rms(&comp[20_000..]),
+            rms(&dry[20_000..])
+        );
+        assert!(peak(&comp[20_000..]) < peak(&dry[20_000..]) * 0.85);
+        // Ratio dependence: 20:1 squeezes harder than 2:1.
+        let gentle = run(
+            "roar",
+            &[(27, 1.0), (28, -20.0), (29, 2.0), (30, 1.0), (31, 100.0)],
+            &loud,
+        );
+        let hard = run(
+            "roar",
+            &[(27, 1.0), (28, -20.0), (29, 20.0), (30, 1.0), (31, 100.0)],
+            &loud,
+        );
+        assert!(
+            rms(&hard[20_000..]) < rms(&gentle[20_000..]),
+            "hard {} gentle {}",
+            rms(&hard[20_000..]),
+            rms(&gentle[20_000..])
+        );
+        // Signal below threshold: compressor is transparent (unity gain).
+        let mut quiet = sine(44_100, 440.0, 44_100);
+        for x in &mut quiet {
+            *x *= 0.05;
+        }
+        let quiet_comp = run(
+            "roar",
+            &[
+                (0, 0.0),
+                (27, 1.0),
+                (28, -12.0),
+                (29, 20.0),
+                (30, 1.0),
+                (31, 100.0),
+            ],
+            &quiet,
+        );
+        let quiet_dry = run("roar", &[(0, 0.0)], &quiet);
+        assert_eq!(quiet_comp, quiet_dry);
+        // Makeup with ratio 1 (no gain reduction) is a pure gain lift:
+        // +12 dB multiplies the steady-state RMS by ~4.
+        let lifted = run(
+            "roar",
+            &[(27, 1.0), (28, -12.0), (29, 1.0), (32, 12.0)],
+            &loud,
+        );
+        assert!(
+            rms(&lifted[20_000..]) > rms(&dry[20_000..]) * 3.0,
+            "lifted {} dry {}",
+            rms(&lifted[20_000..]),
+            rms(&dry[20_000..])
+        );
     }
 
     #[test]
