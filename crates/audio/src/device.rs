@@ -120,18 +120,22 @@ pub struct StreamReport {
     pub blocks: u64,
     /// Blocks served late (after their deadline) or not served from the player.
     pub underruns: u64,
+    /// Worst lateness past a block's own deadline, buffered or not.
     pub worst_late_ms: f64,
 }
 
 /// Play `left`/`right` through a [`Player`] in real time, `block` frames per
 /// callback at `sample_rate`, the way the output stream does, while another
-/// thread locks the player every 16 ms like the UI. Counts underruns. This
-/// paces against the wall clock; it needs no sound card.
+/// thread locks the player every 16 ms like the UI. A device buffer of
+/// `buffer_blocks` blocks is modelled: a block is an underrun when it is not
+/// served from the player, or served later than its deadline plus that
+/// buffer. This paces against the wall clock; it needs no sound card.
 pub fn stream_check(
     left: Vec<f32>,
     right: Vec<f32>,
     sample_rate: u32,
     block: usize,
+    buffer_blocks: u32,
 ) -> StreamReport {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -166,9 +170,9 @@ pub fn stream_check(
         let now = Instant::now();
         let late = now.saturating_duration_since(deadline);
         report.blocks += 1;
-        if !served || late > Duration::ZERO {
+        report.worst_late_ms = report.worst_late_ms.max(late.as_secs_f64() * 1000.0);
+        if !served || late > period * buffer_blocks {
             report.underruns += 1;
-            report.worst_late_ms = report.worst_late_ms.max(late.as_secs_f64() * 1000.0);
         }
         if let Some(wait) = deadline.checked_duration_since(now) {
             // Wake a little early, as a device callback would be ahead of its deadline.
@@ -490,7 +494,7 @@ mod tests {
     #[test]
     fn stream_check_plays_a_short_buffer_without_underruns() {
         let tone: Vec<f32> = (0..4410).map(|i| (i as f32 * 0.06).sin() * 0.5).collect();
-        let report = stream_check(tone.clone(), tone, 44_100, 512);
+        let report = stream_check(tone.clone(), tone, 44_100, 512, 2);
         // 0.1 s in 512-frame blocks: every block served.
         assert!(report.blocks >= 8);
         assert_eq!(report.underruns, 0, "{report:?}");

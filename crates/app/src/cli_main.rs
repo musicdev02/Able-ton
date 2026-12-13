@@ -194,9 +194,10 @@ fn main() -> ExitCode {
                 mix.right,
                 ableton_audio::SAMPLE_RATE,
                 ableton_audio::BLOCK,
+                2,
             );
             println!(
-                "stream-check: {seconds:.0} s played in {} blocks of {}, underruns {}, worst late {:.2} ms, render {render_s:.1} s",
+                "stream-check: {seconds:.0} s played in {} blocks of {} (2-block device buffer), underruns {}, worst late {:.2} ms, render {render_s:.1} s",
                 report.blocks,
                 ableton_audio::BLOCK,
                 report.underruns,

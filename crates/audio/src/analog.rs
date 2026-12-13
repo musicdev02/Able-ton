@@ -50,7 +50,7 @@ pub struct Adsr {
 
 impl Adsr {
     /// Level at frame `i` of a note held for `held` frames.
-    fn level(&self, i: usize, held: usize, sr: f64) -> f64 {
+    pub(crate) fn level(&self, i: usize, held: usize, sr: f64) -> f64 {
         let held_level = |t: f64| {
             let a = self.attack * sr;
             let d = self.decay * sr;
@@ -184,14 +184,14 @@ impl AnalogParams {
 
 /// Topology-preserving state-variable filter (two integrator states).
 #[derive(Clone, Copy, Debug, Default)]
-struct Svf {
+pub(crate) struct Svf {
     ic1: f64,
     ic2: f64,
 }
 
 impl Svf {
     /// One step; returns (low, band, high).
-    fn tick(&mut self, x: f64, cutoff: f64, reso: f64, sr: f64) -> (f64, f64, f64) {
+    pub(crate) fn tick(&mut self, x: f64, cutoff: f64, reso: f64, sr: f64) -> (f64, f64, f64) {
         let g = (PI * cutoff.clamp(20.0, sr * 0.45) / sr).tan();
         let k = 2.0 - 1.96 * reso.clamp(0.0, 1.0);
         let a1 = 1.0 / (1.0 + g * (g + k));

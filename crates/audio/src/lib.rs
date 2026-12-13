@@ -9,6 +9,9 @@ use std::path::Path;
 
 pub mod analog;
 pub mod device;
+pub mod drift;
+pub mod operator;
+pub mod wavetable;
 
 use ableton_devices::Processor;
 use ableton_model::{Clip, ClipKind, LiveSet, Track, TrackKind};
@@ -359,6 +362,7 @@ fn render_clips_map(
     mix.right.resize(frames, 0.0);
     let voice = voice_for(track);
     let robin = robin_voices(track);
+    let pads = pad_voices(track);
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -386,6 +390,7 @@ fn render_clips_map(
                 [track.volume, track.volume],
                 voice,
                 robin.as_deref(),
+                pads.as_deref(),
             );
             continue;
         }
@@ -766,12 +771,11 @@ enum Voice {
         end: f32,
     },
     Operator {
-        ratio: f32,
-        index: f32,
+        params: operator::OperatorParams,
         gain: f32,
     },
     Wavetable {
-        position: f32,
+        params: wavetable::WavetableParams,
         gain: f32,
     },
     Analog {
@@ -786,7 +790,7 @@ enum Voice {
         gain: f32,
     },
     Drift {
-        cutoff: f32,
+        params: drift::DriftParams,
         gain: f32,
     },
     Meld {
@@ -913,6 +917,19 @@ fn robin_voices(track: &Track) -> Option<Vec<Voice>> {
     }
 }
 
+/// MIDI note of a Drum Rack's first pad (C1); chain entry k plays note 36 + k.
+pub const FIRST_PAD_NOTE: u8 = 36;
+
+/// A Drum Rack's pads: chain entry k is the instrument for note 36 + k.
+/// `None` when the track has no Drum Rack with a chain.
+fn pad_voices(track: &Track) -> Option<Vec<Option<Voice>>> {
+    let rack = track
+        .devices
+        .iter()
+        .find(|d| d.id == "drumrack" && !d.chain.is_empty())?;
+    Some(rack.chain.iter().map(voice_from_device).collect())
+}
+
 fn voice_for(track: &Track) -> Voice {
     track
         .devices
@@ -951,15 +968,34 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             start: value(3).clamp(0.0, 100.0),
             end: value(4).clamp(0.0, 100.0),
         }),
-        "operator" => Some(Voice::Operator {
-            ratio: value(0).clamp(0.1, 10.0),
-            index: value(1).clamp(0.0, 10.0),
-            gain: db_gain(value(2)),
-        }),
-        "wavetable" => Some(Voice::Wavetable {
-            position: value(0).clamp(0.0, 100.0) / 100.0,
-            gain: db_gain(value(1)),
-        }),
+        "operator" => {
+            let params = operator::OperatorParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::OPERATOR_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Operator {
+                gain: params.gain,
+                params,
+            })
+        }
+        "wavetable" => {
+            let params = wavetable::WavetableParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::WAVETABLE_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Wavetable {
+                gain: params.gain,
+                params,
+            })
+        }
         "analog" => {
             let params = analog::AnalogParams::from_values(|i| {
                 device.values.get(i).copied().unwrap_or_else(|| {
@@ -983,10 +1019,20 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         "electric" => Some(Voice::Electric {
             gain: db_gain(value(0)),
         }),
-        "drift" => Some(Voice::Drift {
-            cutoff: value(0).clamp(100.0, 12000.0),
-            gain: db_gain(value(1)),
-        }),
+        "drift" => {
+            let params = drift::DriftParams::from_values(|i| {
+                device.values.get(i).copied().unwrap_or_else(|| {
+                    ableton_devices::DRIFT_PARAMS
+                        .get(i)
+                        .map(|p| p.default)
+                        .unwrap_or(0.0)
+                })
+            });
+            Some(Voice::Drift {
+                gain: params.gain,
+                params,
+            })
+        }
         "meld" => Some(Voice::Meld {
             a_type: value(0).round().clamp(0.0, 21.0) as u8,
             a_m1: value(1).clamp(0.0, 100.0),
@@ -2270,6 +2316,7 @@ fn render_notes(
     gains: [f32; 2],
     voice: Voice,
     robin: Option<&[Voice]>,
+    pads: Option<&[Option<Voice>]>,
 ) {
     let [gain_l, gain_r] = gains;
     let sr = sample_rate as f64;
@@ -2372,8 +2419,15 @@ fn render_notes(
         rank
     };
     for (note_index, note) in clip.notes.iter().enumerate() {
-        let voice = match robin {
-            Some(voices) if !voices.is_empty() => voices[robin_rank[note_index] % voices.len()],
+        let pad = pads.and_then(|p| {
+            let k = note.pitch.checked_sub(FIRST_PAD_NOTE)? as usize;
+            p.get(k).copied().flatten()
+        });
+        let voice = match (pad, robin) {
+            (Some(pad), _) => pad,
+            (None, Some(voices)) if !voices.is_empty() => {
+                voices[robin_rank[note_index] % voices.len()]
+            }
             _ => voice,
         };
         let (skip, span, gain) = match voice {
@@ -2416,10 +2470,19 @@ fn render_notes(
             length + ((rel as f64 / 1000.0) * sr).round() as usize
         } else if let Voice::Analog { params, .. } = voice {
             length + params.release_frames(sr)
+        } else if let Voice::Operator { params, .. } = voice {
+            length + params.release_frames(sr)
+        } else if let Voice::Drift { params, .. } = voice {
+            length + params.release_frames(sr)
+        } else if let Voice::Wavetable { params, .. } = voice {
+            length + params.release_frames(sr)
         } else {
             length
         };
         let held_frames = (note_len * sr).round() as usize;
+        let mut wavetable_note = wavetable::WavetableNote::new(0x7ab1e ^ note.pitch as u64);
+        let mut drift_note = drift::DriftNote::new(0xd71f ^ note.pitch as u64);
+        let mut operator_note = operator::OperatorNote::new(0x0b5 ^ note.pitch as u64);
         let mut analog_note =
             analog::AnalogNote::new(0xa7a1 ^ (note_index as u64) << 8 ^ note.pitch as u64);
         // Voice-stealing truncation (Meld plans; empty for other voices).
@@ -2453,7 +2516,6 @@ fn render_notes(
         // Per-note physical-model state (pluck line, drift low-pass).
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
-        let mut drift_lp = 0.0f32;
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
         // each stacked copy runs through its own filter instance.
         let mut meld_svf_a = [[0.0f32; 2]; 4];
@@ -2499,6 +2561,8 @@ fn render_notes(
                     }) as f32
                 }
             };
+            // Half the left/right difference, for voices that render in stereo.
+            let mut side = 0.0f32;
             let sample = match voice {
                 Voice::DrumSynth {
                     decay,
@@ -2731,23 +2795,11 @@ fn render_notes(
                         }
                     }
                 }
-                Voice::Operator { ratio, index, .. } => {
-                    // FM: carrier phase modulated by a sine at ratio x freq.
-                    let phase = TAU * freq * i as f64 / sr;
-                    let mod_phase = TAU * freq * ratio as f64 * i as f64 / sr;
-                    (phase + index as f64 * mod_phase.sin()).sin() as f32 * amp * env
+                Voice::Operator { params, .. } => {
+                    operator_note.sample(&params, freq, i, held_frames, sr) * amp
                 }
-                Voice::Wavetable { position, .. } => {
-                    // Harmonic morph: pure sine at 0, saw-like 1/k stack at 1.
-                    let pos = position as f64;
-                    let mut sum = 0.0f64;
-                    let mut norm = 0.0f64;
-                    for k in 1..=8usize {
-                        let amp_k = (1.0 - pos) * if k == 1 { 1.0 } else { 0.0 } + pos / k as f64;
-                        sum += amp_k * (TAU * freq * k as f64 * i as f64 / sr).sin();
-                        norm += amp_k;
-                    }
-                    (sum / norm.max(1e-6)) as f32 * amp * env
+                Voice::Wavetable { params, .. } => {
+                    wavetable_note.sample(&params, freq, i, held_frames, sr) * amp
                 }
                 Voice::Analog { params, .. } => {
                     analog_note.sample(&params, freq, i, held_frames, sr) * amp
@@ -2778,12 +2830,18 @@ fn render_notes(
                         + 0.3 * (ph * 8.9).sin() * (-9.0 * t).exp();
                     (v / 1.9) as f32 * amp * env
                 }
-                Voice::Drift { cutoff, .. } => {
-                    let saw = 2.0 * (freq * i as f64 / sr).fract() - 1.0;
-                    let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
-                    drift_lp += a as f32 * (saw as f32 - drift_lp);
-                    let sub = (TAU * freq * 0.5 * i as f64 / sr).sin();
-                    ((drift_lp as f64 + 0.5 * sub) / 1.5) as f32 * amp * env
+                Voice::Drift { params, .. } => {
+                    let [l, r] = drift_note.sample(
+                        &params,
+                        freq,
+                        note.pitch,
+                        note.velocity as f64 / 127.0,
+                        i,
+                        held_frames,
+                        sr,
+                    );
+                    side = (r - l) * 0.5 * amp;
+                    (l + r) * 0.5 * amp
                 }
                 Voice::Meld {
                     a_type,
@@ -3454,8 +3512,8 @@ fn render_notes(
                 }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
-            mix.left[out] += sample * gain_l;
-            mix.right[out] += sample * gain_r;
+            mix.left[out] += (sample - side) * gain_l;
+            mix.right[out] += (sample + side) * gain_r;
         }
         prev_freq = Some(base_freq);
     }
@@ -3605,6 +3663,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
             [gain, gain],
             voice,
             Some(voices),
+            None,
         );
         return;
     }
@@ -4259,6 +4318,49 @@ mod tests {
             .fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(head > 0.05, "drum hit did not sound");
         assert!(tail < head * 0.1, "drum hit did not decay");
+    }
+
+    #[test]
+    fn drum_rack_pads_route_notes_to_their_own_instruments() {
+        use ableton_model::{Note, TrackKind};
+        // Pad 0 (C1) is a low sine drum, pad 1 (C#1) a noise hat.
+        let render_pitch = |pitch: u8| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "Pads", 1.0).unwrap();
+            set.add_note(
+                clip,
+                Note {
+                    pitch,
+                    start: 0.0,
+                    duration: 0.3,
+                    velocity: 127,
+                },
+            )
+            .unwrap();
+            set.add_device(track, ableton_devices::default_state("drumrack").unwrap())
+                .unwrap();
+            let mut kick = ableton_devices::default_state("drumsynth").unwrap();
+            kick.values[1] = 50.0;
+            kick.values[3] = 0.0;
+            let mut hat = ableton_devices::default_state("drumsynth").unwrap();
+            hat.values[3] = 6.0;
+            set.add_rack_device(track, 0, kick).unwrap();
+            set.add_rack_device(track, 0, hat).unwrap();
+            render_set(&set, 0.3, 44_100)
+        };
+        let roughness = |m: &Mixdown| {
+            m.left[..8_000]
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs() as f64)
+                .sum::<f64>()
+        };
+        let kick = render_pitch(36);
+        let hat = render_pitch(37);
+        assert!(kick.peak() > 0.02 && hat.peak() > 0.02);
+        assert!(roughness(&hat) > roughness(&kick) * 5.0);
+        // A note above the filled pads falls back to the rack's own voice.
+        assert!(render_pitch(60).peak() > 0.02);
     }
 
     #[test]

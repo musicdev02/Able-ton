@@ -398,11 +398,19 @@ pub fn tree(shell: &Shell) -> Node {
             let mut devices = Node::new(Role::List, "Devices");
             if let Some(track) = track {
                 for device in &track.devices {
-                    devices =
-                        devices.child(
-                            Node::new(Role::ListItem, device.name.clone())
-                                .value(if device.bypass { "bypassed" } else { "on" }),
-                        );
+                    let mut item = Node::new(Role::ListItem, device.name.clone())
+                        .value(if device.bypass { "bypassed" } else { "on" });
+                    if device.id == "drumrack" {
+                        let mut pads = Node::new(Role::List, "Pads");
+                        for (_, note, name) in crate::shell::drum_pads(&device.chain) {
+                            pads = pads.child(
+                                Node::new(Role::ListItem, format!("Pad {note}"))
+                                    .value(name.unwrap_or_else(|| "empty".to_string())),
+                            );
+                        }
+                        item = item.child(pads);
+                    }
+                    devices = devices.child(item);
                 }
             }
             detail = detail.child(devices);

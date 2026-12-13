@@ -1183,7 +1183,7 @@ impl LiveSet {
             .ok_or(ModelError::DeviceNotFound(rack_index))?;
         if !matches!(
             rack.id.as_str(),
-            "rack" | "patcher" | "multiband" | "midside" | "instrrack"
+            "rack" | "patcher" | "multiband" | "midside" | "instrrack" | "drumrack"
         ) {
             return Err(ModelError::NotARack(rack_index));
         }

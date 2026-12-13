@@ -3293,6 +3293,9 @@ impl Shell {
                                     );
                                     py += 22.0;
                                 }
+                                if device.id == "drumrack" {
+                                    draw_drum_pads(p, &self.theme, cell, py, &device.chain);
+                                }
                             }
                         }
                         x += 178.0;
@@ -3367,6 +3370,77 @@ impl Shell {
             "44.1 kHz · 512 samples",
             FontId::proportional(m.font_small),
             c.text_dim,
+        );
+    }
+}
+
+/// Note name in Live's octave numbering (C3 = MIDI 60).
+pub fn note_name(pitch: u8) -> String {
+    const NAMES: [&str; 12] = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    format!("{}{}", NAMES[pitch as usize % 12], pitch as i32 / 12 - 2)
+}
+
+/// The 16 pads of a Drum Rack, first pad (C1) bottom-left, rows upward:
+/// (pad index, note name, loaded instrument name).
+pub fn drum_pads(chain: &[ableton_model::DeviceState]) -> Vec<(usize, String, Option<String>)> {
+    (0..16)
+        .map(|k| {
+            (
+                k,
+                note_name(ableton_audio::FIRST_PAD_NOTE + k as u8),
+                chain.get(k).map(|d| d.name.clone()),
+            )
+        })
+        .collect()
+}
+
+fn draw_drum_pads(
+    p: &egui::Painter,
+    theme: &Theme,
+    cell: Rect,
+    top: f32,
+    chain: &[ableton_model::DeviceState],
+) {
+    let c = &theme.palette;
+    let m = &theme.metrics;
+    let pad_w = (cell.width() - 16.0 - 6.0) / 4.0;
+    let pad_h = ((cell.bottom() - top - 8.0 - 6.0) / 4.0).min(30.0);
+    if pad_h < 12.0 {
+        return;
+    }
+    for (k, note, name) in drum_pads(chain) {
+        let (col, row) = (k % 4, 3 - k / 4);
+        let rect = Rect::from_min_size(
+            Pos2::new(
+                cell.left() + 8.0 + col as f32 * (pad_w + 2.0),
+                top + row as f32 * (pad_h + 2.0),
+            ),
+            Vec2::new(pad_w, pad_h),
+        );
+        p.rect_filled(
+            rect,
+            2.0,
+            if name.is_some() {
+                c.panel_alt
+            } else {
+                c.recessed
+            },
+        );
+        p.rect_stroke(
+            rect,
+            2.0,
+            Stroke::new(1.0_f32, c.line),
+            egui::StrokeKind::Inside,
+        );
+        let label: String = name.unwrap_or(note).chars().take(6).collect();
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(m.font_small),
+            c.text,
         );
     }
 }
@@ -3868,6 +3942,19 @@ mod tests {
             track.clips[0].source.as_deref(),
             Some(path.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn drum_pads_name_notes_from_c1_and_show_loaded_instruments() {
+        assert_eq!(note_name(60), "C3");
+        assert_eq!(note_name(36), "C1");
+        let mut kick = ableton_devices::default_state("drumsynth").unwrap();
+        kick.name = "Kick".to_string();
+        let pads = drum_pads(&[kick]);
+        assert_eq!(pads.len(), 16);
+        assert_eq!(pads[0].2.as_deref(), Some("Kick"));
+        assert_eq!(pads[1].1, "C#1");
+        assert!(pads[1].2.is_none());
     }
 
     #[test]
