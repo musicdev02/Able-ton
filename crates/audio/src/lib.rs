@@ -1335,12 +1335,16 @@ fn meld_osc(
         2 => {
             // Sub: main osc morphs sine->square (m1); sub-osc sine one
             // octave down mixed by m2, normalized by (1 + sub level)
-            // so the peak stays bounded at full sub level. The square
-            // pulse width is derived from the morph position
-            // (0.5 - 0.3*morph^2: 50% duty at sine, 20% at full square)
-            // since Sub has no free macro for Tone; at morph 0 the
-            // square term vanishes so the width has no effect there.
-            let morph = m1 as f64 / 100.0;
+            // so the peak stays bounded at full sub level. The morph
+            // crossfade uses a square curve for finer low-end control
+            // (endpoints 0/1 unchanged, midpoint at effective morph
+            // 0.25). The square pulse width derives from the effective
+            // morph position (0.5 - 0.3*morph^2: 50% duty at sine, 20%
+            // at full square) since Sub has no free macro for Tone;
+            // at morph 0 the square term vanishes so the width has no
+            // effect there.
+            let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let morph = amt * amt;
             let sub = m2 as f64 / 100.0;
             let width = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
             let square = if frac < width { 1.0 } else { -1.0 };
@@ -9992,6 +9996,65 @@ mod tests {
         // Rate crush still collapses crossings at Rate 0.
         let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
         assert!(crossings(&seq(50.0, 0.0, 4410)) < crossings(&seq(50.0, 100.0, 4410)) / 4);
+    }
+
+    #[test]
+    fn meld_sub_morph_curve_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        2,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let expected = |amt: f64, n: usize| -> Vec<f64> {
+            let morph = amt * amt;
+            let width = (0.5 - 0.3 * morph * morph).clamp(0.05, 0.95);
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    let square = if (440.0 * t).fract() < width {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    (TAU * 440.0 * t).sin() * (1.0 - morph) + square * morph
+                })
+                .collect()
+        };
+        let max_diff = |a: &[f64], b: &[f64]| -> f64 {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f64, f64::max)
+        };
+        // Square morph curve: knob 25/50 land at effective morph
+        // 0.0625/0.25 (not the previous linear 0.25/0.5), with the
+        // pulse width derived from the effective morph.
+        for (knob, amt) in [(25.0f32, 0.25f64), (50.0, 0.5)] {
+            let v = seq(knob, 4410);
+            let d = max_diff(&v, &expected(amt, 4410));
+            assert!(d < 1e-12, "sub morph curve knob {knob} diff {d}");
+            assert!(v.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        }
+        // Endpoints unchanged: knob 0 is plain sine, knob 100 is the
+        // previous full-morph pulse square.
+        let flat = seq(0.0, 4410);
+        assert!(max_diff(&flat, &expected(0.0, 4410)) < 1e-12);
+        let full = seq(100.0, 4410);
+        assert!(max_diff(&full, &expected(1.0, 4410)) < 1e-12);
+        assert_ne!(seq(50.0, 4410), flat);
     }
 
     #[test]
