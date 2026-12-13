@@ -1384,6 +1384,7 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     build_fourth_demo(root.join("fourth-demo.ablt"))?;
     build_fifth_demo(root.join("fifth-demo.ablt"))?;
     build_sixth_demo(root.join("sixth-demo.ablt"))?;
+    build_seventh_demo(root.join("seventh-demo.ablt"))?;
     Ok(())
 }
 
@@ -2220,6 +2221,195 @@ fn build_sixth_demo(path: PathBuf) -> Result<String, String> {
     ))
 }
 
+/// Seventh demo Set (Core Library depth): a 75 BPM dub piece —
+/// half-time synthesized drums (deep kick, rimshot pings, shaker
+/// 16ths), long Operator sub-bass notes, a sparse chance-driven
+/// step lead (Wavetable), the vinyl-loop texture render, and a
+/// delay return fed by the bass.
+fn build_seventh_demo(path: PathBuf) -> Result<String, String> {
+    use ableton_model::{Note, Step, TrackKind};
+    let sr = ableton_audio::SAMPLE_RATE;
+    let tempo = 75.0;
+    let beat = 60.0 / tempo;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let noise_at = |i: usize, seed: u64| -> f32 {
+        let mut x = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        (((x >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
+    };
+    let loop_seconds = beat * 4.0;
+    let frames = (loop_seconds * sr as f64).round() as usize;
+    let mut drums = ableton_audio::Mixdown::with_capacity(sr, frames);
+    drums.left.resize(frames, 0.0);
+    drums.right.resize(frames, 0.0);
+    let add_burst = |drums: &mut ableton_audio::Mixdown,
+                     at: f64,
+                     dur: f64,
+                     freq: f64,
+                     amp: f32,
+                     tau: f64,
+                     noise_amt: f32| {
+        let s0 = (at * sr as f64) as usize;
+        let n = (dur * sr as f64) as usize;
+        for i in 0..n {
+            if s0 + i >= drums.left.len() {
+                break;
+            }
+            let t = i as f64 / sr as f64;
+            let v = (2.0 * std::f64::consts::PI * freq * t).sin() as f32
+                * amp
+                * (-t / tau).exp() as f32
+                + noise_at(s0 + i, 0x51a5) * noise_amt * (-t / (tau * 0.6)).exp() as f32;
+            drums.left[s0 + i] += v;
+            drums.right[s0 + i] += v;
+        }
+    };
+    for bar in 0..4 {
+        let bar_start = bar as f64 * beat;
+        add_burst(&mut drums, bar_start, 0.3, 60.0, 0.85, 0.12, 0.0);
+        add_burst(
+            &mut drums,
+            bar_start + beat * 2.5,
+            0.25,
+            60.0,
+            0.6,
+            0.12,
+            0.0,
+        );
+        if bar % 2 == 1 {
+            add_burst(
+                &mut drums,
+                bar_start + beat * 3.0,
+                0.12,
+                1700.0,
+                0.3,
+                0.03,
+                0.25,
+            );
+        }
+        for sixteenth in 0..16 {
+            add_burst(
+                &mut drums,
+                bar_start + sixteenth as f64 * beat / 4.0,
+                0.05,
+                0.0,
+                0.0,
+                0.02,
+                0.18,
+            );
+        }
+    }
+    let drums_path = dir.join("dub-drums.wav");
+    ableton_audio::write_wav(&drums_path, &drums).map_err(|e| e.to_string())?;
+
+    let mut set = LiveSet::new();
+    set.set_tempo(tempo).map_err(|e| e.to_string())?;
+    set.edit(|s| s.name = "Dub Demo".to_string());
+    set.set_loop(true, 0.0, 16.0).map_err(|e| e.to_string())?;
+
+    let drums_track = set.add_track(TrackKind::Audio);
+    set.rename_track(drums_track, "Dub Drums")
+        .map_err(|e| e.to_string())?;
+    let drums_clip = set
+        .add_clip(drums_track, "Half-Time Dub", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(drums_clip, Some(drums_path.to_string_lossy().to_string()))
+        .map_err(|e| e.to_string())?;
+    set.set_clip_warp(drums_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let bass = set.add_track(TrackKind::Midi);
+    set.rename_track(bass, "Deep Bass")
+        .map_err(|e| e.to_string())?;
+    let bass_clip = set
+        .add_clip(bass, "Long Roots", loop_seconds)
+        .map_err(|e| e.to_string())?;
+    for (i, root) in [42u8, 42, 45, 40].iter().enumerate() {
+        set.add_note(
+            bass_clip,
+            Note {
+                pitch: *root,
+                start: i as f64 * beat,
+                duration: beat * 0.95,
+                velocity: 105,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut op) = ableton_devices::default_state("operator") {
+        op.values[0] = 0.5;
+        op.values[1] = 2.0;
+        set.add_device(bass, op).map_err(|e| e.to_string())?;
+    }
+
+    let lead = set.add_track(TrackKind::Midi);
+    set.rename_track(lead, "Echo Lead")
+        .map_err(|e| e.to_string())?;
+    let lead_clip = set
+        .add_step_clip(lead, "Sparse Steps", 32)
+        .map_err(|e| e.to_string())?;
+    for i in 0..32usize {
+        let pitch = [66u8, 69, 73, 71, 69, 66, 64, 66][i % 8];
+        set.set_step(
+            lead_clip,
+            i,
+            Step {
+                pitch: Some(pitch),
+                velocity: 80,
+                gate: 0.4,
+                repeat: if i % 8 == 6 { 3 } else { 1 },
+                chance: 0.8,
+                shift_beats: 0.0,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut wt) = ableton_devices::default_state("wavetable") {
+        if !wt.values.is_empty() {
+            wt.values[0] = 20.0;
+        }
+        set.add_device(lead, wt).map_err(|e| e.to_string())?;
+    }
+
+    let texture = set.add_track(TrackKind::Audio);
+    set.rename_track(texture, "Vinyl Texture")
+        .map_err(|e| e.to_string())?;
+    let texture_clip = set
+        .add_clip(texture, "Vinyl Loop", 2.0)
+        .map_err(|e| e.to_string())?;
+    set.set_clip_source(
+        texture_clip,
+        Some(dir.join("vinyl-loop.wav").to_string_lossy().to_string()),
+    )
+    .map_err(|e| e.to_string())?;
+    set.set_clip_warp(texture_clip, tempo)
+        .map_err(|e| e.to_string())?;
+
+    let ret = set.add_track(TrackKind::Return);
+    set.rename_track(ret, "Dub Delay")
+        .map_err(|e| e.to_string())?;
+    if let Some(state) = ableton_devices::default_state("delay") {
+        set.add_device(ret, state).map_err(|e| e.to_string())?;
+    }
+    set.set_send(lead, 0, 0.4).map_err(|e| e.to_string())?;
+
+    write_set(path.clone(), &set)?;
+    Ok(format!(
+        "seventh demo song, {} tracks, written to {} (drums {})",
+        set.state().tracks.len(),
+        path.display(),
+        drums_path.display()
+    ))
+}
+
 /// Build the demo song: a generated drums loop, a MIDI bass line, a pad tone,
 /// a return reverb send, a volume fade and a 4-bar loop brace. All audio is
 /// synthesised here; no samples ship with the project.
@@ -2411,7 +2601,7 @@ mod tests {
             "presets {}",
             count(ItemKind::Preset)
         );
-        assert!(count(ItemKind::Set) >= 6, "sets {}", count(ItemKind::Set));
+        assert!(count(ItemKind::Set) >= 7, "sets {}", count(ItemKind::Set));
         // Rack preset carries a two-device chain; drum rack four pads.
         let rack_text = std::fs::read_to_string(dir.join("Presets/rack-preset.ablt")).unwrap();
         let rack: ableton_model::DeviceState = serde_json::from_str(&rack_text).unwrap();
@@ -2463,6 +2653,12 @@ mod tests {
         assert!(
             sixth_text.contains("Generative Lead"),
             "sixth demo has Generative Lead track"
+        );
+        let seventh_text = std::fs::read_to_string(dir.join("seventh-demo.ablt")).unwrap();
+        assert!(seventh_text.contains("Dub Demo"), "seventh demo named");
+        assert!(
+            seventh_text.contains("Echo Lead"),
+            "seventh demo has Echo Lead track"
         );
         let _ = &second;
         // Groove template: swing stretches the first interval and
