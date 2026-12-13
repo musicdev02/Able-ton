@@ -473,6 +473,12 @@ pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
     p("Shift", "Hz", -500.0, 500.0, 0.0),
     p("Tilt", "%", -100.0, 100.0, 0.0),
     p("Dry/Wet", "%", 0.0, 100.0, 50.0),
+    p("Retrigger Mode", "", 0.0, 2.0, 0.0),
+    p("Onset Threshold", "%", 0.0, 100.0, 30.0),
+    p("Sync Period", "s", 0.25, 60.0, 4.0),
+    p("Mask", "%", 0.0, 100.0, 100.0),
+    p("Spray", "%", 0.0, 100.0, 0.0),
+    p("Resolution", "", 0.0, 2.0, 0.0),
 ];
 
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
@@ -1020,6 +1026,13 @@ pub struct Processor {
     correction_notes: Vec<(f64, f64, f64, f64)>,
     corr_time: f64,
     corr_smooth: f64,
+    st_cap_pos: usize,
+    st_loop_pos: usize,
+    st_have: bool,
+    st_env: f32,
+    st_prev_level: f32,
+    st_since: f64,
+    st_blend: f32,
 }
 
 impl Processor {
@@ -1052,6 +1065,13 @@ impl Processor {
             correction_notes: Vec::new(),
             corr_time: 0.0,
             corr_smooth: 1.0,
+            st_cap_pos: 0,
+            st_loop_pos: 0,
+            st_have: false,
+            st_env: 0.0,
+            st_prev_level: 0.0,
+            st_since: 0.0,
+            st_blend: 0.0,
         })
     }
 
@@ -2346,59 +2366,123 @@ impl Processor {
         let shift_hz = self.values[4].clamp(-500.0, 500.0);
         let tilt = (self.values[5] / 100.0).clamp(-1.0, 1.0);
         let mix = (self.values[6] / 100.0).clamp(0.0, 1.0);
+        // v2 (§29.37): Retrigger 0 Manual / 1 Onset / 2 Sync, Mask gates
+        // the wet taps per band, Spray spreads band delays, Resolution
+        // picks 3/6/12 bands (Low keeps the v1 200 Hz / 2 kHz split).
+        let retrigger = self
+            .values
+            .get(7)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 2.0) as u8;
+        let onset_thresh = (self.values.get(8).copied().unwrap_or(30.0) / 100.0).clamp(0.0, 1.0);
+        let sync_period = self.values.get(9).copied().unwrap_or(4.0).clamp(0.25, 60.0) as f64;
+        let mask_pct = (self.values.get(10).copied().unwrap_or(100.0) / 100.0).clamp(0.0, 1.0);
+        let spray = (self.values.get(11).copied().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let resolution = self
+            .values
+            .get(12)
+            .copied()
+            .unwrap_or(0.0)
+            .round()
+            .clamp(0.0, 2.0) as u8;
         if mix <= 0.0 && freeze_pct <= 0.0 {
             return;
         }
         let sr = sample_rate as f64;
         let capture_len = ((sr * 0.5) as usize).min(22_050);
         let fade_a = 1.0 - (-1.0 / (fade_ms as f64 / 1000.0 * sr).max(1.0)).exp();
-        let mut frozen_blend = 0.0f32;
         // Snapshot of the freezer output for the spectral delay stage.
         let mut stage_l = vec![0.0f32; frames];
         let mut stage_r = vec![0.0f32; frames];
         let len = self.buffer.len();
         for i in 0..frames {
-            let processed = self.phase as usize;
-            frozen_blend += (freeze_pct - frozen_blend) * fade_a as f32;
-            let (fl, fr) = if processed < capture_len {
-                let w = (processed * 2) % len;
+            let level = left[i].abs().max(right[i].abs());
+            // Onset uses a smoothed envelope (5 ms attack / 100 ms release)
+            // so a sustained tone crosses the threshold once, not per cycle.
+            let env_coeff = if level > self.st_env {
+                1.0 - (-1.0 / (0.005 * sr).max(1.0)).exp()
+            } else {
+                1.0 - (-1.0 / (0.1 * sr).max(1.0)).exp()
+            };
+            self.st_env += (level as f64 - self.st_env as f64) as f32 * env_coeff as f32;
+            // Retrigger checks run before capture so a new capture starts
+            // on this very frame (Manual never re-fires after the first).
+            let onset_hit = retrigger == 1
+                && self.st_env > onset_thresh
+                && self.st_prev_level <= onset_thresh
+                && self.st_have;
+            let sync_hit = retrigger == 2 && self.st_have && self.st_since >= sync_period;
+            if onset_hit || sync_hit {
+                self.st_cap_pos = 0;
+                self.st_loop_pos = 0;
+                self.st_have = false;
+                self.st_since = 0.0;
+            }
+            self.st_prev_level = self.st_env;
+            self.st_blend += (freeze_pct - self.st_blend) * fade_a as f32;
+            let (fl, fr) = if !self.st_have {
+                let w = (self.st_cap_pos * 2) % len;
                 self.buffer[w] = left[i];
                 self.buffer[(w + 1) % len] = right[i];
+                self.st_cap_pos += 1;
+                if self.st_cap_pos >= capture_len {
+                    self.st_have = true;
+                    self.st_loop_pos = 0;
+                }
                 (left[i], right[i])
             } else {
-                let seq = (processed - capture_len) % capture_len.max(1);
-                let r = (seq * 2) % len;
+                let r = (self.st_loop_pos * 2) % len;
+                self.st_loop_pos = (self.st_loop_pos + 1) % capture_len.max(1);
                 (self.buffer[r], self.buffer[(r + 1) % len])
             };
+            self.st_since += 1.0 / sr;
             self.phase += 1.0;
-            stage_l[i] = left[i] * (1.0 - frozen_blend) + fl * frozen_blend;
-            stage_r[i] = right[i] * (1.0 - frozen_blend) + fr * frozen_blend;
+            stage_l[i] = left[i] * (1.0 - self.st_blend) + fl * self.st_blend;
+            stage_r[i] = right[i] * (1.0 - self.st_blend) + fr * self.st_blend;
         }
         if mix <= 0.0 {
             left.copy_from_slice(&stage_l);
             right.copy_from_slice(&stage_r);
             return;
         }
-        // Spectral delay over snapshot bands.
+        // Spectral delay over snapshot bands: parallel one-poles whose
+        // differences telescope back to the input (Low = v1 200/2000 Hz).
         let srf = sample_rate as f32;
-        let a_low = 1.0 - (-std::f32::consts::TAU * 200.0 / srf).exp();
-        let a_high = 1.0 - (-std::f32::consts::TAU * 2000.0 / srf).exp();
-        let mut bands_l: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
-        let mut bands_r: [Vec<f32>; 3] = [vec![0.0; frames], vec![0.0; frames], vec![0.0; frames]];
-        let mut lp_low = [0.0f32; 2];
-        let mut lp_high = [0.0f32; 2];
+        let n_bands = [3usize, 6, 12][resolution as usize];
+        let cutoffs: Vec<f32> = match resolution {
+            0 => vec![200.0, 2000.0],
+            1 => (0..5)
+                .map(|k| 150.0 * (4000.0f32 / 150.0).powf(k as f32 / 4.0))
+                .collect(),
+            _ => (0..11)
+                .map(|k| 100.0 * (6000.0f32 / 100.0).powf(k as f32 / 10.0))
+                .collect(),
+        };
+        let coeffs: Vec<f32> = cutoffs
+            .iter()
+            .map(|&c| 1.0 - (-std::f32::consts::TAU * c / srf).exp())
+            .collect();
+        let mut bands_l: Vec<Vec<f32>> = vec![vec![0.0; frames]; n_bands];
+        let mut bands_r: Vec<Vec<f32>> = vec![vec![0.0; frames]; n_bands];
+        let mut lp = [[0.0f32; 12]; 2];
         for i in 0..frames {
-            for ch in 0..2 {
-                let input = if ch == 0 { stage_l[i] } else { stage_r[i] };
-                lp_low[ch] += a_low * (input - lp_low[ch]);
-                lp_high[ch] += a_high * (input - lp_high[ch]);
-                let band = [lp_low[ch], lp_high[ch] - lp_low[ch], input - lp_high[ch]];
-                for b in 0..3 {
+            for (ch, &input) in [stage_l[i], stage_r[i]].iter().enumerate() {
+                for (k, &a) in coeffs.iter().enumerate() {
+                    lp[ch][k] += a * (input - lp[ch][k]);
+                    let band_val = lp[ch][k] - if k == 0 { 0.0 } else { lp[ch][k - 1] };
                     if ch == 0 {
-                        bands_l[b][i] = band[b];
+                        bands_l[k][i] = band_val;
                     } else {
-                        bands_r[b][i] = band[b];
+                        bands_r[k][i] = band_val;
                     }
+                }
+                let top = input - lp[ch][n_bands - 2];
+                if ch == 0 {
+                    bands_l[n_bands - 1][i] = top;
+                } else {
+                    bands_r[n_bands - 1][i] = top;
                 }
             }
         }
@@ -2406,10 +2490,26 @@ impl Processor {
         for i in 0..frames {
             let mut wet_l = 0.0f32;
             let mut wet_r = 0.0f32;
-            for b in 0..3 {
-                let d = (((base_delay as f64) * (1.0 + tilt as f64 * (b as f64 - 1.0))).round()
-                    as usize)
+            for b in 0..n_bands {
+                // Tilt spans -1..1 across bands (b-1 for the 3-band split,
+                // preserving v1); Spray offsets each band deterministically
+                // by up to +/-50% of its delay; Mask gates wet taps below
+                // the mask fraction of the spectrum (1 band-wide ramp).
+                let norm = if n_bands > 1 {
+                    b as f64 / (n_bands - 1) as f64
+                } else {
+                    0.0
+                };
+                let tilt_pos = 2.0 * norm - 1.0;
+                let spray_hash =
+                    (((b as u64).wrapping_mul(2_654_435_761) >> 11) as f64) / (1u64 << 53) as f64;
+                let spray_factor = 1.0 + spray as f64 * (spray_hash - 0.5);
+                let d = (((base_delay as f64) * (1.0 + tilt as f64 * tilt_pos) * spray_factor)
+                    .round() as usize)
                     .max(1);
+                let mask_frac = 1.0 - mask_pct as f64;
+                let mask_gain =
+                    ((norm - mask_frac) * (n_bands - 1) as f64 + 1.0).clamp(0.0, 1.0) as f32;
                 let carrier = |k: usize| {
                     (std::f32::consts::TAU * shift_hz * (k as f32) * i as f32 / sample_rate as f32)
                         .cos()
@@ -2424,8 +2524,8 @@ impl Processor {
                     }
                     gain *= feedback;
                 }
-                wet_l += bands_l[b][i] * (1.0 - mix) + (bands_l[b][i] + tap_l) * mix;
-                wet_r += bands_r[b][i] * (1.0 - mix) + (bands_r[b][i] + tap_r) * mix;
+                wet_l += bands_l[b][i] * (1.0 - mix) + (bands_l[b][i] + tap_l * mask_gain) * mix;
+                wet_r += bands_r[b][i] * (1.0 - mix) + (bands_r[b][i] + tap_r * mask_gain) * mix;
             }
             // wet_* already sums band + taps with the delay Dry/Wet applied
             // per tap; the bands reconstruct the freezer output at mix 0.
@@ -3625,6 +3725,101 @@ mod tests {
             &tone,
         );
         assert_ne!(square, lfo);
+    }
+
+    #[test]
+    fn spectraltime_retrigger_mask_spray_resolution_behave() {
+        let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        // Two-tone signal: 440 Hz, silence, 880 Hz, silence (2.2 s).
+        let mut two: Vec<f32> = vec![0.0; 97_020];
+        for (i, x) in two.iter_mut().enumerate() {
+            let t = i as f32 / 44_100.0;
+            let (on, f) = if t < 0.55 {
+                (true, 440.0)
+            } else if (1.1..1.65).contains(&t) {
+                (true, 880.0)
+            } else {
+                (false, 440.0)
+            };
+            *x = if on {
+                (std::f32::consts::TAU * f * t).sin() * 0.8
+            } else {
+                0.0
+            };
+        }
+        let freezer_only = |mode: f32, period: f32| {
+            run(
+                "spectraltime",
+                &[(0, 100.0), (1, 5.0), (6, 0.0), (7, mode), (9, period)],
+                &two,
+            )
+        };
+        let manual = freezer_only(0.0, 4.0);
+        let onset = freezer_only(1.0, 4.0);
+        let sync = freezer_only(2.0, 1.0);
+        let m = crossings(&manual[77_175..90_405]);
+        let o = crossings(&onset[77_175..90_405]);
+        let s = crossings(&sync[77_175..90_405]);
+        assert!(o > m * 3 / 2, "onset recapture {o} vs manual {m}");
+        assert!(s > m * 3 / 2, "sync recapture {s} vs manual {m}");
+        // Explicit v2 defaults render bit-identically to v1 defaults.
+        let tone = sine(44_100, 440.0, 44_100);
+        let v1 = run("spectraltime", &[(2, 100.0), (6, 100.0)], &tone);
+        let v2defaults = run(
+            "spectraltime",
+            &[
+                (2, 100.0),
+                (6, 100.0),
+                (7, 0.0),
+                (10, 100.0),
+                (11, 0.0),
+                (12, 0.0),
+            ],
+            &tone,
+        );
+        assert_eq!(v1, v2defaults);
+        // Mask 0 suppresses low-band taps: a 100 Hz tone (delay = 10 whole
+        // periods) is much quieter masked than unmasked in steady state.
+        let low = sine(17_640, 100.0, 44_100);
+        let unmasked = run(
+            "spectraltime",
+            &[(2, 100.0), (3, 0.0), (6, 100.0), (10, 100.0)],
+            &low,
+        );
+        let masked = run(
+            "spectraltime",
+            &[(2, 100.0), (3, 0.0), (6, 100.0), (10, 0.0)],
+            &low,
+        );
+        assert!(
+            rms(&unmasked[8820..]) > rms(&masked[8820..]) * 1.4,
+            "unmasked {} masked {}",
+            rms(&unmasked[8820..]),
+            rms(&masked[8820..])
+        );
+        // Spray and Resolution each change the echo render and stay finite.
+        let mut impulse = vec![0.0f32; 44_100];
+        impulse[0] = 0.8;
+        let sprayed = run(
+            "spectraltime",
+            &[(2, 100.0), (3, 0.0), (6, 100.0), (11, 100.0)],
+            &impulse,
+        );
+        let crushed = run(
+            "spectraltime",
+            &[(2, 100.0), (3, 0.0), (6, 100.0)],
+            &impulse,
+        );
+        assert_ne!(sprayed, crushed);
+        assert!(sprayed.iter().all(|x| x.is_finite()));
+        let hi_res = run(
+            "spectraltime",
+            &[(2, 100.0), (3, 0.0), (6, 100.0), (12, 2.0)],
+            &impulse,
+        );
+        assert_ne!(hi_res, crushed);
+        assert!(hi_res.iter().all(|x| x.is_finite()));
+        assert!(hi_res[4410].abs() > 0.02, "hi-res echo {}", hi_res[4410]);
     }
 
     #[test]
