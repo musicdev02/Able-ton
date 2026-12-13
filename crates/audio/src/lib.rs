@@ -1834,7 +1834,10 @@ fn meld_osc(
             // endpoints 1.5x/9x unchanged, midpoint now 3.375x instead
             // of 5.25x the short window.
             let center = 100.0 * 80f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
-            let short = ((sr / (center * 4.0)).round() as i64).clamp(1, 64);
+            // Clamp raised 64 -> 128 so the 100 Hz endpoint is
+            // actually reachable at 44.1/48 kHz (needs ~110/120
+            // samples); the old clamp bottomed out near 172 Hz.
+            let short = ((sr / (center * 4.0)).round() as i64).clamp(1, 128);
             let width = (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let long = ((short as f64 * (1.5 + width * width * 7.5)).round() as i64)
                 .clamp(short + 1, 4096);
@@ -8978,6 +8981,16 @@ mod tests {
             "filtered noise hi crossings {} lo {}",
             crossings(&hi),
             crossings(&lo)
+        );
+        // 100 Hz endpoint reachable: short window is 110 samples at
+        // 44.1 kHz (clamp 128), giving RMS ~0.164 / ~65 crossings
+        // over 100 ms vs the old clamped-64 ~0.192 / ~94.
+        let r_lo = rms(&lo);
+        assert!((0.15..0.18).contains(&r_lo), "filtered noise lo rms {r_lo}");
+        let c_lo = crossings(&lo);
+        assert!(
+            (55..75).contains(&c_lo),
+            "filtered noise lo crossings {c_lo}"
         );
         // Chord inversion rotation: rot 4 (m2=100) transposes the whole
         // chord up an octave — identical (within float tolerance) to
