@@ -1002,6 +1002,100 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     let (bass_tone, _) =
         ableton_audio::render_tone(55.0, sr as usize, sr, 0.3, ableton_audio::BLOCK);
     ableton_audio::write_wav(&root.join("bass-tone.wav"), &bass_tone).map_err(|e| e.to_string())?;
+    // Loop pack: synthesized 4-bar drum loop, chord pad, stereo arp, sub drop.
+    let beat124 = 60.0 / 124.0;
+    let mut drum_loop = vec![0.0f32; (beat124 * 4.0 * sr as f64).round() as usize];
+    let add_hit =
+        |buf: &mut Vec<f32>, at: f64, dur: f64, freq: f64, amp: f32, tau: f64, noise_amt: f32| {
+            let s0 = (at * sr as f64) as usize;
+            let n = (dur * sr as f64) as usize;
+            for i in 0..n {
+                if s0 + i >= buf.len() {
+                    break;
+                }
+                let t = i as f64 / sr as f64;
+                buf[s0 + i] += (TAU * freq * t).sin() as f32 * amp * (-t / tau).exp() as f32
+                    + noise_at(s0 + i, 0x51a5) * noise_amt * (-t / (tau * 0.6)).exp() as f32;
+            }
+        };
+    for bar_beat in 0..4 {
+        add_hit(
+            &mut drum_loop,
+            bar_beat as f64 * beat124,
+            0.15,
+            150.0,
+            0.8,
+            0.05,
+            0.0,
+        );
+        if bar_beat % 2 == 1 {
+            add_hit(
+                &mut drum_loop,
+                bar_beat as f64 * beat124,
+                0.18,
+                180.0,
+                0.3,
+                0.04,
+                0.7,
+            );
+        }
+        for eighth in 0..2 {
+            add_hit(
+                &mut drum_loop,
+                (bar_beat * 2 + eighth) as f64 * beat124 / 2.0,
+                0.05,
+                0.0,
+                0.0,
+                0.015,
+                0.5,
+            );
+        }
+    }
+    write_mono("drum-loop.wav", drum_loop)?;
+    let pad_loop: Vec<f32> = (0..sr as usize * 4)
+        .map(|i| {
+            let t = i as f64 / sr as f64;
+            let edge = (t / 0.5).min(1.0) * (((4.0 - t) / 0.5).min(1.0));
+            let trem = 0.7 + 0.3 * (TAU * 0.25 * t).sin();
+            ([110.0, 164.81, 261.63, 329.63]
+                .iter()
+                .map(|f| (TAU * f * t).sin())
+                .sum::<f64>()
+                * 0.11
+                * trem
+                * edge) as f32
+        })
+        .collect();
+    write_mono("pad-loop.wav", pad_loop)?;
+    let mut arp_mix = ableton_audio::Mixdown::with_capacity(sr, sr as usize * 2);
+    arp_mix.left.resize(sr as usize * 2, 0.0);
+    arp_mix.right.resize(sr as usize * 2, 0.0);
+    let arp_pattern = [57u8, 60, 64, 69, 72, 69, 64, 60];
+    for step_idx in 0..16usize {
+        let pitch = arp_pattern[step_idx % arp_pattern.len()];
+        let freq = 440.0 * 2f64.powf((pitch as f64 - 69.0) / 12.0);
+        let (gl, gr) = if step_idx % 2 == 0 {
+            (0.9f32, 0.6f32)
+        } else {
+            (0.6, 0.9)
+        };
+        let s0 = (step_idx as f64 * beat124 / 4.0 * sr as f64) as usize;
+        for i in 0..(0.1 * sr as f64) as usize {
+            let t = i as f64 / sr as f64;
+            let v = (TAU * freq * t).sin() as f32 * 0.3 * (-t / 0.06).exp() as f32;
+            arp_mix.left[s0 + i] += v * gl;
+            arp_mix.right[s0 + i] += v * gr;
+        }
+    }
+    ableton_audio::write_wav(&root.join("arp-loop.wav"), &arp_mix).map_err(|e| e.to_string())?;
+    let sub_drop: Vec<f32> = (0..(sr as f64 * 0.6) as usize)
+        .map(|i| {
+            let t = i as f64 / sr as f64;
+            let cycles = 40.0 * t + 160.0 * 0.15 * (1.0 - (-t / 0.15).exp());
+            ((TAU * cycles).sin() * 0.7 * (-t / 0.2).exp()) as f32
+        })
+        .collect();
+    write_mono("sub-drop.wav", sub_drop)?;
     let (pad, _) = ableton_audio::render_tone(220.0, sr as usize, sr, 0.35, ableton_audio::BLOCK);
     ableton_audio::write_wav(&root.join("pad.wav"), &pad).map_err(|e| e.to_string())?;
     // MIDI clips (starts in seconds at the writer's tempo, as bass did).
@@ -1075,6 +1169,17 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
         ableton_midi::write(&progression),
     )
     .map_err(|e| format!("progression.mid: {e}"))?;
+    let groove: Vec<ableton_model::Note> = (0..16usize)
+        .map(|i| note(38, i as f64 * 0.125, 0.05, [100u8, 40, 60, 40][i % 4]))
+        .collect();
+    std::fs::write(root.join("groove.mid"), ableton_midi::write(&groove))
+        .map_err(|e| format!("groove.mid: {e}"))?;
+    let pads: Vec<ableton_model::Note> = [45u8, 52, 59, 64]
+        .iter()
+        .map(|p| note(*p, 0.0, 3.9, 70))
+        .collect();
+    std::fs::write(root.join("pads.mid"), ableton_midi::write(&pads))
+        .map_err(|e| format!("pads.mid: {e}"))?;
     // Device presets in a Presets pack (`<device>-preset.ablt`).
     let presets = root.join("Presets");
     std::fs::create_dir_all(&presets).map_err(|e| e.to_string())?;
@@ -1180,6 +1285,19 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     vocal_rack.chain.push(compressor.clone());
     vocal_rack.chain.push(limiter);
     write_preset("rack-vocal-preset.ablt", &vocal_rack)?;
+    let mut electric = preset_state("electric")?;
+    tweak01(&mut electric, 0, 0.4);
+    write_preset("electric-preset.ablt", &electric)?;
+    let mut drift = preset_state("drift")?;
+    tweak01(&mut drift, 0, 0.5);
+    write_preset("drift-preset.ablt", &drift)?;
+    // Instrument Rack preset: Operator (FM) -> Utility chain.
+    let mut instrrack = preset_state("instrrack")?;
+    let mut ir_op = preset_state("operator")?;
+    ir_op.values[1] = 3.0;
+    instrrack.chain.push(ir_op);
+    instrrack.chain.push(preset_state("utility")?);
+    write_preset("instrrack-preset.ablt", &instrrack)?;
     build_demo(root.join("demo.ablt"))?;
     Ok(())
 }
@@ -1358,16 +1476,16 @@ mod tests {
         use ableton_model::library::ItemKind;
         // Samples: kick, pad, snare, hihat, clap, rim, shaker loop.
         assert!(
-            count(ItemKind::Audio) >= 11,
+            count(ItemKind::Audio) >= 15,
             "audio {}",
             count(ItemKind::Audio)
         );
         // MIDI clips: bass, chords, arp, drums.
-        assert!(count(ItemKind::Midi) >= 4, "midi {}", count(ItemKind::Midi));
+        assert!(count(ItemKind::Midi) >= 8, "midi {}", count(ItemKind::Midi));
         // Presets: utility, eq-eight, meld, wavetable, operator,
         // compressor, reverb, rack, drumrack.
         assert!(
-            count(ItemKind::Preset) >= 17,
+            count(ItemKind::Preset) >= 20,
             "presets {}",
             count(ItemKind::Preset)
         );
@@ -1397,6 +1515,13 @@ mod tests {
         assert_eq!(drums.len(), 14);
         let melody = ableton_midi::read(&std::fs::read(dir.join("melody.mid")).unwrap()).unwrap();
         assert_eq!(melody.len(), 9);
+        let groove = ableton_midi::read(&std::fs::read(dir.join("groove.mid")).unwrap()).unwrap();
+        assert_eq!(groove.len(), 16);
+        let ir_text = std::fs::read_to_string(dir.join("Presets/instrrack-preset.ablt")).unwrap();
+        let instrrack: ableton_model::DeviceState = serde_json::from_str(&ir_text).unwrap();
+        assert_eq!(instrrack.id, "instrrack");
+        assert_eq!(instrrack.chain.len(), 2);
+        assert_eq!(instrrack.chain[0].id, "operator");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
