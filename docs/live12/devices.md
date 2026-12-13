@@ -12,7 +12,7 @@ manual's description of each control.
 
 | # | Device | Panel state | Parameter catalog | Tag |
 |---|---|---|---|---|
-| 1 | Analog | stub | not started | documented |
+| 1 | Analog | stub | §1c (manual §31.1) | documented |
 | 2 | Collision | stub | not started | documented |
 | 3 | Drift | stub | not started | documented |
 | 4 | Drum Rack | stub | not started | documented |
@@ -50,6 +50,51 @@ types' algorithms beyond their macro names are not in this catalog pass;
 a clean-room v1 can only implement the types whose behaviour the manual
 describes in enough detail (Basic Shapes morph, FM amount/ratio, Sub,
 Swarm, Noise Loop, Chip), with the rest recorded as gaps in §2b.
+
+## 1c. Analog parameter catalog (manual §31.1, observer synthesis in own words)
+
+Captured 2026-12-13 with `craft-anything-cli` (`web_site_open` + `web_site_capture`, clean room:
+visible text only) from `https://www.ableton.com/en/live-manual/12/live-instrument-reference/`.
+Labels are the short on-screen names; descriptions are ours.
+
+| Section | Control (label) | Range or choices | Behaviour | Tag |
+|---|---|---|---|---|
+| Architecture | — | — | Two oscillators and a noise source feed two multi-mode filters, each followed by an amplifier; filters run in series or parallel; two LFOs; one envelope per filter and per amplifier | documented |
+| Osc 1/2 | Osc 1, Osc 2 (switch) + level | on/off, level | Enables the oscillator; slider sets its output level | documented |
+| Osc 1/2 | F1/F2 | balance | Splits the oscillator between Filter 1 and Filter 2; centre feeds both equally | documented |
+| Osc 1/2 | Shape | sine, saw, rectangle, white noise | Waveform; modelled, not wavetable, so no aliasing | documented |
+| Osc 1/2 | Width (+ LFO amount) | narrow..100% | Pulse width, rectangle only; 100% is a square; LFO amount enabled only with the LFO on | documented |
+| Osc 1/2 | Octave, Semi, Detune | Detune ±300 cents in 1-cent steps | Coarse and fine tuning | documented |
+| Osc 1/2 | Pitch Mod: LFO, Key | Key default 100% | LFO pitch depth; Key scales note tracking (100% equal temperament, 0% fixed pitch; C3 constant) | documented |
+| Osc 1/2 | Pitch Env: Initial, Time | — | Starting pitch offset gliding to the note over Time | documented |
+| Osc 1/2 | Sub/Sync Mode, Level, Ratio | Sub or Sync | Sub: octave-down square (sine for sine shape), off for noise; Sync: hard sync to an internal oscillator, Ratio 0% = no effect | documented |
+| Noise | Noise (switch) + level, F1/F2, Color | — | White noise through its own 6 dB/oct low-pass; Color sets that cutoff | documented |
+| Fil 1/2 | Fil 1, Fil 2 (switch), Type | LP/BP/notch/HP 2nd and 4th order, formant | Filter on/off and mode | documented |
+| Fil 1/2 | Freq, Reso | — | Cutoff and resonance; in formant mode Reso morphs between vowels | documented |
+| Fil 1 | To F2 | amount | Sends Filter 1 output into Filter 2 (serial) | documented |
+| Fil 2 | Follow | on/off | Filter 2 cutoff tracks Filter 1 (and its modulation); Freq becomes an offset | documented |
+| Fil 1/2 | Freq Mod, Res Mod: LFO, Key, Env | bipolar | Cutoff and resonance modulation depths | documented |
+| Fil 1/2 | Drive | Off, Sym 1–3, Asym 1–3 | Output saturation, symmetric or asymmetric, higher number = more | documented |
+| Amp 1/2 | Amp 1, Amp 2 (switch), Level, Pan | — | Amplifier on/off, level and stereo position | documented |
+| Amp 1/2 | Pan Mod, Level Mod: LFO, Key, Env | bipolar | Modulation depths; key-to-level is neutral at C3 | documented |
+| Envelopes (×4) | Attack, Decay, Sustain, Release | — | ADSR per filter and per amp | documented |
+| Envelopes | Att < Vel, Env < Vel | — | Velocity shortens attack; velocity scales envelope depth | documented |
+| Envelopes | S.Time | — | Sustain level decays while the key is held; lower = faster | documented |
+| Envelopes | Slope | linear/exponential | Segment shape | documented |
+| Envelopes | Legato, Free | on/off | Legato continues the held note's envelope; Free skips sustain (trigger mode) | documented |
+| Envelopes | Loop | Off, AD-R, ADR-R, ADS-R | Repeat attack+decay, or attack+decay+release, while held; ADS-R replays attack and release on key up | documented |
+| LFO 1/2 | LFO 1, LFO 2 (switch), Rate, Hz/sync toggle | — | LFO on/off and speed, free or tempo-synced | documented |
+| LFO 1/2 | Wave | sine, triangle, rectangle, stepped noise, smooth noise | Waveform | documented |
+| LFO 1/2 | Width | — | Triangle skews to saw, rectangle to pulses; 50% symmetric; off for sine/noise | documented |
+| LFO 1/2 | Delay, Attack, Retrig, Offset | — | Start delay, fade-in, phase restart per note, phase offset | documented |
+| Global | Volume | — | Overall instrument level | documented |
+| Global | Vib, amount, Rate, Delay, Attack, Error, Amt < MW | — | Vibrato LFO wired to both oscillators' pitch; Error randomises per voice; mod wheel scales amount | documented |
+| Global | Uni, Detune, Voices, Delay | Voices 2 or 4 | Unison stack with detune and per-voice onset lag | documented |
+| Global | Gli, Time, Legato, Mode | Const or Prop | Glide on/off and time; Prop scales time with interval | documented |
+| Global | Quick Routing | 4 presets | Parallel, split, both-to-Filter-1, serial | documented |
+| Global | Octave, Semi, Detune, PB Range, Stretch, Error | Detune ±50 cents | Instrument tuning, pitch-bend range, stretch tuning (±), random tuning error | documented |
+| Global | Voices, Priority | Priority High, Low, Last | Polyphony and voice-steal order | documented |
+| MPE | Pressure ×2, Slide ×2 (destination + amount), Note PB | — | Two pressure and two slide routings; per-note bend range in semitones | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
