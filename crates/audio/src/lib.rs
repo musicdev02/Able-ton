@@ -1401,7 +1401,10 @@ fn meld_osc(
             // Chip (manual §31.8.3 Tone + Rate): pulse-width square
             // (Tone/m1) sample-and-held at a crushed Rate (m2):
             // 100 Hz at 0 to ~204.8 kHz at 100 (above sr = transparent).
-            let width = 0.05 + (m1 as f64 / 100.0) * 0.9;
+            // Tone quantizes the duty to 1/16 timer steps (1/16..15/16),
+            // like a hardware pulse divider; m1=50 stays exactly 50%.
+            let width_raw = 0.05 + (m1 as f64 / 100.0) * 0.9;
+            let width = (width_raw * 16.0).round().clamp(1.0, 15.0) / 16.0;
             let rate_hz = 100.0 * 2f64.powf((m2 as f64 / 100.0) * 11.0);
             let qt = (t * rate_hz).floor() / rate_hz;
             if (freq * qt).fract() < width {
@@ -8425,6 +8428,45 @@ mod tests {
         );
         assert!(narrow.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
         assert!(wide.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+    }
+
+    #[test]
+    fn meld_chip_tone_quantization_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        5,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let duty =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+        // Tone 33: raw width 0.347 quantizes to 6/16 = 0.375 (the old
+        // continuous mapping would measure ~0.347, outside this band).
+        let d33 = duty(&seq(33.0, 100.0, 44_100));
+        assert!((0.36..0.39).contains(&d33), "chip tone33 duty {d33}");
+        // Tone 50 stays exactly 50%.
+        let d50 = duty(&seq(50.0, 100.0, 44_100));
+        assert!((0.48..0.52).contains(&d50), "chip tone50 duty {d50}");
+        // Endpoints land on the nearest timer steps (1/16 and 15/16).
+        let d0 = duty(&seq(0.0, 100.0, 44_100));
+        assert!((0.04..0.09).contains(&d0), "chip tone0 duty {d0}");
+        let d100 = duty(&seq(100.0, 100.0, 44_100));
+        assert!((0.91..0.96).contains(&d100), "chip tone100 duty {d100}");
+        // Rate crush still collapses crossings at Rate 0.
+        let crossings = |v: &[f64]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        assert!(crossings(&seq(50.0, 0.0, 4410)) < crossings(&seq(50.0, 100.0, 4410)) / 4);
     }
 
     #[test]
