@@ -1614,8 +1614,11 @@ fn meld_osc(
             // finer low-end control: endpoints 0/100 unchanged,
             // midpoint now 1.25 spacings at quarter excursion.
             // Bubbles overlap analytically (sum over the last 4,
-            // scaled by 0.5) like Rain.
-            let density = 1.0 + (m1 as f64 / 100.0) * 29.0;
+            // scaled by 0.5) like Rain. Density (m1) sweeps
+            // logarithmically 1..30 bubbles/s (30^Density; midpoint
+            // ~5.5/s instead of linear 15.5/s), matching Meld's
+            // other rate sweeps.
+            let density = 30f64.powf((m1 as f64 / 100.0).clamp(0.0, 1.0));
             let spread_raw = (m2 as f64 / 100.0).clamp(0.0, 1.0);
             let spread_amt = spread_raw * spread_raw;
             let lifetime_spacings = 1.0 + spread_amt;
@@ -8515,6 +8518,53 @@ mod tests {
     }
 
     #[test]
+    fn meld_bubble_density_log_sweep_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        12,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let rms = |v: &[f64]| -> f64 {
+            (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        // Spread 0: each bubble's sine envelope ends at its spacing.
+        // At Density 50 the log sweep spacing is ~183 ms, so the
+        // 170-182 ms window sits in the envelope's final fade
+        // (RMS ~0.046; the previous linear 15.5/s spacing put that
+        // window mid-bubble at RMS ~0.27).
+        let mid = seq(50.0, 8820);
+        let r_mid = rms(&mid[7497..8026]);
+        assert!(r_mid < 0.08, "bubble density50 late-window rms {r_mid}");
+        // Density 25 (log spacing ~427 ms) is still near envelope
+        // peak in that window; Density 0/100 endpoints are unchanged
+        // in spacing (1 s / 33 ms) and remain sounding there.
+        let quarter = seq(25.0, 8820);
+        let r_quarter = rms(&quarter[7497..8026]);
+        assert!(
+            r_quarter > 0.25,
+            "bubble density25 late-window rms {r_quarter}"
+        );
+        let fast = seq(100.0, 8820);
+        let r_fast = rms(&fast[7497..8026]);
+        assert!(r_fast > 0.2, "bubble density100 late-window rms {r_fast}");
+        assert!(mid.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(mid, quarter);
+    }
+
+    #[test]
     fn meld_bubble_spread_lifetime_envelope_behaves() {
         let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
@@ -8537,11 +8587,12 @@ mod tests {
         let rms = |v: &[f64]| -> f64 {
             (v.iter().map(|x| x * x).sum::<f64>() / v.len().max(1) as f64).sqrt()
         };
-        // Density ~10/s from m1=31: the first boundary is at ~100 ms.
+        // Density ~10/s from m1=68 under the log sweep: the first
+        // boundary is at ~99 ms.
         // Measure the final 10% before it, where the old
         // one-spacing envelope had already faded to near zero.
         let pre_boundary = |v: &[f64]| rms(&v[3969..4410]);
-        let still = seq(31.0, 0.0, 8820);
+        let still = seq(68.0, 0.0, 8820);
         let r_still = pre_boundary(&still);
         assert!(r_still < 0.1, "spread0 pre-boundary rms {r_still}");
         assert_eq!(still[0], 0.0);
@@ -8550,19 +8601,19 @@ mod tests {
         // 1.0625/1.25 spacings (instead of linear 1.25/1.5), so the
         // pre-boundary RMS lands near 0.12/0.24 rather than the
         // previous linear ~0.24/~0.32.
-        let quarter = seq(31.0, 25.0, 8820);
+        let quarter = seq(68.0, 25.0, 8820);
         let r_quarter = pre_boundary(&quarter);
         assert!(
             (0.10..0.14).contains(&r_quarter),
             "spread25 pre-boundary rms {r_quarter}"
         );
-        let mid = seq(31.0, 50.0, 8820);
+        let mid = seq(68.0, 50.0, 8820);
         let r_mid = pre_boundary(&mid);
         assert!(
             (0.22..0.27).contains(&r_mid),
             "spread50 pre-boundary rms {r_mid}"
         );
-        let wide = seq(31.0, 100.0, 8820);
+        let wide = seq(68.0, 100.0, 8820);
         let r_wide = pre_boundary(&wide);
         assert!(
             (0.28..0.42).contains(&r_wide),
