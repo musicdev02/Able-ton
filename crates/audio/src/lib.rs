@@ -1307,10 +1307,13 @@ fn meld_osc(
             -1.0
         };
         let waves = [ph.sin(), tri, saw, square];
-        // Clamp the segment index (not the position) so both morph
+        // Shape uses a square curve for finer low-end morph control
+        // (triangle now centered near knob 58 instead of 33). Clamp
+        // the segment index (not the position) so both morph
         // endpoints are exact: pos 0 is pure sine and pos 3 blends
         // fully into the square waveform.
-        let pos = (morph.clamp(0.0, 1.0) * 3.0).min(3.0);
+        let shaped = morph.clamp(0.0, 1.0);
+        let pos = (shaped * shaped * 3.0).min(3.0);
         let idx = (pos.floor() as usize).min(2);
         let f = pos - idx as f64;
         waves[idx] * (1.0 - f) + waves[idx + 1] * f
@@ -10380,6 +10383,63 @@ mod tests {
         // the Octaves-width revision is preserved).
         let still2 = seq(&|_| 0.0, 4410);
         assert_eq!(still2, still[..4410].to_vec());
+    }
+
+    #[test]
+    fn meld_basic_wave_shape_curve_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        0,
+                        m1,
+                        50.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let expected = |morph: f64, n: usize| -> Vec<f64> {
+            let shaped = morph * morph;
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    let fr = (440.0 * t).fract();
+                    let tri = 2.0 * (2.0 * fr - 1.0).abs() - 1.0;
+                    let saw = 2.0 * fr - 1.0;
+                    let square = if fr < 0.5 { 1.0 } else { -1.0 };
+                    let waves = [(TAU * 440.0 * t).sin(), tri, saw, square];
+                    let pos = (shaped * 3.0).min(3.0);
+                    let idx = (pos.floor() as usize).min(2);
+                    let f = pos - idx as f64;
+                    waves[idx] * (1.0 - f) + waves[idx + 1] * f
+                })
+                .collect()
+        };
+        let max_diff = |a: &[f64], b: &[f64]| -> f64 {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f64, f64::max)
+        };
+        // Square curve: knob 25/50 land at pos 0.1875/0.75 in the
+        // sine->triangle segment (previously linear pos 0.75/1.5).
+        for (knob, morph) in [(25.0f32, 0.25f64), (50.0, 0.5)] {
+            let v = seq(knob, 4410);
+            let d = max_diff(&v, &expected(morph, 4410));
+            assert!(d < 1e-12, "basic shape curve knob {knob} diff {d}");
+        }
+        // Endpoints unchanged: pure sine at 0, pure square at 100
+        // (pulse 50 in this helper).
+        assert!(max_diff(&seq(0.0, 4410), &expected(0.0, 4410)) < 1e-12);
+        assert!(max_diff(&seq(100.0, 4410), &expected(1.0, 4410)) < 1e-12);
+        assert_ne!(seq(50.0, 4410), seq(25.0, 4410));
     }
 
     #[test]
