@@ -133,7 +133,7 @@ manual chapter names; the rest are Live 12 additions to be added per device in M
 
 | 22 | Transient Shaper | fast/slow envelope difference boosts onsets; Sustain scales the tail | 2 bars |
 | 23 | Clipper | tanh soft clip bounded by Threshold, with Drive | 2 bars |
-| 24 | Drum Synth | twelve engines (pitch-drop chirp, noise burst, square blip, click, sub sine, FM bell, hat, triangle body, saw buzz, clap bursts, sine ping, paired-square cowbell — own labels, see unknown #9), Decay/Tone/Volume/Engine | instrument |
+| 24 | Drum Synth | twenty-one engines (pitch-drop chirp, noise burst, square blip, click, sub sine, FM bell, hat, triangle body, saw buzz, clap bursts, sine ping, paired-square cowbell, shaker, rimshot, long sub, snare body, metallic FM, granular spray, vinyl crackle, sweep noise, echo tom — own labels, see unknown #9), Decay/Tone/Volume/Engine | instrument |
 | 25 | Looplet | up to four detuned playheads of one voice, Spread/Volume | instrument |
 | 26 | Patcher | our own serial node-chain host (the Max-for-Live equivalent) between Input/Output gains | chain cells |
 | 27 | Multiband Rack | three-band split (200 Hz / 2 kHz), chain per band, recombined | chain cells |

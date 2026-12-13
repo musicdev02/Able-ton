@@ -869,7 +869,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             decay: value(0).clamp(0.01, 2.0),
             tone: value(1).clamp(40.0, 1000.0),
             gain: db_gain(value(2)),
-            engine: value(3).round().clamp(0.0, 11.0) as u8,
+            engine: value(3).round().clamp(0.0, 20.0) as u8,
         }),
         "sampler" => Some(Voice::Sampler {
             start: value(0).clamp(0.0, 100.0),
@@ -1955,13 +1955,15 @@ fn render_notes(
                     let cycles = tone as f64
                         * (0.25 * i as f64 + 0.75 * tau * (1.0 - (-(i as f64) / tau).exp()))
                         / sr;
-                    // Engine family (v2: 12 engines; names/order are our
+                    // Engine family (v2: 21 engines; names/order are our
                     // own labels — Live's engine names are not in the
                     // catalog, unknown #9). 0 pitch-drop chirp, 1 noise
                     // burst, 2 square blip, 3 click, 4 sub sine, 5 FM
                     // bell, 6 hat (differenced noise), 7 triangle body,
                     // 8 saw buzz, 9 clap bursts, 10 sine ping, 11 cowbell
-                    // (paired squares).
+                    // (paired squares), 12 shaker, 13 rimshot, 14 long
+                    // sub, 15 snare body, 16 metallic FM, 17 granular
+                    // spray, 18 vinyl crackle, 19 sweep noise, 20 echo tom.
                     let noise_at = |k: usize, seed: u64| -> f64 {
                         ((splitmix64(k as u64 ^ seed) >> 11) as f64 / (1u64 << 53) as f64) * 2.0
                             - 1.0
@@ -2022,6 +2024,79 @@ fn render_notes(
                             let sq = |c: f64| if c.fract() < 0.5 { 1.0 } else { -1.0 };
                             let bell_env = (-(i as f64) / (tau * 0.2).max(1.0)).exp();
                             ((sq(cycles) + sq(cycles * 1.5)) * 0.5 * bell_env) as f32 * amp
+                        }
+                        // 12: shaker (slow-attack smoothed noise).
+                        12 => {
+                            let attack = 1.0 - (-(i as f64) / (0.03 * sr)).exp();
+                            let sm = (noise_at(i, 0x51a5)
+                                + noise_at(i.saturating_sub(1), 0x51a5)
+                                + noise_at(i.saturating_sub(2), 0x51a5))
+                                / 3.0;
+                            (sm * attack) as f32 * amp * env
+                        }
+                        // 13: rimshot (fast square+sine ping at 2.7x).
+                        13 => {
+                            let rim_env = (-(i as f64) / (tau * 0.15).max(1.0)).exp();
+                            let ph = tone as f64 * 2.7 * i as f64 / sr;
+                            let sq = if ph.fract() < 0.5 { 1.0 } else { -1.0 };
+                            ((sq * 0.6 + (TAU * ph).sin() * 0.4) * rim_env) as f32 * amp
+                        }
+                        // 14: 808-style long sub (sqrt envelope tail).
+                        14 => (TAU * cycles * 0.8).sin() as f32 * amp * env.sqrt(),
+                        // 15: snare body (noise + triangle at chirp).
+                        15 => {
+                            let tri = if frac < 0.5 {
+                                4.0 * frac - 1.0
+                            } else {
+                                3.0 - 4.0 * frac
+                            };
+                            (noise_at(i, 0x51a5) * 0.6 + tri * 0.4) as f32 * amp * env
+                        }
+                        // 16: metallic FM (fast-decaying high index).
+                        16 => {
+                            let mod_idx = 6.0 * (-(i as f64) / (tau * 0.15).max(1.0)).exp();
+                            (TAU * cycles + (TAU * cycles * 5.4).sin() * mod_idx).sin() as f32
+                                * amp
+                                * env
+                        }
+                        // 17: granular spray (50 Hz gated noise).
+                        17 => {
+                            let gate = if (TAU * 50.0 * i as f64 / sr).sin() > 0.0 {
+                                1.0
+                            } else {
+                                0.0
+                            };
+                            (noise_at(i, 0x6a17) * gate) as f32 * amp * env
+                        }
+                        // 18: vinyl crackle (sparse impulses).
+                        18 => {
+                            let h = hash01((i as u64).wrapping_mul(0x2545F4914F6CDD1D));
+                            let v = if h > 0.998 {
+                                if h > 0.999 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                }
+                            } else {
+                                0.0
+                            };
+                            v as f32 * amp * env
+                        }
+                        // 19: sweep noise (rising differenced noise).
+                        19 => {
+                            let rise =
+                                ((i as f64 / sr) / (decay as f64 * 0.5).max(0.01)).clamp(0.0, 1.0);
+                            let d = noise_at(i, 0x51a5) - noise_at(i.saturating_sub(1), 0x51a5);
+                            (d * rise) as f32 * amp * env
+                        }
+                        // 20: echo tom (chirp with gaussian echo bumps).
+                        20 => {
+                            let ts = i as f64 / sr;
+                            let bump = |c: f64, w: f64| (-((ts - c) / w).powi(2)).exp();
+                            let echo_env = (env as f64
+                                * (1.0 + 0.6 * bump(0.09, 0.012) + 0.36 * bump(0.18, 0.012)))
+                                as f32;
+                            (TAU * cycles).sin() as f32 * amp * echo_env
                         }
                         _ => {
                             let v = if frac < 0.5 { 1.0 } else { -1.0 };
@@ -3755,10 +3830,10 @@ mod tests {
                 .fold(0.0f32, |x, y| x.max(y.abs()))
         };
         let crossings = |v: &[f32]| v.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
-        // All twelve engines sound, are finite, and are pairwise
+        // All twenty-one engines sound, are finite, and are pairwise
         // distinct renders.
         let mut renders: Vec<Mixdown> = Vec::new();
-        for engine in 0..12usize {
+        for engine in 0..21usize {
             let m = build(engine);
             assert!(m.peak() > 0.03, "engine {engine} peak {}", m.peak());
             assert!(
@@ -3796,6 +3871,51 @@ mod tests {
             "clap late {} click late {}",
             peak(&renders[9], 0.1, 0.13),
             peak(&renders[3], 0.1, 0.13)
+        );
+        // Shaker (12) attacks slowly: near-silent in the first 5 ms
+        // where the chirp (0) is already at full level.
+        assert!(
+            peak(&renders[12], 0.0, 0.005) < peak(&renders[0], 0.0, 0.005) * 0.5,
+            "shaker early {} chirp early {}",
+            peak(&renders[12], 0.0, 0.005),
+            peak(&renders[0], 0.0, 0.005)
+        );
+        // Long sub (14, sqrt envelope) outlasts sub (4) in the tail.
+        assert!(
+            peak(&renders[14], 0.35, 0.45) > peak(&renders[4], 0.35, 0.45) * 1.3,
+            "808 tail {} sub tail {}",
+            peak(&renders[14], 0.35, 0.45),
+            peak(&renders[4], 0.35, 0.45)
+        );
+        // Vinyl crackle (18) is sparse: under 2% loud samples.
+        let crackle = &renders[18].left[2205..8820];
+        let loud = crackle.iter().filter(|x| x.abs() > 0.01).count();
+        assert!(
+            loud < crackle.len() / 50,
+            "crackle loud samples {loud} of {}",
+            crackle.len()
+        );
+        // Sweep noise (19) rises: mid window peaks far above the
+        // opening window.
+        assert!(
+            peak(&renders[19], 0.15, 0.25) > peak(&renders[19], 0.0, 0.03) * 1.8,
+            "sweep mid {} early {}",
+            peak(&renders[19], 0.15, 0.25),
+            peak(&renders[19], 0.0, 0.03)
+        );
+        // Echo tom (20): the 90 ms gaussian echo bump makes the
+        // 80-100 ms window louder than the preceding gap window.
+        let rms = |m: &Mixdown, from: f64, to: f64| -> f32 {
+            let a = (from * 44_100.0) as usize;
+            let b = (to * 44_100.0) as usize;
+            let s: f32 = m.left[a..b].iter().map(|x| x * x).sum();
+            (s / (b - a) as f32).sqrt()
+        };
+        assert!(
+            rms(&renders[20], 0.08, 0.1) > rms(&renders[20], 0.05, 0.07) * 1.2,
+            "echo bump {} gap {}",
+            rms(&renders[20], 0.08, 0.1),
+            rms(&renders[20], 0.05, 0.07)
         );
     }
 
