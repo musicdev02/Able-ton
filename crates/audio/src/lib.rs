@@ -1488,10 +1488,18 @@ fn meld_osc(
             // morph is geometric (log pitch): Amt 50 sits halfway in
             // pitch at sqrt(1.5)x, not at the linear-frequency
             // midpoint 1.25x. P Width (m2) derives an endpoint-safe
-            // 5%..95% duty (50% at P Width 50, as before), matching
-            // Basic Shapes/Chip pulse ranges. At Amt 0 this is the
-            // plain pulse square; at Amt 100 the pure fifth above.
-            let width = 0.05 + 0.9 * (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            // 5%..95% duty through the same piecewise quadratic ease
+            // as Basic Shapes Tone (50% at P Width 50, as before;
+            // P Width 25 now ~16.3% instead of linear ~27.5%). At Amt
+            // 0 this is the plain pulse square; at Amt 100 the pure
+            // fifth above.
+            let p_width = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let shaped_width = if p_width < 0.5 {
+                2.0 * p_width * p_width
+            } else {
+                1.0 - 2.0 * (1.0 - p_width) * (1.0 - p_width)
+            };
+            let width = 0.05 + 0.9 * shaped_width;
             let amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
             let f = freq * 1.5f64.powf(amt);
             if (f * t).fract() < width {
@@ -9500,16 +9508,23 @@ mod tests {
             "geometric mid crossings {mid_long}"
         );
         // Width endpoints: m2=0 pins duty near 5% positive, m2=25
-        // derives 27.5%, and m2=100 pins duty near 95% positive over
-        // a long span (endpoint-safe range matching Basic/Chip).
+        // derives ~16.3% and m2=75 ~83.8% under the quadratic ease,
+        // and m2=100 pins duty near 95% positive over a long span.
         let narrow = seq(0.0, 0.0, 44_100);
         let pos_frac = narrow.iter().filter(|y| **y > 0.0).count() as f64 / narrow.len() as f64;
         assert!((0.04..0.06).contains(&pos_frac), "narrow duty {pos_frac}");
         let quarter = seq(0.0, 25.0, 44_100);
         let pos_frac_q = quarter.iter().filter(|y| **y > 0.0).count() as f64 / quarter.len() as f64;
         assert!(
-            (0.26..0.29).contains(&pos_frac_q),
+            (0.15..0.18).contains(&pos_frac_q),
             "quarter duty {pos_frac_q}"
+        );
+        let three_quarter = seq(0.0, 75.0, 44_100);
+        let pos_frac_tq =
+            three_quarter.iter().filter(|y| **y > 0.0).count() as f64 / three_quarter.len() as f64;
+        assert!(
+            (0.82..0.85).contains(&pos_frac_tq),
+            "three-quarter duty {pos_frac_tq}"
         );
         let wide = seq(0.0, 100.0, 44_100);
         let pos_frac_w = wide.iter().filter(|y| **y > 0.0).count() as f64 / wide.len() as f64;
