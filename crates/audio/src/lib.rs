@@ -1628,15 +1628,19 @@ fn meld_osc(
             // modulator and carrier both take the Shape waveform (m2),
             // then wavefolded at a drive of 1 + Amount*0.25 (triangle
             // fold into [-1, 1]). At Amount 0 the fold is the identity
-            // on [-1, 1] and Shape 0/sine is plain sine FM. A dedicated
-            // modulator-ratio macro does not exist in the two-macro
-            // layout, so ratio stays 1.0 (recorded gap).
+            // on [-1, 1] and Shape 0/sine is plain sine FM. Amount and
+            // Shape occupy both macros, so the square component pulse
+            // derives from Shape morph (0.5 - 0.3*shape^2, as in Sub
+            // and Noisy Shapes) for both modulator and carrier. A
+            // dedicated modulator-ratio macro does not exist in the
+            // two-macro layout, so ratio stays 1.0 (recorded gap).
             let index = (m1 as f64 / 100.0) * 10.0;
-            let shape = m2 as f64 / 100.0;
-            let modulator = basic_wave(shape, 0.5, phase, frac);
+            let shape = (m2 as f64 / 100.0).clamp(0.0, 1.0);
+            let pulse = (0.5 - 0.3 * shape * shape).clamp(0.05, 0.95);
+            let modulator = basic_wave(shape, pulse, phase, frac);
             let mod_ph = phase + index * modulator;
             let mfrac = (mod_ph / TAU).fract();
-            let driven = basic_wave(shape, 0.5, mod_ph, mfrac) * (1.0 + index * 0.25);
+            let driven = basic_wave(shape, pulse, mod_ph, mfrac) * (1.0 + index * 0.25);
             let folded = (driven + 1.0).rem_euclid(4.0);
             if folded < 2.0 {
                 folded - 1.0
@@ -7445,6 +7449,59 @@ mod tests {
         );
         // Deterministic: same carried sequence twice is identical.
         assert_eq!(run_seq(50.0, 100.0, true), carried_fb);
+    }
+
+    #[test]
+    fn meld_foldfm_morph_pulse_derivation_behaves() {
+        let seq = |m1: f32, m2: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        15,
+                        m1,
+                        m2,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let duty =
+            |v: &[f64]| -> f64 { v.iter().filter(|y| **y > 0.0).count() as f64 / v.len() as f64 };
+
+        // Sine shape endpoint: derived pulse is irrelevant and
+        // Amount 0 remains plain sine through the identity fold.
+        let sine = seq(0.0, 0.0, 4_410);
+        let sine_err = sine
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (y - (TAU * 440.0 * i as f64 / 44_100.0).sin()).abs())
+            .fold(0.0f64, f64::max);
+        assert!(sine_err < 1e-9, "fold sine endpoint error {sine_err}");
+
+        // Square shape endpoint at Amount 0: fold is identity, so
+        // the morph-derived 20% carrier pulse is exposed directly
+        // as an exact square.
+        let square = seq(0.0, 100.0, 44_100);
+        assert!(square.iter().all(|y| y.abs() == 1.0));
+        let d_square = duty(&square);
+        assert!(
+            (0.17..0.23).contains(&d_square),
+            "fold square duty {d_square}"
+        );
+
+        // Full Amount at the square endpoint still folds into the
+        // bounded output range and differs from the unfolded square.
+        let folded_square = seq(100.0, 100.0, 44_100);
+        assert!(folded_square
+            .iter()
+            .all(|y| y.is_finite() && y.abs() <= 1.0));
+        assert_ne!(folded_square, square);
     }
 
     #[test]
