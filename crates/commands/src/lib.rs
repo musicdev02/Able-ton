@@ -77,6 +77,7 @@ pub mod id {
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
+    pub const DEVICE_SAMPLE: &str = "device.sample";
     pub const SLOT_SELECT: &str = "slot.select";
     pub const SLOT_LAUNCH: &str = "slot.launch";
     pub const TRACK_SELECT: &str = "track.select";
@@ -620,6 +621,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::DEVICE_SAMPLE,
+        label: "Load Sample into Device",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_BYPASS,
         label: "Device Activator",
         shortcut: "",
@@ -1046,6 +1054,30 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_device_param(track, index, param, value)
                 .map_err(err)?;
             note(format!("device {index} param {param} = {value}"))
+        }
+        id::DEVICE_SAMPLE => {
+            let parts: Vec<&str> = arg.unwrap_or("").splitn(3, ' ').collect();
+            let [track, index, path] = parts.as_slice() else {
+                return Err("device.sample needs \"track index wav-file\"".to_string());
+            };
+            let track: u64 = track
+                .parse()
+                .map_err(|_| "track must be an id".to_string())?;
+            let index: usize = index
+                .parse()
+                .map_err(|_| "index must be a number".to_string())?;
+            let mut device = set
+                .state()
+                .device_track(track)
+                .and_then(|t| t.devices.get(index))
+                .cloned()
+                .ok_or_else(|| format!("no device {index} on track {track}"))?;
+            if device.id != "simpler" && device.id != "sampler" {
+                return Err(format!("{} does not hold a sample", device.name));
+            }
+            device.source = Some(path.to_string());
+            set.replace_device(track, index, device).map_err(err)?;
+            note(format!("device {index} sample {path}"))
         }
         id::DEVICE_BYPASS => {
             let (track, rest) = split_id_text(arg)?;
@@ -1480,6 +1512,38 @@ mod tests {
         apply(&mut set, id::DEVICE_REMOVE, Some(&format!("{track} 0"))).unwrap();
         assert!(set.state().tracks[0].devices.is_empty());
         assert!(apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} nope"))).is_err());
+    }
+
+    #[test]
+    fn device_sample_loads_a_file_into_simpler_only() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(ableton_model::TrackKind::Midi);
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} simpler"))).unwrap();
+        apply(&mut set, id::DEVICE_ADD, Some(&format!("{track} reverb"))).unwrap();
+        apply(
+            &mut set,
+            id::DEVICE_SAMPLE,
+            Some(&format!("{track} 0 kits/my kick.wav")),
+        )
+        .unwrap();
+        let devices = &set.state().device_track(track).unwrap().devices;
+        assert_eq!(devices[0].source.as_deref(), Some("kits/my kick.wav"));
+        assert!(apply(
+            &mut set,
+            id::DEVICE_SAMPLE,
+            Some(&format!("{track} 1 a.wav"))
+        )
+        .is_err());
+        assert!(apply(
+            &mut set,
+            id::DEVICE_SAMPLE,
+            Some(&format!("{track} 9 a.wav"))
+        )
+        .is_err());
+        set.undo();
+        assert!(set.state().device_track(track).unwrap().devices[0]
+            .source
+            .is_none());
     }
 
     #[test]

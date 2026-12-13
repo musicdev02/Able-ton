@@ -11,6 +11,7 @@ pub mod analog;
 pub mod device;
 pub mod drift;
 pub mod operator;
+pub mod sampler;
 pub mod wavetable;
 
 use ableton_devices::Processor;
@@ -363,6 +364,17 @@ fn render_clips_map(
     let voice = voice_for(track);
     let robin = robin_voices(track);
     let pads = pad_voices(track);
+    let sampled = track
+        .devices
+        .iter()
+        .find(|d| voice_from_device(d).is_some())
+        .and_then(sample_instrument);
+    let sampled_pads: Vec<_> = track
+        .devices
+        .iter()
+        .find(|d| d.id == "drumrack")
+        .map(|rack| rack.chain.iter().map(sample_instrument).collect())
+        .unwrap_or_default();
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -381,8 +393,42 @@ fn render_clips_map(
             continue;
         }
         if clip.kind == ClipKind::Midi {
+            let gains = [track.volume, track.volume];
+            let step_sec = if tempo > 0.0 { 15.0 / tempo } else { 0.125 };
+            let event = |index: usize, note: &ableton_model::Note, pitch: u8| sampler::NoteEvent {
+                start: clip.start + note.start + groove_offset(index, clip.groove_amount, step_sec),
+                duration: note.duration,
+                pitch,
+                velocity: note.velocity,
+            };
+            if let Some((params, audio)) = &sampled {
+                let notes: Vec<_> = clip
+                    .notes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| event(i, n, n.pitch))
+                    .collect();
+                sampler::render(params, audio, &notes, &mut mix, gains);
+                continue;
+            }
+            let pad_of = |pitch: u8| {
+                let k = pitch.checked_sub(FIRST_PAD_NOTE)? as usize;
+                sampled_pads.get(k)?.as_ref()
+            };
+            let mut rest = None;
+            if sampled_pads.iter().any(Option::is_some) {
+                // Pads hold their own sample players; a pad sends its note as C3.
+                for (i, note) in clip.notes.iter().enumerate() {
+                    if let Some((params, audio)) = pad_of(note.pitch) {
+                        sampler::render(params, audio, &[event(i, note, 60)], &mut mix, gains);
+                    }
+                }
+                let mut others = clip.clone();
+                others.notes.retain(|n| pad_of(n.pitch).is_none());
+                rest = Some(others);
+            }
             render_notes(
-                clip,
+                rest.as_ref().unwrap_or(clip),
                 &mut mix,
                 frames,
                 sample_rate,
@@ -495,7 +541,13 @@ fn process_track_corr(
     match pan_lane {
         Some(lane) => apply_pan_automation(mix, lane, sample_rate),
         None => {
-            let (gl, gr) = pan_gains(track.pan);
+            // The Main track's pan is a balance: unity at centre.
+            let (gl, gr) = if track.kind == TrackKind::Main {
+                let p = track.pan.clamp(-1.0, 1.0);
+                ((1.0 - p).min(1.0), (1.0 + p).min(1.0))
+            } else {
+                pan_gains(track.pan)
+            };
             for (l, r) in mix.left.iter_mut().zip(mix.right.iter_mut()) {
                 *l *= gl;
                 *r *= gr;
@@ -928,6 +980,26 @@ fn pad_voices(track: &Track) -> Option<Vec<Option<Voice>>> {
         .iter()
         .find(|d| d.id == "drumrack" && !d.chain.is_empty())?;
     Some(rack.chain.iter().map(voice_from_device).collect())
+}
+
+/// A Simpler or Sampler whose `source` is a readable WAV: its sample engine and audio.
+fn sample_instrument(
+    device: &ableton_model::DeviceState,
+) -> Option<(sampler::SampleParams, Mixdown)> {
+    let value = |spec: &[ableton_devices::ParamSpec], i: usize| {
+        device
+            .values
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| spec.get(i).map_or(0.0, |p| p.default))
+    };
+    let params = match device.id.as_str() {
+        "simpler" => sampler::SampleParams::simpler(|i| value(ableton_devices::SIMPLER_PARAMS, i)),
+        "sampler" => sampler::SampleParams::sampler(|i| value(ableton_devices::SAMPLER_PARAMS, i)),
+        _ => return None,
+    };
+    let audio = read_wav(Path::new(device.source.as_deref()?)).ok()?;
+    Some((params, audio))
 }
 
 fn voice_for(track: &Track) -> Voice {
@@ -4353,6 +4425,70 @@ mod tests {
             held <= 10f32.powf(-1.0 / 20.0) + 1e-3,
             "limited peak {held}"
         );
+    }
+
+    #[test]
+    fn simpler_and_pad_samplers_play_their_sample_files() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join(format!("able-ton-sampler-{}", std::process::id()));
+        let wav = dir.join("tone.wav");
+        // A 0.25 s 300 Hz tone at 0.5.
+        let n = 11_025;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| (std::f64::consts::TAU * 300.0 * i as f64 / 44_100.0).sin() as f32 * 0.5)
+            .collect();
+        let file = Mixdown {
+            sample_rate: 44_100,
+            left: tone.clone(),
+            right: tone,
+        };
+        write_wav(&wav, &file).unwrap();
+        let note = |pitch| Note {
+            pitch,
+            start: 0.0,
+            duration: 0.2,
+            velocity: 127,
+        };
+        let crossings = |m: &Mixdown| {
+            m.left
+                .windows(2)
+                .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+                .count()
+        };
+
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Keys", 1.0).unwrap();
+        set.add_note(clip, note(72)).unwrap();
+        let mut simpler = ableton_devices::default_state("simpler").unwrap();
+        simpler.source = Some(wav.to_string_lossy().into_owned());
+        set.add_device(track, simpler).unwrap();
+        let out = render_set(&set, 0.2, 44_100);
+        // An octave above the root: 600 Hz for 0.125 s (the file plays twice as fast).
+        assert!(
+            (crossings(&out) as f64 - 75.0).abs() < 4.0,
+            "{}",
+            crossings(&out)
+        );
+        assert!(out.peak() > 0.3 && out.peak() < 0.6, "{}", out.peak());
+
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "Pads", 1.0).unwrap();
+        set.add_note(clip, note(36)).unwrap();
+        set.add_device(track, ableton_devices::default_state("drumrack").unwrap())
+            .unwrap();
+        let mut pad = ableton_devices::default_state("sampler").unwrap();
+        pad.source = Some(wav.to_string_lossy().into_owned());
+        set.add_rack_device(track, 0, pad).unwrap();
+        let out = render_set(&set, 0.2, 44_100);
+        // The pad plays its sample at the root (C3): 300 Hz.
+        assert!(
+            (crossings(&out) as f64 - 60.0).abs() < 4.0,
+            "{}",
+            crossings(&out)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

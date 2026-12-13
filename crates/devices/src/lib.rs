@@ -370,11 +370,36 @@ pub const CORPUS_PARAMS: &[ParamSpec] = &[
     p("Decay", "%", 0.0, 95.0, 60.0),
 ];
 
+/// Sampler (§1h). 0..=3 keep their v1 meaning; with a sample `source` the
+/// rest drive `ableton_audio::sampler`.
 pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
     p("End", "%", 0.0, 100.0, 100.0),
     p("Loop Start", "%", 0.0, 100.0, 50.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Sustain Mode", "", 0.0, 2.0, 1.0),
+    p("Loop End", "%", 1.0, 100.0, 100.0),
+    p("Crossfade", "%", 0.0, 100.0, 0.0),
+    p("Root Key", "", 0.0, 127.0, 60.0),
+    p("Detune", "ct", -50.0, 50.0, 0.0),
+    p("Transpose", "st", -48.0, 48.0, 0.0),
+    p("Reverse", "", 0.0, 1.0, 0.0),
+    p("Attack", "ms", 0.0, 20000.0, 0.1),
+    p("Decay", "ms", 1.0, 20000.0, 600.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 1.0, 20000.0, 50.0),
+    p("Filter On", "", 0.0, 1.0, 0.0),
+    p("Filter Type", "", 0.0, 3.0, 0.0),
+    p("Frequency", "Hz", 30.0, 18000.0, 18000.0),
+    p("Resonance", "%", 0.0, 100.0, 0.0),
+    p("Shaper Type", "", 0.0, 4.0, 0.0),
+    p("Shaper Amount", "%", 0.0, 100.0, 0.0),
+    p("Key Low", "", 0.0, 127.0, 0.0),
+    p("Key High", "", 0.0, 127.0, 127.0),
+    p("Vel Low", "", 1.0, 127.0, 1.0),
+    p("Vel High", "", 1.0, 127.0, 127.0),
+    p("Vol < Vel", "%", 0.0, 100.0, 35.0),
+    p("Pan", "", -50.0, 50.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
@@ -750,10 +775,31 @@ pub const SPECTRALTIME_PARAMS: &[ParamSpec] = &[
 ];
 
 pub const DRUM_RACK_PARAMS: &[ParamSpec] = &[p("Chain Volume", "dB", -35.0, 6.0, 0.0)];
+/// Simpler (§1g). 0..=2 keep their v1 meaning; with a sample `source` the
+/// rest drive `ableton_audio::sampler`.
 pub const SIMPLER_PARAMS: &[ParamSpec] = &[
     p("Start", "%", 0.0, 100.0, 0.0),
     p("End", "%", 0.0, 100.0, 100.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Mode", "", 0.0, 2.0, 0.0),
+    p("Loop", "", 0.0, 1.0, 0.0),
+    p("Loop Length", "%", 1.0, 100.0, 30.0),
+    p("Fade", "%", 0.0, 100.0, 0.0),
+    p("Transpose", "st", -48.0, 48.0, 0.0),
+    p("Detune", "ct", -50.0, 50.0, 0.0),
+    p("Attack", "ms", 0.0, 20000.0, 0.1),
+    p("Decay", "ms", 1.0, 20000.0, 600.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 1.0, 20000.0, 50.0),
+    p("Filter On", "", 0.0, 1.0, 0.0),
+    p("Filter Type", "", 0.0, 3.0, 0.0),
+    p("Frequency", "Hz", 30.0, 18000.0, 18000.0),
+    p("Resonance", "%", 0.0, 100.0, 0.0),
+    p("Slices", "", 2.0, 64.0, 16.0),
+    p("Gate", "", 0.0, 1.0, 0.0),
+    p("Fade Out", "ms", 0.0, 2000.0, 100.0),
+    p("Vel > Vol", "%", 0.0, 100.0, 35.0),
+    p("Pan", "", -50.0, 50.0, 0.0),
 ];
 
 /// The devices of M5, in browser order.
