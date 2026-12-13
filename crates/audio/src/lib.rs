@@ -1825,7 +1825,9 @@ fn meld_osc(
             // Inversion. Shape crossfades between adjacent shapes
             // (semitone lerp per voice) instead of hard-switching at
             // zone boundaries; endpoints are pure: m1=0 is shape 0 and
-            // m1=100 is shape 5, exactly as before. Inversion likewise
+            // m1=100 is shape 5, exactly as before. Shape position uses
+            // a square curve for finer low-shape control (midpoint now
+            // pos 1.25 instead of linear 2.5). Inversion likewise
             // blends fractionally between rotations (semitone lerp)
             // instead of switching at quarter-knob boundaries;
             // integer rotation anchors are unchanged.
@@ -1837,7 +1839,8 @@ fn meld_osc(
                 [0, 3, 6, 12],
                 [0, 4, 8, 12],
             ];
-            let pos = (m1 as f64 / 100.0 * 5.0).clamp(0.0, 5.0);
+            let shape_amt = (m1 as f64 / 100.0).clamp(0.0, 1.0);
+            let pos = (5.0 * shape_amt * shape_amt).clamp(0.0, 5.0);
             let idx = pos.floor().min(4.0) as usize;
             let frac = pos - idx as f64;
             let rot_pos = ((m2 as f64 / 100.0) * 4.0).clamp(0.0, 4.0);
@@ -8771,6 +8774,64 @@ mod tests {
     }
 
     #[test]
+    fn meld_chord_shape_curve_behaves() {
+        let seq = |m1: f32, n: usize| -> Vec<f64> {
+            let mut state = 0.0f64;
+            (0..n)
+                .map(|i| {
+                    meld_osc(
+                        21,
+                        m1,
+                        0.0,
+                        440.0,
+                        i as f64 / 44_100.0,
+                        69,
+                        44_100.0,
+                        0.0,
+                        &mut state,
+                    )
+                })
+                .collect()
+        };
+        let expected = |semis: [f64; 4], n: usize| -> Vec<f64> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / 44_100.0;
+                    semis
+                        .iter()
+                        .map(|s| {
+                            let f = 440.0 * 2f64.powf(*s / 12.0);
+                            2.0 * (f * t).fract() - 1.0
+                        })
+                        .sum::<f64>()
+                        * 0.25
+                })
+                .collect()
+        };
+        let max_diff = |a: &[f64], b: &[f64]| -> f64 {
+            a.iter()
+                .zip(b.iter())
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f64, f64::max)
+        };
+        // Square shape position: m1=50 -> pos 1.25, lerping shape1
+        // [0,3,7,12] to shape2 [0,4,7,11] at 25% gives
+        // [0, 3.25, 7, 11.75]; m1=25 -> pos 0.3125 lerps shape0->1.
+        let mid = seq(50.0, 4410);
+        let d_mid = max_diff(&mid, &expected([0.0, 3.25, 7.0, 11.75], 4410));
+        assert!(d_mid < 1e-9, "chord shape50 diff {d_mid}");
+        let quarter = seq(25.0, 4410);
+        let d_q = max_diff(&quarter, &expected([0.0, 3.6875, 7.0, 12.0], 4410));
+        assert!(d_q < 1e-9, "chord shape25 diff {d_q}");
+        // Endpoints unchanged: pure shape 0 and shape 5 stacks.
+        let start = seq(0.0, 4410);
+        assert!(max_diff(&start, &expected([0.0, 4.0, 7.0, 12.0], 4410)) < 1e-9);
+        let end = seq(100.0, 4410);
+        assert!(max_diff(&end, &expected([0.0, 4.0, 8.0, 12.0], 4410)) < 1e-9);
+        assert_ne!(mid, start);
+    }
+
+    #[test]
     fn meld_chord_fractional_inversion_behaves() {
         let seq = |m2: f32, n: usize| -> Vec<f64> {
             let mut state = 0.0f64;
@@ -8887,9 +8948,9 @@ mod tests {
         let rot0 = seq(21, 0.0, 0.0, 440.0, 4410);
         assert_ne!(rot1, rot0);
         assert!(rot1.iter().all(|y| y.is_finite() && y.abs() <= 1.0));
-        // Shape crossfade: midpoint (m1=50, between shapes 2 and 3)
-        // differs from both pure neighbors (m1=40 = shape 2,
-        // m1=60 = shape 3) and stays bounded.
+        // Shape crossfade under the square curve: m1=50 sits at
+        // pos 1.25 (between shapes 1 and 2) and differs from the
+        // m1=40/60 neighbors; stays bounded.
         let blend_mid = seq(21, 50.0, 0.0, 440.0, 4410);
         let shape2 = seq(21, 40.0, 0.0, 440.0, 4410);
         let shape3 = seq(21, 60.0, 0.0, 440.0, 4410);
