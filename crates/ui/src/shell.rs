@@ -82,6 +82,9 @@ pub struct Shell {
     pub capture_automation: bool,
     pub text_entry: Option<TextEntry>,
     text_focus_pending: bool,
+    /// Live preview of a send slider being dragged (track, send,
+    /// fraction); committed as one undoable command on drop.
+    send_drag_preview: Option<(u16, u8, f32)>,
 }
 
 impl Shell {
@@ -126,6 +129,7 @@ impl Shell {
             capture_automation: false,
             text_entry: None,
             text_focus_pending: false,
+            send_drag_preview: None,
         }
     }
 
@@ -322,19 +326,28 @@ impl Shell {
                             }
                         }
                         DragKind::Send { track, send } => {
-                            if response.dragged() {
-                                self.info_text = format!(
-                                    "Send {}: {:.0}%",
-                                    if send == 0 { "A" } else { "B" },
-                                    fraction * 100.0
-                                );
-                            }
                             if response.drag_stopped() {
                                 clicked = Some(Action::SetSendFromDrag {
                                     track,
                                     send,
                                     fraction,
                                 });
+                                self.send_drag_preview = None;
+                            } else if response.dragged() {
+                                self.info_text = format!(
+                                    "Send {}: {:.0}%",
+                                    if send == 0 { "A" } else { "B" },
+                                    fraction * 100.0
+                                );
+                                self.send_drag_preview = Some((track, send, fraction));
+                            } else if matches!(
+                                self.send_drag_preview,
+                                Some((t, s, _)) if t == track && s == send
+                            ) {
+                                // Drag ended without a stop on this hit
+                                // (cancelled/released elsewhere): drop
+                                // the stale preview without committing.
+                                self.send_drag_preview = None;
                             }
                         }
                         DragKind::ArrangementClip { clip } => {
@@ -2404,7 +2417,7 @@ impl Shell {
                         solo: track.solo,
                         arm: track.arm,
                         main: false,
-                        sends: track.sends.clone(),
+                        sends: sends_with_preview(&track.sends, col, self.send_drag_preview),
                         devices: track.devices.iter().map(|d| d.name.clone()).collect(),
                         show_sends: self.show_sends,
                         show_device_slots: self.show_device_slots,
@@ -2560,6 +2573,14 @@ impl Shell {
                     ),
                     1.0,
                     c.accent,
+                );
+                let thumb = send_thumb_rect(bar, *send);
+                p.rect_filled(thumb, 1.0, c.window);
+                p.rect_stroke(
+                    thumb,
+                    1.0,
+                    Stroke::new(1.0_f32, c.accent),
+                    egui::StrokeKind::Inside,
                 );
                 extra_y += 8.0;
             }
@@ -3264,6 +3285,31 @@ struct SessionGrid {
     scenes_bottom: f32,
 }
 
+/// Send values for painting one mixer strip: the live drag preview
+/// replaces the modelled value for the dragged send only.
+fn sends_with_preview(sends: &[f32], col: usize, preview: Option<(u16, u8, f32)>) -> Vec<f32> {
+    let mut out = sends.to_vec();
+    if let Some((track, send, fraction)) = preview {
+        if track as usize == col {
+            if let Some(slot) = out.get_mut(send as usize) {
+                *slot = fraction.clamp(0.0, 1.0);
+            }
+        }
+    }
+    out
+}
+
+/// Slider thumb rect for a send bar at `value` (0..1), clamped to
+/// stay inside the bar.
+fn send_thumb_rect(bar: Rect, value: f32) -> Rect {
+    let cx = bar.left() + bar.width() * value.clamp(0.0, 1.0);
+    let x = (cx - 1.5).clamp(bar.left(), (bar.right() - 3.0).max(bar.left()));
+    Rect::from_min_size(
+        Pos2::new(x, bar.top() - 2.0),
+        Vec2::new(3.0, bar.height() + 4.0),
+    )
+}
+
 fn session_grid(r: &Regions, m: &ableton_theme::Metrics, mixer_open: bool) -> SessionGrid {
     let area = r.view;
     let mixer_h = if mixer_open {
@@ -3747,6 +3793,35 @@ mod tests {
         assert_eq!(s.mixer_scale, 0.4);
         s.apply(Action::ResizeMixer(-1));
         assert_eq!(s.mixer_scale, 0.4);
+    }
+
+    #[test]
+    fn send_slider_preview_and_thumb_behave() {
+        // No preview: values unchanged.
+        assert_eq!(sends_with_preview(&[0.25, 0.5], 0, None), vec![0.25, 0.5]);
+        // Matching track+send: only that slot previews (clamped).
+        assert_eq!(
+            sends_with_preview(&[0.25, 0.5], 0, Some((0, 1, 0.9))),
+            vec![0.25, 0.9]
+        );
+        assert_eq!(sends_with_preview(&[0.25], 2, Some((2, 0, 1.7))), vec![1.0]);
+        // Other track / out-of-range send: unchanged.
+        assert_eq!(
+            sends_with_preview(&[0.25, 0.5], 1, Some((0, 0, 0.9))),
+            vec![0.25, 0.5]
+        );
+        assert_eq!(
+            sends_with_preview(&[0.25], 0, Some((0, 3, 0.9))),
+            vec![0.25]
+        );
+        // Thumb: centered on the value edge, clamped inside the bar.
+        let bar = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(100.0, 5.0));
+        let mid = send_thumb_rect(bar, 0.5);
+        assert!((mid.center().x - 60.0).abs() < 0.01, "mid thumb {:?}", mid);
+        assert_eq!(send_thumb_rect(bar, 0.0).left(), bar.left());
+        assert_eq!(send_thumb_rect(bar, 1.0).right(), bar.right());
+        assert_eq!(send_thumb_rect(bar, 2.0).right(), bar.right());
+        assert_eq!(send_thumb_rect(bar, -1.0).left(), bar.left());
     }
 
     #[test]

@@ -37,7 +37,7 @@ Target names the milestone that would close the gap.
 | 22 | Tempo automation export | Exports tempo automation | shipped: tempo points (`set.tempo_point`) export as tempo meta events merged by tick; the offline render still plays at the single Set tempo | M8 |
 | 23 | Signature export | Exports time signature changes | shipped: signature points (`set.signature_point`) export as signature meta events by tick | M8 |
 | 24 | MIDI export timing | 480 ticks per quarter note, up from 96 | shipped: our SMF writer uses 480 PPQ | done |
-| 25 | Send sliders | Sends use sliders in the mixer | partial: send levels are drawn as bars in mixer strips and exposed as sliders in the accessibility tree; drag editing is pending | M2 |
+| 25 | Send sliders | Sends use sliders in the mixer | shipped: send levels are slider bars with a thumb handle in Session mixer strips (the mixer surface), exposed as sliders in the accessibility tree; dragging previews the value live and commits one undoable command on drop | M2 |
 | 26 | Mixer Configuration | Persistent menu for the mixer sections that are visible | shipped: Settings toggles mixer sections (sends, device slots, mixer, views) | M2 |
 | 27 | Mixer resize | Smoother mixer resizing | shipped: mixer height scales 40–250% via Settings row or Ctrl+Alt+Arrow keys (project binding) | M2 |
 | 28 | Unsolo | Unsolo button on the Main track | shipped: Unsolo button on the Main strip clears every solo | M2 |
