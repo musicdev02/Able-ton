@@ -1380,6 +1380,7 @@ fn write_library_demo(root: &PathBuf) -> Result<(), String> {
     write_preset("drumrack-c-preset.ablt", &drumrack_c)?;
     build_demo(root.join("demo.ablt"))?;
     build_second_demo(root.join("second-demo.ablt"))?;
+    build_third_demo(root.join("third-demo.ablt"))?;
     Ok(())
 }
 
@@ -1544,6 +1545,87 @@ fn build_second_demo(path: PathBuf) -> Result<String, String> {
         set.state().tracks.len(),
         path.display(),
         drums_path.display()
+    ))
+}
+
+/// Third demo Set (Core Library depth): a downtempo ambient piece
+/// assembled from the loop-pack renders written by
+/// write_library_demo (pad/arp/vinyl loops) plus a Meld pad track
+/// and a reverb return. The loop files must already exist in the
+/// same folder (write_library_demo writes them before calling this).
+fn build_third_demo(path: PathBuf) -> Result<String, String> {
+    use ableton_model::{Note, TrackKind};
+    let tempo = 90.0;
+    let dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut set = LiveSet::new();
+    set.set_tempo(tempo).map_err(|e| e.to_string())?;
+    set.edit(|s| s.name = "Ambient Demo".to_string());
+    set.set_loop(true, 0.0, 16.0).map_err(|e| e.to_string())?;
+
+    let add_loop_track =
+        |set: &mut LiveSet, name: &str, file: &str, seconds: f64| -> Result<u64, String> {
+            let track = set.add_track(TrackKind::Audio);
+            set.rename_track(track, name).map_err(|e| e.to_string())?;
+            let clip = set
+                .add_clip(track, name, seconds)
+                .map_err(|e| e.to_string())?;
+            set.set_clip_source(clip, Some(dir.join(file).to_string_lossy().to_string()))
+                .map_err(|e| e.to_string())?;
+            set.set_clip_warp(clip, tempo).map_err(|e| e.to_string())?;
+            Ok(track)
+        };
+    let _pad = add_loop_track(&mut set, "Pad Loop", "pad-loop.wav", 4.0)?;
+    let _arp = add_loop_track(&mut set, "Arp Loop", "arp-loop.wav", 2.0)?;
+    let texture = add_loop_track(&mut set, "Vinyl Texture", "vinyl-loop.wav", 2.0)?;
+    set.add_automation_point(texture, "volume", 0.0, 0.0)
+        .map_err(|e| e.to_string())?;
+    set.add_automation_point(texture, "volume", 4.0, -12.0)
+        .map_err(|e| e.to_string())?;
+
+    let keys = set.add_track(TrackKind::Midi);
+    set.rename_track(keys, "Meld Pad")
+        .map_err(|e| e.to_string())?;
+    let keys_clip = set
+        .add_clip(keys, "Am9 Chords", 4.0)
+        .map_err(|e| e.to_string())?;
+    for p in [45u8, 52, 59, 64] {
+        set.add_note(
+            keys_clip,
+            Note {
+                pitch: p,
+                start: 0.0,
+                duration: 4.0,
+                velocity: 70,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if let Some(mut meld) = ableton_devices::default_state("meld") {
+        meld.values[0] = 1.0;
+        meld.values[33] = 1.0;
+        meld.values[35] = 30.0;
+        set.add_device(keys, meld).map_err(|e| e.to_string())?;
+    }
+
+    let ret = set.add_track(TrackKind::Return);
+    set.rename_track(ret, "Ambient Reverb")
+        .map_err(|e| e.to_string())?;
+    if let Some(mut reverb) = ableton_devices::default_state("reverb") {
+        reverb.values[0] = 6.0;
+        reverb.values[1] = 60.0;
+        set.add_device(ret, reverb).map_err(|e| e.to_string())?;
+    }
+    set.set_send(keys, 0, 0.35).map_err(|e| e.to_string())?;
+
+    write_set(path.clone(), &set)?;
+    Ok(format!(
+        "third demo song, {} tracks, written to {}",
+        set.state().tracks.len(),
+        path.display()
     ))
 }
 
@@ -1738,7 +1820,7 @@ mod tests {
             "presets {}",
             count(ItemKind::Preset)
         );
-        assert!(count(ItemKind::Set) >= 2, "sets {}", count(ItemKind::Set));
+        assert!(count(ItemKind::Set) >= 3, "sets {}", count(ItemKind::Set));
         // Rack preset carries a two-device chain; drum rack four pads.
         let rack_text = std::fs::read_to_string(dir.join("Presets/rack-preset.ablt")).unwrap();
         let rack: ableton_model::DeviceState = serde_json::from_str(&rack_text).unwrap();
@@ -1770,6 +1852,12 @@ mod tests {
         let second: serde_json::Value = serde_json::from_str(&second_text).unwrap();
         assert!(second_text.contains("Club Demo"), "second demo named");
         assert!(second_text.contains("Keys"), "second demo has Keys track");
+        let third_text = std::fs::read_to_string(dir.join("third-demo.ablt")).unwrap();
+        assert!(third_text.contains("Ambient Demo"), "third demo named");
+        assert!(
+            third_text.contains("Pad Loop"),
+            "third demo has Pad Loop track"
+        );
         let _ = &second;
         // Groove template: swing stretches the first interval and
         // compresses the second (odd 16ths delayed by 37.5 ms).
