@@ -340,6 +340,13 @@ fn main() -> ExitCode {
                 samples.extend(monitor.pull(1024));
             }
             samples.truncate(want);
+            // record_live_clip stores at SAMPLE_RATE; punch slicing below
+            // then uses that rate too.
+            let samples = ableton_audio::resample_linear(
+                &samples,
+                monitor.info.sample_rate,
+                ableton_audio::SAMPLE_RATE,
+            );
             let mut set = match load(&set_path) {
                 Ok(s) => s,
                 Err(err) => return fail(&err),
@@ -350,7 +357,7 @@ fn main() -> ExitCode {
                         return fail(&err.to_string());
                     }
                     (
-                        ableton_audio::slice_samples(&samples, monitor.info.sample_rate, i, o),
+                        ableton_audio::slice_samples(&samples, ableton_audio::SAMPLE_RATE, i, o),
                         i,
                     )
                 }
@@ -375,7 +382,7 @@ fn main() -> ExitCode {
                     Ok(()) => {
                         println!(
                             "recorded live {:.2} s from {} to clip {clip}: {}",
-                            samples.len() as f64 / monitor.info.sample_rate as f64,
+                            samples.len() as f64 / ableton_audio::SAMPLE_RATE as f64,
                             monitor.info.name,
                             source.display()
                         );

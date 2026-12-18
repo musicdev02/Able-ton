@@ -3802,6 +3802,26 @@ pub fn slice_samples(samples: &[f32], sample_rate: u32, punch_in: f64, punch_out
     samples[start..end.min(samples.len())].to_vec()
 }
 
+/// Linear-interpolation resample of mono `samples` from `from` Hz to `to`
+/// Hz (identity when the rates match), so device-rate captures can be stored
+/// at [`SAMPLE_RATE`].
+pub fn resample_linear(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || samples.is_empty() || from == 0 || to == 0 {
+        return samples.to_vec();
+    }
+    let n = (samples.len() as u64 * to as u64 / from as u64) as usize;
+    let step = from as f64 / to as f64;
+    (0..n)
+        .map(|k| {
+            let x = k as f64 * step;
+            let i = x as usize;
+            let a = samples[i.min(samples.len() - 1)];
+            let b = samples[(i + 1).min(samples.len() - 1)];
+            a + (b - a) * (x - i as f64) as f32
+        })
+        .collect()
+}
+
 /// Record captured mono input samples into a new audio clip on `track_id`:
 /// writes the samples as a stereo WAV at `path`, creates the clip (armed,
 /// routed audio tracks only), sets its source and arm flag. Returns clip id.
@@ -3906,6 +3926,19 @@ pub fn write_wav(path: &Path, mix: &Mixdown) -> io::Result<()> {
 mod tests {
     use super::*;
     use ableton_model::TrackKind;
+
+    #[test]
+    fn resample_linear_keeps_identity_and_scales_length() {
+        let x = vec![0.0, 1.0, 0.0, -1.0];
+        assert_eq!(resample_linear(&x, 44_100, 44_100), x);
+        let up = resample_linear(&x, 1, 2);
+        assert_eq!(up, vec![0.0, 0.5, 1.0, 0.5, 0.0, -0.5, -1.0, -1.0]);
+        // One second at 48 kHz becomes one second at 44.1 kHz.
+        assert_eq!(
+            resample_linear(&vec![0.0; 48_000], 48_000, 44_100).len(),
+            44_100
+        );
+    }
 
     #[test]
     fn a_sine_modulator_moves_a_device_parameter() {

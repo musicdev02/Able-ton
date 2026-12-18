@@ -14,6 +14,97 @@ struct App {
     shot: Option<screenshot::Shot>,
     frames: u32,
     audio: Playback,
+    recorder: Recorder,
+}
+
+/// Session/Arrangement recording: while Record and Play are both on, input
+/// from the default device is captured; when either stops, the take becomes
+/// a clip at the record start on every armed audio track with an input.
+#[derive(Default)]
+struct Recorder {
+    monitor: Option<ableton_audio::device::InputMonitor>,
+    samples: Vec<f32>,
+    start_sec: f64,
+    dir: std::path::PathBuf,
+    takes: u32,
+}
+
+impl Recorder {
+    fn tick(&mut self, shell: &mut Shell) {
+        let want = shell.recording && shell.playing;
+        if want && self.monitor.is_none() {
+            match ableton_audio::device::InputMonitor::open() {
+                Ok(monitor) => {
+                    monitor.pull(monitor.buffered()); // drop pre-roll
+                    self.monitor = Some(monitor);
+                    self.samples.clear();
+                    self.start_sec =
+                        shell.transport.position as f64 / ableton_audio::SAMPLE_RATE as f64;
+                }
+                Err(reason) => {
+                    shell.recording = false;
+                    shell.status = format!("cannot record: {reason}");
+                    return;
+                }
+            }
+        }
+        let Some(monitor) = &self.monitor else { return };
+        self.samples.extend(monitor.pull(monitor.buffered()));
+        if !want {
+            let rate = monitor.info.sample_rate;
+            self.monitor = None;
+            let samples =
+                ableton_audio::resample_linear(&self.samples, rate, ableton_audio::SAMPLE_RATE);
+            self.samples.clear();
+            self.takes += 1;
+            shell.status = commit_take(shell, &samples, self.start_sec, &self.dir, self.takes);
+        }
+    }
+}
+
+/// Write `samples` (mono at SAMPLE_RATE) as a clip at `start_sec` on each
+/// armed audio track with an input; returns a status line.
+fn commit_take(
+    shell: &mut Shell,
+    samples: &[f32],
+    start_sec: f64,
+    dir: &std::path::Path,
+    take: u32,
+) -> String {
+    let targets: Vec<u64> = shell
+        .set
+        .state()
+        .tracks
+        .iter()
+        .filter(|t| t.arm && t.kind == ableton_model::TrackKind::Audio && t.input != "None")
+        .map(|t| t.id)
+        .collect();
+    if targets.is_empty() {
+        return "nothing recorded: arm an audio track with an input".to_string();
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    for id in &targets {
+        let path = dir.join(format!("recording-{stamp}-track{id}-take{take}.wav"));
+        if let Err(err) = ableton_audio::record_live_clip(
+            &mut shell.set,
+            *id,
+            &format!("Take {take}"),
+            samples,
+            &path,
+            start_sec,
+        ) {
+            return format!("record failed: {err}");
+        }
+    }
+    shell.dirty = true;
+    format!(
+        "recorded {:.2} s into {} clip(s)",
+        samples.len() as f64 / ableton_audio::SAMPLE_RATE as f64,
+        targets.len()
+    )
 }
 
 /// Sound for the transport: when Play starts, the Set renders offline on a
@@ -127,6 +218,16 @@ impl App {
             shell.library_query = args.library_query.clone();
             shell = shell.with_library(items);
         }
+        let recorder = Recorder {
+            dir: args
+                .set
+                .as_ref()
+                .and_then(|p| p.parent())
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| std::path::PathBuf::from(".")),
+            ..Recorder::default()
+        };
         // Screenshot and a11y runs stay silent.
         let mut audio = Playback::default();
         let label = if args.screenshot.is_some() || args.a11y {
@@ -148,6 +249,7 @@ impl App {
             shot: args.screenshot.clone().map(screenshot::Shot::new),
             frames: 0,
             audio,
+            recorder,
         }
     }
 }
@@ -155,6 +257,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shell.ui(ctx);
+        self.recorder.tick(&mut self.shell);
         self.audio.tick(&self.shell);
         self.frames += 1;
 
@@ -222,3 +325,44 @@ fn open_set(path: &std::path::Path) -> Result<(LiveSet, bool), String> {
 /// Keep the theme and screen types referenced from the binary docs.
 #[allow(dead_code)]
 fn _types(_: ThemeKind, _: Screen) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_take_records_on_armed_routed_audio_tracks_only() {
+        let mut shell = Shell::new(ThemeKind::Dark);
+        let dir = std::env::temp_dir().join("able-ton-commit-take-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let samples = vec![0.25f32; 22_050];
+        // Nothing armed: no clip, a hint.
+        let msg = commit_take(&mut shell, &samples, 0.0, &dir, 1);
+        assert!(msg.starts_with("nothing recorded"), "{msg}");
+        let audio = shell.set.add_track(ableton_model::TrackKind::Audio);
+        let midi = shell.set.add_track(ableton_model::TrackKind::Midi);
+        for id in [audio, midi] {
+            shell
+                .set
+                .set_track_flag(id, ableton_model::TrackFlag::Arm, true)
+                .unwrap();
+        }
+        shell.set.set_routing(audio, "Ext-In", "Master").unwrap();
+        let msg = commit_take(&mut shell, &samples, 2.0, &dir, 2);
+        assert_eq!(msg, "recorded 0.50 s into 1 clip(s)");
+        assert!(shell.dirty);
+        let tracks = &shell.set.state().tracks;
+        let clip = &tracks.iter().find(|t| t.id == audio).unwrap().clips[0];
+        assert_eq!(clip.start, 2.0);
+        assert!((clip.length - 0.5).abs() < 1e-9);
+        let src = clip.source.clone().unwrap();
+        assert!(std::path::Path::new(&src).exists());
+        assert!(tracks
+            .iter()
+            .find(|t| t.id == midi)
+            .unwrap()
+            .clips
+            .is_empty());
+        let _ = std::fs::remove_file(src);
+    }
+}
