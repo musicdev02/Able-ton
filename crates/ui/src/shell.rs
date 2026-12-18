@@ -23,12 +23,29 @@ pub enum FocusArea {
     Browser,
 }
 
+/// Open an `.ablt` Set, or import an `.als` read-only (the bool).
+pub fn open_set(path: &std::path::Path) -> Result<(LiveSet, bool), String> {
+    if ableton_model::als::is_als_path(path) {
+        let imported = ableton_model::als::open(path).map_err(|e| e.to_string())?;
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Imported");
+        return Ok((imported.to_set(name), true));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let set = LiveSet::from_json(&text).map_err(|e| e.to_string())?;
+    Ok((set, false))
+}
+
 /// What the floating text entry is editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextPurpose {
     RenameTrack,
     Tempo,
     LibraryTag,
+    OpenSet,
+    SaveSetAs,
 }
 
 /// An in-progress value entry (rename field or typed-in tempo).
@@ -520,6 +537,8 @@ impl Shell {
             TextPurpose::RenameTrack => "Rename Track",
             TextPurpose::Tempo => "Tempo (BPM)",
             TextPurpose::LibraryTag => "Add Tag",
+            TextPurpose::OpenSet => "Open Live Set (path)",
+            TextPurpose::SaveSetAs => "Save Live Set As (path)",
         };
         let mut submit = false;
         egui::Window::new(title)
@@ -582,7 +601,44 @@ impl Shell {
                     _ => self.info_text = "No library item selected for tagging.".to_string(),
                 }
             }
+            TextPurpose::OpenSet => {
+                let path = std::path::PathBuf::from(entry.buffer.trim());
+                match open_set(&path) {
+                    Ok((set, read_only)) => {
+                        self.replace_set(set, Some(path.clone()));
+                        self.status = format!(
+                            "opened {}{}",
+                            path.display(),
+                            if read_only { " · read-only" } else { "" }
+                        );
+                    }
+                    Err(err) => self.status = format!("cannot open: {err}"),
+                }
+            }
+            TextPurpose::SaveSetAs => {
+                let mut path = std::path::PathBuf::from(entry.buffer.trim());
+                if path.as_os_str().is_empty() {
+                    self.status = "Save As needs a file name.".to_string();
+                    return;
+                }
+                if path.extension().is_none() {
+                    path.set_extension("ablt");
+                }
+                self.set_path = Some(path);
+                self.status = self.save_set();
+            }
         }
+    }
+
+    /// Swap in another Set (New / Open), keeping the theme and the
+    /// Browser index; everything else starts fresh.
+    fn replace_set(&mut self, set: LiveSet, path: Option<std::path::PathBuf>) {
+        let mut fresh = Shell::new(self.theme.kind).with_set(set);
+        fresh.library_all = std::mem::take(&mut self.library_all);
+        fresh.library_query = std::mem::take(&mut self.library_query);
+        fresh.apply_library_filters();
+        fresh.set_path = path;
+        *self = fresh;
     }
 
     pub fn cancel_text_entry(&mut self) {
@@ -1025,15 +1081,31 @@ impl Shell {
             Action::SaveSet => self.status = self.save_set(),
             Action::ExportAudio => self.status = self.export_audio(),
             Action::ExportMidi => self.status = self.export_midi(),
-            Action::NewSet | Action::Quit if self.dirty && armed != Some(action) => {
+            Action::NewSet | Action::OpenSet | Action::Quit
+                if self.dirty && armed != Some(action) =>
+            {
                 self.discard_armed = Some(action);
                 self.status =
                     "Unsaved changes: press again to discard them, or Ctrl+S to save.".to_string();
             }
             Action::NewSet => {
-                let theme = self.theme.kind;
-                *self = Shell::new(theme);
+                self.replace_set(LiveSet::new(), None);
                 self.status = "new Live Set".to_string();
+            }
+            Action::OpenSet => {
+                let dir = self
+                    .set_path
+                    .as_ref()
+                    .and_then(|p| p.parent())
+                    .map(|p| p.display().to_string())
+                    .filter(|d| !d.is_empty())
+                    .map(|d| format!("{d}/"))
+                    .unwrap_or_default();
+                self.begin_text_entry(TextPurpose::OpenSet, dir);
+            }
+            Action::SaveSetAs => {
+                let current = self.save_path().display().to_string();
+                self.begin_text_entry(TextPurpose::SaveSetAs, current);
             }
             Action::Quit => self.quit_requested = true,
             Action::ToggleMetronome => self.metronome = !self.metronome,
@@ -3831,6 +3903,50 @@ mod tests {
         assert!(!d.quit_requested);
         d.apply(Action::Quit);
         assert!(d.quit_requested);
+    }
+
+    #[test]
+    fn save_as_then_open_round_trips_and_keeps_the_library() {
+        let dir = std::env::temp_dir().join("able-ton-open-save-as-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.apply(Action::AddMidiTrack);
+        s.apply(Action::SaveSetAs);
+        assert_eq!(
+            s.text_entry.as_ref().unwrap().purpose,
+            TextPurpose::SaveSetAs
+        );
+        s.text_entry.as_mut().unwrap().buffer = dir.join("Mine").display().to_string();
+        s.submit_text_entry();
+        let file = dir.join("Mine.ablt");
+        assert_eq!(s.status, format!("saved {}", file.display()));
+        let saved = s.set.state().clone();
+        s.library_all = vec![ableton_model::library::Item {
+            name: "Kick".to_string(),
+            path: dir.join("Kick.wav"),
+            kind: ableton_model::library::ItemKind::Audio,
+            bytes: 0,
+            pack: None,
+            tags: Vec::new(),
+        }];
+        s.apply(Action::NewSet);
+        assert_ne!(s.set.state(), &saved);
+        assert_eq!(s.library_all.len(), 1);
+        s.apply(Action::OpenSet);
+        assert_eq!(s.text_entry.as_ref().unwrap().buffer, "");
+        s.text_entry.as_mut().unwrap().buffer = file.display().to_string();
+        s.submit_text_entry();
+        assert_eq!(s.status, format!("opened {}", file.display()));
+        assert_eq!(s.set.state(), &saved);
+        assert_eq!(s.set_path.as_deref(), Some(file.as_path()));
+        assert_eq!(s.library_all.len(), 1);
+        // A bad path reports and keeps the Set.
+        s.apply(Action::OpenSet);
+        s.text_entry.as_mut().unwrap().buffer = dir.join("none.ablt").display().to_string();
+        s.submit_text_entry();
+        assert!(s.status.starts_with("cannot open"), "{}", s.status);
+        assert_eq!(s.set.state(), &saved);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -95,6 +95,10 @@ pub enum Action {
     ExportAudio,
     /// File > Export MIDI File: the selected MIDI clip to a `.mid`.
     ExportMidi,
+    /// File > Open Live Set: prompts for a path.
+    OpenSet,
+    /// File > Save Live Set As: prompts for a path.
+    SaveSetAs,
     /// File > New Live Set (asks once when there are unsaved changes).
     NewSet,
     /// File > Quit Live (asks once when there are unsaved changes).
@@ -172,6 +176,8 @@ impl Action {
             ExportAudio => c::SET_EXPORT,
             ExportMidi => c::MIDI_EXPORT,
             NewSet => c::SET_NEW,
+            OpenSet => c::SET_LOAD,
+            SaveSetAs => c::SET_SAVE_AS,
             Quit => c::APP_QUIT,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
@@ -266,6 +272,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::G => Some(GroupSelected),
             Key::S => Some(SaveSet),
             Key::N => Some(NewSet),
+            Key::O => Some(OpenSet),
             Key::Q => Some(Quit),
             _ => None,
         };
@@ -277,6 +284,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::M => Some(InsertMidiClip),
             Key::R => Some(ExportAudio),
             Key::E => Some(ExportMidi),
+            Key::S => Some(SaveSetAs),
             _ => None,
         };
     }
@@ -337,6 +345,11 @@ mod tests {
     fn track_and_undo_keys_map() {
         assert_eq!(action_for(Key::S, Modifiers::CTRL), Some(Action::SaveSet));
         assert_eq!(action_for(Key::N, Modifiers::CTRL), Some(Action::NewSet));
+        assert_eq!(action_for(Key::O, Modifiers::CTRL), Some(Action::OpenSet));
+        assert_eq!(
+            action_for(Key::S, Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::SaveSetAs)
+        );
         assert_eq!(action_for(Key::Q, Modifiers::CTRL), Some(Action::Quit));
         assert_eq!(
             action_for(Key::E, Modifiers::CTRL | Modifiers::SHIFT),
@@ -447,6 +460,8 @@ mod tests {
             Action::ExportAudio,
             Action::ExportMidi,
             Action::NewSet,
+            Action::OpenSet,
+            Action::SaveSetAs,
             Action::Quit,
             Action::AddAudioTrack,
             Action::AddMidiTrack,

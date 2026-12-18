@@ -84,6 +84,7 @@ pub mod id {
     pub const SET_SAVE: &str = "set.save";
     pub const SET_LOAD: &str = "set.load";
     pub const SET_NEW: &str = "set.new";
+    pub const SET_SAVE_AS: &str = "set.save_as";
     pub const APP_QUIT: &str = "app.quit";
 }
 
@@ -121,6 +122,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: id::SET_LOAD,
         label: "Open Live Set",
         shortcut: "Ctrl O",
+        section: "File",
+        scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::SET_SAVE_AS,
+        label: "Save Live Set As",
+        shortcut: "Ctrl Shift S",
         section: "File",
         scope: Scope::File,
     },
@@ -1376,6 +1384,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
         id::SET_SAVE
         | id::SET_LOAD
         | id::SET_NEW
+        | id::SET_SAVE_AS
         | id::APP_QUIT
         | id::SET_EXPORT
         | id::MIDI_IMPORT
