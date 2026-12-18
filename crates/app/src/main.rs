@@ -13,6 +13,72 @@ struct App {
     shell: Shell,
     shot: Option<screenshot::Shot>,
     frames: u32,
+    audio: Playback,
+}
+
+/// Sound for the transport: when Play starts, the Set renders offline on a
+/// worker thread and the take streams to the output device from the
+/// transport's current frame. Edits made while playing are heard after the
+/// next Play.
+#[derive(Default)]
+struct Playback {
+    player: Option<ableton_audio::device::Player>,
+    take: Option<std::sync::Arc<ableton_audio::Mixdown>>,
+    pending: Option<std::sync::mpsc::Receiver<ableton_audio::Mixdown>>,
+    was_playing: bool,
+    last_pos: u64,
+}
+
+impl Playback {
+    fn tick(&mut self, shell: &Shell) {
+        let Some(player) = &self.player else { return };
+        let pos = shell.transport.position;
+        match (self.was_playing, shell.playing) {
+            (false, true) => {
+                let set = shell.set.clone();
+                let from = pos as f64 / ableton_audio::SAMPLE_RATE as f64;
+                let end = set
+                    .state()
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .map(|c| c.start + c.length)
+                    .fold(from + 1.0, f64::max)
+                    .min(from + 600.0);
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(ableton_audio::render_set(
+                        &set,
+                        end,
+                        ableton_audio::SAMPLE_RATE,
+                    ));
+                });
+                self.pending = Some(rx);
+            }
+            (true, false) => {
+                player.stop();
+                self.take = None;
+                self.pending = None;
+            }
+            _ => {}
+        }
+        if let Some(rx) = &self.pending {
+            if let Ok(mix) = rx.try_recv() {
+                let take = std::sync::Arc::new(mix);
+                player.play(take.clone(), pos);
+                self.take = Some(take);
+                self.pending = None;
+            }
+        }
+        // Loop wrap or Return to Start moved the clock back: seek.
+        if let Some(take) = &self.take {
+            if shell.playing && pos < self.last_pos {
+                player.play(take.clone(), pos);
+            }
+        }
+        self.was_playing = shell.playing;
+        self.last_pos = pos;
+    }
 }
 
 impl App {
@@ -48,15 +114,27 @@ impl App {
             shell.library_query = args.library_query.clone();
             shell = shell.with_library(items);
         }
-        let audio = match ableton_audio::device::probe() {
-            Ok(info) => format!("audio: {} {} Hz", info.name, info.sample_rate),
-            Err(_) => "no audio device".to_string(),
+        // Screenshot and a11y runs stay silent.
+        let mut audio = Playback::default();
+        let label = if args.screenshot.is_some() || args.a11y {
+            "audio off".to_string()
+        } else {
+            match ableton_audio::device::Player::open() {
+                Ok(player) => {
+                    let label =
+                        format!("audio: {} {} Hz", player.info.name, player.info.sample_rate);
+                    audio.player = Some(player);
+                    label
+                }
+                Err(_) => "no audio device".to_string(),
+            }
         };
-        shell.status = format!("{} · {audio}", shell.status);
+        shell.status = format!("{} · {label}", shell.status);
         Self {
             shell,
             shot: args.screenshot.clone().map(screenshot::Shot::new),
             frames: 0,
+            audio,
         }
     }
 }
@@ -64,6 +142,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shell.ui(ctx);
+        self.audio.tick(&self.shell);
         self.frames += 1;
 
         if let Some(shot) = &mut self.shot {

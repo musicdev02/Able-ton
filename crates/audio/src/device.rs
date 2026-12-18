@@ -37,14 +37,56 @@ pub fn probe() -> Result<DeviceInfo, String> {
     })
 }
 
-/// A running output stream that plays silence. The handle keeps the stream alive.
-pub struct Output {
+/// What the output callback reads: a rendered take and a read position in
+/// source frames. `None` take or `playing == false` outputs silence.
+#[derive(Default)]
+struct PlayState {
+    take: Option<Arc<crate::Mixdown>>,
+    pos: f64,
+    playing: bool,
+}
+
+/// Write interleaved frames from `take` into `out`, advancing `pos` by
+/// `step` source frames per device frame (linear interpolation, so a take
+/// at 44.1 kHz plays at the right pitch on a 48 kHz device). Channel 0 gets
+/// left, channel 1 right, extra channels silence; mono devices get the
+/// average. Past the end of the take is silence.
+fn fill_frames(take: &crate::Mixdown, pos: &mut f64, step: f64, out: &mut [f32], channels: usize) {
+    let frames = take.frames();
+    for frame in out.chunks_mut(channels.max(1)) {
+        let i = *pos as usize;
+        let (l, r) = if i + 1 < frames {
+            let t = (*pos - i as f64) as f32;
+            (
+                take.left[i] + (take.left[i + 1] - take.left[i]) * t,
+                take.right[i] + (take.right[i + 1] - take.right[i]) * t,
+            )
+        } else if i < frames {
+            (take.left[i], take.right[i])
+        } else {
+            (0.0, 0.0)
+        };
+        frame.fill(0.0);
+        if frame.len() == 1 {
+            frame[0] = 0.5 * (l + r);
+        } else {
+            frame[0] = l;
+            frame[1] = r;
+        }
+        *pos += step;
+    }
+}
+
+/// A running output stream that plays rendered takes. Silent until
+/// [`Player::play`]; the handle keeps the stream alive.
+pub struct Player {
     _stream: cpal::Stream,
+    state: Arc<Mutex<PlayState>>,
     pub info: DeviceInfo,
 }
 
-impl Output {
-    /// Open the default output and start a silent stream.
+impl Player {
+    /// Open the default output device and start a silent stream.
     pub fn open() -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host
@@ -57,42 +99,112 @@ impl Output {
             .default_output_config()
             .map_err(|err| format!("no output config: {err}"))?;
         let sample_rate = supported.sample_rate().0;
-        let channels = supported.channels();
+        let channels = supported.channels() as usize;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
+        let state = Arc::new(Mutex::new(PlayState::default()));
+        // Render into f32 scratch, then convert per format.
+        fn render(state: &Mutex<PlayState>, out: &mut [f32], channels: usize, rate: u32) {
+            out.fill(0.0);
+            let Ok(mut s) = state.try_lock() else {
+                return; // the UI is swapping takes; one silent block
+            };
+            if !s.playing {
+                return;
+            }
+            let Some(take) = s.take.clone() else { return };
+            let step = take.sample_rate as f64 / rate as f64;
+            fill_frames(&take, &mut s.pos, step, out, channels);
+        }
+        let err = |e: cpal::StreamError| eprintln!("audio: output stream error: {e}");
         let stream = match format {
-            cpal::SampleFormat::F32 => device.build_output_stream(
-                &config,
-                move |data: &mut [f32], _| data.fill(0.0),
-                |err| eprintln!("audio: stream error: {err}"),
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_output_stream(
-                &config,
-                move |data: &mut [i16], _| data.fill(0),
-                |err| eprintln!("audio: stream error: {err}"),
-                None,
-            ),
-            cpal::SampleFormat::U16 => device.build_output_stream(
-                &config,
-                move |data: &mut [u16], _| data.fill(u16::MAX / 2),
-                |err| eprintln!("audio: stream error: {err}"),
-                None,
-            ),
+            cpal::SampleFormat::F32 => {
+                let state = state.clone();
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                        render(&state, data, channels, sample_rate)
+                    },
+                    err,
+                    None,
+                )
+            }
+            cpal::SampleFormat::I16 => {
+                let state = state.clone();
+                let mut scratch = Vec::new();
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                        scratch.resize(data.len(), 0.0);
+                        render(&state, &mut scratch, channels, sample_rate);
+                        for (d, s) in data.iter_mut().zip(&scratch) {
+                            *d = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                        }
+                    },
+                    err,
+                    None,
+                )
+            }
+            cpal::SampleFormat::U16 => {
+                let state = state.clone();
+                let mut scratch = Vec::new();
+                device.build_output_stream(
+                    &config,
+                    move |data: &mut [u16], _: &cpal::OutputCallbackInfo| {
+                        scratch.resize(data.len(), 0.0);
+                        render(&state, &mut scratch, channels, sample_rate);
+                        for (d, s) in data.iter_mut().zip(&scratch) {
+                            *d = ((s.clamp(-1.0, 1.0) + 1.0) * 32767.5) as u16;
+                        }
+                    },
+                    err,
+                    None,
+                )
+            }
             other => return Err(format!("unsupported sample format: {other:?}")),
         }
-        .map_err(|err| format!("cannot open the output stream: {err}"))?;
+        .map_err(|e| format!("cannot open the output stream: {e}"))?;
         stream
             .play()
-            .map_err(|err| format!("cannot start the output stream: {err}"))?;
+            .map_err(|e| format!("cannot start the output stream: {e}"))?;
         Ok(Self {
             _stream: stream,
+            state,
             info: DeviceInfo {
                 name,
                 sample_rate,
-                channels,
+                channels: channels as u16,
             },
         })
+    }
+
+    fn with_state<R>(&self, f: impl FnOnce(&mut PlayState) -> R) -> R {
+        match self.state.lock() {
+            Ok(mut guard) => f(&mut guard),
+            Err(poisoned) => f(&mut poisoned.into_inner()),
+        }
+    }
+
+    /// Play `take` from `start_frame` (in the take's own sample rate).
+    pub fn play(&self, take: Arc<crate::Mixdown>, start_frame: u64) {
+        self.with_state(|s| {
+            s.take = Some(take);
+            s.pos = start_frame as f64;
+            s.playing = true;
+        });
+    }
+
+    /// Stop output; the take is dropped.
+    pub fn stop(&self) {
+        self.with_state(|s| {
+            s.playing = false;
+            s.take = None;
+        });
+    }
+
+    /// Whether a take is playing.
+    pub fn is_playing(&self) -> bool {
+        self.with_state(|s| s.playing && s.take.is_some())
     }
 }
 
@@ -295,6 +407,51 @@ mod tests {
         buf.push_mono(&[9.0]);
         buf.clear();
         assert!(buf.is_empty());
+    }
+
+    fn take(left: Vec<f32>, right: Vec<f32>) -> crate::Mixdown {
+        crate::Mixdown {
+            sample_rate: 44_100,
+            left,
+            right,
+        }
+    }
+
+    #[test]
+    fn fill_frames_routes_stereo_pads_and_silences_past_end() {
+        let t = take(vec![0.1, 0.2, 0.3], vec![-0.1, -0.2, -0.3]);
+        let mut pos = 1.0;
+        let mut out = [9.0f32; 12]; // 4 frames x 3 channels
+        fill_frames(&t, &mut pos, 1.0, &mut out, 3);
+        assert_eq!(&out[0..3], &[0.2, -0.2, 0.0]);
+        assert_eq!(&out[3..6], &[0.3, -0.3, 0.0]);
+        assert_eq!(&out[6..12], &[0.0; 6]);
+        assert_eq!(pos, 5.0);
+    }
+
+    #[test]
+    fn fill_frames_interpolates_rate_steps_and_downmixes_mono() {
+        let t = take(vec![0.0, 1.0, 0.0], vec![0.0, 1.0, 0.0]);
+        let mut pos = 0.0;
+        let mut out = [0.0f32; 3];
+        // 44.1 kHz take on an 88.2 kHz device: half-frame steps.
+        fill_frames(&t, &mut pos, 0.5, &mut out, 1);
+        assert_eq!(out, [0.0, 0.5, 1.0]);
+        assert_eq!(pos, 1.5);
+    }
+
+    #[test]
+    fn player_opens_or_explains_and_plays_then_stops() {
+        match Player::open() {
+            Ok(player) => {
+                assert!(!player.is_playing());
+                player.play(Arc::new(take(vec![0.0; 64], vec![0.0; 64])), 0);
+                assert!(player.is_playing());
+                player.stop();
+                assert!(!player.is_playing());
+            }
+            Err(reason) => assert!(!reason.is_empty()),
+        }
     }
 
     #[test]
