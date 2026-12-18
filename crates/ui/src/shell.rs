@@ -61,6 +61,10 @@ pub struct Shell {
     pub set: LiveSet,
     /// The file the Set was opened from or last saved to.
     pub set_path: Option<std::path::PathBuf>,
+    /// Set by File > Quit Live; the app closes the window when it sees it.
+    pub quit_requested: bool,
+    /// New/Quit pressed once with unsaved changes; a second press discards.
+    discard_armed: Option<Action>,
     pub library: Vec<ableton_model::library::Item>,
     pub library_all: Vec<ableton_model::library::Item>,
     pub library_query: String,
@@ -112,6 +116,8 @@ impl Shell {
             last_command: None,
             set: LiveSet::new(),
             set_path: None,
+            quit_requested: false,
+            discard_armed: None,
             library: Vec::new(),
             library_all: Vec::new(),
             library_query: String::new(),
@@ -298,6 +304,54 @@ impl Shell {
         let mix = ableton_audio::render_set(&self.set, length, ableton_audio::SAMPLE_RATE);
         match ableton_audio::write_wav(&path, &mix) {
             Ok(()) => format!("exported {length:.2} s to {}", path.display()),
+            Err(err) => format!("cannot export {}: {err}", path.display()),
+        }
+    }
+
+    /// File > Export MIDI File: the selected MIDI clip, with the Set's
+    /// tempo and signature maps, to `<Set>-<clip>.mid` beside the Set.
+    pub fn export_midi(&mut self) -> String {
+        let clip = self.selected.and_then(|(t, s)| {
+            self.set
+                .state()
+                .tracks
+                .get(t as usize)
+                .and_then(|track| track.clips.get(s as usize))
+        });
+        let Some(clip) = clip.filter(|c| c.kind == ClipKind::Midi) else {
+            return "Export MIDI File needs a selected MIDI clip.".to_string();
+        };
+        let state = self.set.state();
+        let tempo: Vec<(f64, f64)> = state.tempo_points.iter().map(|p| (p.beat, p.bpm)).collect();
+        let signature: Vec<(f64, (u8, u8))> = state
+            .signature_points
+            .iter()
+            .map(|p| (p.beat, p.signature))
+            .collect();
+        let bytes = ableton_midi::write_with_maps(
+            &clip.notes,
+            state.tempo,
+            state.signature,
+            &tempo,
+            &signature,
+        );
+        let base = self.save_path();
+        let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("Set");
+        let name: String = clip
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = base.with_file_name(format!("{stem}-{}.mid", name.trim()));
+        let count = clip.notes.len();
+        match std::fs::write(&path, bytes) {
+            Ok(()) => format!("exported {count} notes to {}", path.display()),
             Err(err) => format!("cannot export {}: {err}", path.display()),
         }
     }
@@ -938,6 +992,7 @@ impl Shell {
     /// Apply one action. This is the only place that changes view state from a command.
     pub fn apply(&mut self, action: Action) {
         self.last_command = Some(action.id());
+        let armed = self.discard_armed.take();
         match action {
             Action::ToggleView => {
                 self.screen = match self.screen {
@@ -969,6 +1024,18 @@ impl Shell {
             Action::ToggleRecord => self.recording = !self.recording,
             Action::SaveSet => self.status = self.save_set(),
             Action::ExportAudio => self.status = self.export_audio(),
+            Action::ExportMidi => self.status = self.export_midi(),
+            Action::NewSet | Action::Quit if self.dirty && armed != Some(action) => {
+                self.discard_armed = Some(action);
+                self.status =
+                    "Unsaved changes: press again to discard them, or Ctrl+S to save.".to_string();
+            }
+            Action::NewSet => {
+                let theme = self.theme.kind;
+                *self = Shell::new(theme);
+                self.status = "new Live Set".to_string();
+            }
+            Action::Quit => self.quit_requested = true,
             Action::ToggleMetronome => self.metronome = !self.metronome,
             Action::OpenSettings => {
                 self.settings_open = true;
@@ -3737,6 +3804,68 @@ fn separator(p: &Painter, x: f32, bar: Rect, color: Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_and_quit_ask_once_when_dirty() {
+        let mut s = Shell::new(ThemeKind::Light);
+        s.apply(Action::AddAudioTrack);
+        s.dirty = true;
+        let tracks = s.set.state().tracks.len();
+        s.apply(Action::NewSet);
+        assert!(s.status.starts_with("Unsaved changes"));
+        assert_eq!(s.set.state().tracks.len(), tracks);
+        // Another action disarms; the next New asks again.
+        s.apply(Action::ToggleMixer);
+        s.apply(Action::NewSet);
+        assert_eq!(s.set.state().tracks.len(), tracks);
+        s.apply(Action::NewSet);
+        assert_eq!(s.status, "new Live Set");
+        assert_eq!(s.theme.kind, ThemeKind::Light);
+        assert_eq!(s.set.state(), LiveSet::new().state());
+        // Clean Set quits at once; dirty needs a second press.
+        s.apply(Action::Quit);
+        assert!(s.quit_requested);
+        let mut d = Shell::new(ThemeKind::Dark);
+        d.dirty = true;
+        d.apply(Action::Quit);
+        assert!(!d.quit_requested);
+        d.apply(Action::Quit);
+        assert!(d.quit_requested);
+    }
+
+    #[test]
+    fn export_midi_writes_the_selected_midi_clip() {
+        let dir = std::env::temp_dir().join("able-ton-export-midi-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(ThemeKind::Dark);
+        s.set_path = Some(dir.join("Song.ablt"));
+        s.apply(Action::ExportMidi);
+        assert_eq!(s.status, "Export MIDI File needs a selected MIDI clip.");
+        let track = s.set.add_track(ableton_model::TrackKind::Midi);
+        let clip = s.set.add_clip(track, "Riff", 4.0).unwrap();
+        let note = ableton_model::Note {
+            pitch: 60,
+            start: 0.0,
+            duration: 1.0,
+            velocity: 100,
+        };
+        s.set.add_note(clip, note).unwrap();
+        let t = s
+            .set
+            .state()
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .unwrap();
+        s.selected = Some((t as u16, 0));
+        s.apply(Action::ExportMidi);
+        let mid = dir.join("Song-Riff.mid");
+        assert_eq!(s.status, format!("exported 1 notes to {}", mid.display()));
+        let notes = ableton_midi::read(&std::fs::read(&mid).unwrap()).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].pitch, 60);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn save_and_export_write_beside_the_set() {

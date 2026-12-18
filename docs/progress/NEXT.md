@@ -2,7 +2,7 @@
 
 Ordered. Take the top item. Never leave this list empty.
 
-1. File menu follow-up: New Live Set, Open Live Set, Save As and Quit need a file dialog (catalog §43.3); Export MIDI File (`Ctrl Shift E`) from the selected clip.
+1. File menu follow-up: Open Live Set (`Ctrl O`) and Save Live Set As (`Ctrl Shift S`) need a file dialog (catalog §43.3); New, Save, Quit and both exports have shipped.
 2. M4 follow-up: block-based realtime engine so edits are heard without a full re-render (today an edit while playing re-renders the whole take in the background); verify `device::Player` on a machine with a sound card.
 3. M5 follow-up: remaining Suite instruments and effects from `docs/live12/devices.md` §1/§2 (Operator, Wavetable, Analog, Sampler, Amp, Corpus and the rest), plus more Drum Synth engines (row 3).
 4. M12 remainder: generated core-library content (row 19), Phaser-Flanger panel (row 29), step playback-rate multipliers (row 1), groove tools.

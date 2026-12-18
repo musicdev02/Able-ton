@@ -260,6 +260,9 @@ impl eframe::App for App {
         self.shell.ui(ctx);
         self.recorder.tick(&mut self.shell);
         self.audio.tick(&self.shell);
+        if self.shell.quit_requested {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.frames += 1;
 
         if let Some(shot) = &mut self.shot {

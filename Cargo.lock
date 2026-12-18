@@ -138,6 +138,7 @@ dependencies = [
  "ableton-audio",
  "ableton-commands",
  "ableton-devices",
+ "ableton-midi",
  "ableton-model",
  "ableton-theme",
  "egui",

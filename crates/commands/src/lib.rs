@@ -83,6 +83,8 @@ pub mod id {
     pub const VIEW_SETTINGS: &str = "view.settings";
     pub const SET_SAVE: &str = "set.save";
     pub const SET_LOAD: &str = "set.load";
+    pub const SET_NEW: &str = "set.new";
+    pub const APP_QUIT: &str = "app.quit";
 }
 
 /// Where a command acts.
@@ -119,6 +121,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         id: id::SET_LOAD,
         label: "Open Live Set",
         shortcut: "Ctrl O",
+        section: "File",
+        scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::SET_NEW,
+        label: "New Live Set",
+        shortcut: "Ctrl N",
+        section: "File",
+        scope: Scope::File,
+    },
+    CommandSpec {
+        id: id::APP_QUIT,
+        label: "Quit Live",
+        shortcut: "Ctrl Q",
         section: "File",
         scope: Scope::File,
     },
@@ -1357,9 +1373,13 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.edit(|s| s.name = name);
             note("set renamed".to_string())
         }
-        id::SET_SAVE | id::SET_LOAD | id::SET_EXPORT | id::MIDI_IMPORT | id::MIDI_EXPORT => {
-            Err(format!("{command} is handled by the file layer"))
-        }
+        id::SET_SAVE
+        | id::SET_LOAD
+        | id::SET_NEW
+        | id::APP_QUIT
+        | id::SET_EXPORT
+        | id::MIDI_IMPORT
+        | id::MIDI_EXPORT => Err(format!("{command} is handled by the file layer")),
         id::VIEW_SESSION
         | id::VIEW_ARRANGEMENT
         | id::VIEW_CLIP

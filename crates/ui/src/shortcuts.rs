@@ -93,6 +93,12 @@ pub enum Action {
     SaveSet,
     /// File > Export Audio/Video: render the Set to a WAV next to it.
     ExportAudio,
+    /// File > Export MIDI File: the selected MIDI clip to a `.mid`.
+    ExportMidi,
+    /// File > New Live Set (asks once when there are unsaved changes).
+    NewSet,
+    /// File > Quit Live (asks once when there are unsaved changes).
+    Quit,
     CycleLibraryTag,
     ToggleFilterView,
     ToggleTagEditor,
@@ -164,6 +170,9 @@ impl Action {
             SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
             SaveSet => c::SET_SAVE,
             ExportAudio => c::SET_EXPORT,
+            ExportMidi => c::MIDI_EXPORT,
+            NewSet => c::SET_NEW,
+            Quit => c::APP_QUIT,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -256,6 +265,8 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::L => Some(ToggleLoop),
             Key::G => Some(GroupSelected),
             Key::S => Some(SaveSet),
+            Key::N => Some(NewSet),
+            Key::Q => Some(Quit),
             _ => None,
         };
     }
@@ -265,6 +276,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::G => Some(UngroupSelected),
             Key::M => Some(InsertMidiClip),
             Key::R => Some(ExportAudio),
+            Key::E => Some(ExportMidi),
             _ => None,
         };
     }
@@ -324,6 +336,12 @@ mod tests {
     #[test]
     fn track_and_undo_keys_map() {
         assert_eq!(action_for(Key::S, Modifiers::CTRL), Some(Action::SaveSet));
+        assert_eq!(action_for(Key::N, Modifiers::CTRL), Some(Action::NewSet));
+        assert_eq!(action_for(Key::Q, Modifiers::CTRL), Some(Action::Quit));
+        assert_eq!(
+            action_for(Key::E, Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::ExportMidi)
+        );
         assert_eq!(
             action_for(Key::R, Modifiers::CTRL | Modifiers::SHIFT),
             Some(Action::ExportAudio)
@@ -427,6 +445,9 @@ mod tests {
             Action::LaunchSelected,
             Action::SaveSet,
             Action::ExportAudio,
+            Action::ExportMidi,
+            Action::NewSet,
+            Action::Quit,
             Action::AddAudioTrack,
             Action::AddMidiTrack,
             Action::AddReturnTrack,
