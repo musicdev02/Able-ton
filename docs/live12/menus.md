@@ -21,6 +21,13 @@ manual and is marked `inferred` until confirmed.
 
 | Command | Menu | Shortcut (Win) | Evidence | Tag |
 |---|---|---|---|---|
+| New Live Set | File | `Ctrl` `N` | §43.3 | documented |
+| Open Live Set | File | `Ctrl` `O` | §43.3 | documented |
+| Save Live Set | File | `Ctrl` `S` | §43.3 | documented |
+| Save Live Set As | File | `Ctrl` `Shift` `S` | §43.3 | documented |
+| Export Audio/Video | File | `Ctrl` `Shift` `R` | §43.3 | documented |
+| Export MIDI File | File | `Ctrl` `Shift` `E` | §43.3 | documented |
+| Quit Live | File | `Ctrl` `Q` | §43.3 | documented |
 | Undo | Edit | `Ctrl` `Z` | §42.5 | documented |
 | Redo | Edit | `Ctrl` `Y` | §42.5 | documented |
 | Cut / Copy / Paste | Edit | `Ctrl` `X` / `C` / `V` | §42.5 | documented |

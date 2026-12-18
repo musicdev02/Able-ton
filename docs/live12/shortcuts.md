@@ -45,6 +45,22 @@
 | Move Focus to the Selected Clip Panel | `Alt` `8` | `Option` `8` |
 | Move Focus to the Clip Panels | `Alt` `Shift` `P` | `Option` `Shift` `P` |
 
+## 43.3 Working with Sets and the Program
+
+Read 2026-12-18 from the same page, which now numbers this chapter 43 (the rows above were catalogued
+when it was 42).
+
+| Action | Windows | Mac |
+|---|---|---|
+| New Live Set | `Ctrl` `N` | `Cmd` `N` |
+| Open Live Set | `Ctrl` `O` | `Cmd` `O` |
+| Save Live Set | `Ctrl` `S` | `Cmd` `S` |
+| Save Live Set As | `Ctrl` `Shift` `S` | `Cmd` `Shift` `S` |
+| Quit Live | `Ctrl` `Q` | `Cmd` `Q` |
+| Hide Live | — | `Cmd` `H` |
+| Export Audio/Video | `Ctrl` `Shift` `R` | `Cmd` `Shift` `R` |
+| Export MIDI File | `Ctrl` `Shift` `E` | `Cmd` `Shift` `E` |
+
 ## 42.5 Editing
 
 | Action | Windows | Mac |
