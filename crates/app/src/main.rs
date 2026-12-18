@@ -18,50 +18,63 @@ struct App {
 
 /// Sound for the transport: when Play starts, the Set renders offline on a
 /// worker thread and the take streams to the output device from the
-/// transport's current frame. Edits made while playing are heard after the
-/// next Play.
+/// transport's current frame. An edit while playing renders a fresh take
+/// (one render in flight at a time); the old take plays until it lands.
 #[derive(Default)]
 struct Playback {
     player: Option<ableton_audio::device::Player>,
     take: Option<std::sync::Arc<ableton_audio::Mixdown>>,
     pending: Option<std::sync::mpsc::Receiver<ableton_audio::Mixdown>>,
+    /// The Set state of the pending or playing take.
+    rendered: Option<ableton_model::SetState>,
     was_playing: bool,
     last_pos: u64,
 }
 
 impl Playback {
+    fn render(&mut self, shell: &Shell) {
+        let set = shell.set.clone();
+        let from = shell.transport.position as f64 / ableton_audio::SAMPLE_RATE as f64;
+        let end = set
+            .state()
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .map(|c| c.start + c.length)
+            .fold(from + 1.0, f64::max)
+            .min(from + 600.0);
+        self.rendered = Some(set.state().clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(ableton_audio::render_set(
+                &set,
+                end,
+                ableton_audio::SAMPLE_RATE,
+            ));
+        });
+        self.pending = Some(rx);
+    }
+
     fn tick(&mut self, shell: &Shell) {
-        let Some(player) = &self.player else { return };
-        let pos = shell.transport.position;
-        match (self.was_playing, shell.playing) {
-            (false, true) => {
-                let set = shell.set.clone();
-                let from = pos as f64 / ableton_audio::SAMPLE_RATE as f64;
-                let end = set
-                    .state()
-                    .tracks
-                    .iter()
-                    .flat_map(|t| t.clips.iter())
-                    .map(|c| c.start + c.length)
-                    .fold(from + 1.0, f64::max)
-                    .min(from + 600.0);
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(ableton_audio::render_set(
-                        &set,
-                        end,
-                        ableton_audio::SAMPLE_RATE,
-                    ));
-                });
-                self.pending = Some(rx);
-            }
-            (true, false) => {
-                player.stop();
-                self.take = None;
-                self.pending = None;
-            }
-            _ => {}
+        if self.player.is_none() {
+            return;
         }
+        let pos = shell.transport.position;
+        if self.was_playing && !shell.playing {
+            if let Some(player) = &self.player {
+                player.stop();
+            }
+            self.take = None;
+            self.pending = None;
+            self.rendered = None;
+        }
+        if shell.playing
+            && self.pending.is_none()
+            && self.rendered.as_ref() != Some(shell.set.state())
+        {
+            self.render(shell);
+        }
+        let Some(player) = &self.player else { return };
         if let Some(rx) = &self.pending {
             if let Ok(mix) = rx.try_recv() {
                 let take = std::sync::Arc::new(mix);
