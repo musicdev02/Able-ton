@@ -433,7 +433,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: id::MIDI_EXPORT,
         label: "Export MIDI File",
-        shortcut: "",
+        shortcut: "Ctrl Shift E",
         section: "File",
         scope: Scope::File,
     },
@@ -446,8 +446,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: id::SET_EXPORT,
-        label: "Export Audio",
-        shortcut: "Ctrl Shift E",
+        label: "Export Audio/Video",
+        shortcut: "Ctrl Shift R",
         section: "File",
         scope: Scope::File,
     },

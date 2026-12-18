@@ -198,6 +198,7 @@ impl App {
             match open_set(path) {
                 Ok((set, read_only)) => {
                     shell = shell.with_set(set);
+                    shell.set_path = Some(path.clone());
                     shell.status = format!(
                         "{} · {} tracks · {}{}",
                         shell.set.state().name,

@@ -89,6 +89,10 @@ pub enum Action {
         output: bool,
     },
     CycleLibraryPack,
+    /// File > Save Live Set: write the Set to its file.
+    SaveSet,
+    /// File > Export Audio/Video: render the Set to a WAV next to it.
+    ExportAudio,
     CycleLibraryTag,
     ToggleFilterView,
     ToggleTagEditor,
@@ -158,6 +162,8 @@ impl Action {
                 c::VIEW_BROWSER
             }
             SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
+            SaveSet => c::SET_SAVE,
+            ExportAudio => c::SET_EXPORT,
             LoadLibraryItem(_) => c::DEVICE_ADD,
         }
     }
@@ -249,6 +255,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::R => Some(BeginRename),
             Key::L => Some(ToggleLoop),
             Key::G => Some(GroupSelected),
+            Key::S => Some(SaveSet),
             _ => None,
         };
     }
@@ -257,6 +264,7 @@ pub fn action_for(key: Key, mods: Modifiers) -> Option<Action> {
             Key::T => Some(AddMidiTrack),
             Key::G => Some(UngroupSelected),
             Key::M => Some(InsertMidiClip),
+            Key::R => Some(ExportAudio),
             _ => None,
         };
     }
@@ -315,6 +323,11 @@ mod tests {
 
     #[test]
     fn track_and_undo_keys_map() {
+        assert_eq!(action_for(Key::S, Modifiers::CTRL), Some(Action::SaveSet));
+        assert_eq!(
+            action_for(Key::R, Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Action::ExportAudio)
+        );
         assert_eq!(
             action_for(Key::T, Modifiers::CTRL),
             Some(Action::AddAudioTrack)
@@ -412,6 +425,8 @@ mod tests {
             Action::SelectSlot { track: 0, scene: 0 },
             Action::SelectTrack(0),
             Action::LaunchSelected,
+            Action::SaveSet,
+            Action::ExportAudio,
             Action::AddAudioTrack,
             Action::AddMidiTrack,
             Action::AddReturnTrack,

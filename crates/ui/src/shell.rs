@@ -59,6 +59,8 @@ pub struct Shell {
     pub status: String,
     pub last_command: Option<&'static str>,
     pub set: LiveSet,
+    /// The file the Set was opened from or last saved to.
+    pub set_path: Option<std::path::PathBuf>,
     pub library: Vec<ableton_model::library::Item>,
     pub library_all: Vec<ableton_model::library::Item>,
     pub library_query: String,
@@ -109,6 +111,7 @@ impl Shell {
             status: "Able-ton 0.1.0 · 1 track · no audio engine yet".to_string(),
             last_command: None,
             set: LiveSet::new(),
+            set_path: None,
             library: Vec::new(),
             library_all: Vec::new(),
             library_query: String::new(),
@@ -233,6 +236,70 @@ impl Shell {
             .into_iter()
             .cloned()
             .collect();
+    }
+
+    /// Where Save writes: the open file, an `.ablt` beside an imported
+    /// read-only `.als`, or `<Set name>.ablt` in the working directory.
+    fn save_path(&self) -> std::path::PathBuf {
+        match &self.set_path {
+            Some(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("als")) => {
+                p.with_extension("ablt")
+            }
+            Some(p) => p.clone(),
+            None => {
+                let name: String = self
+                    .set
+                    .state()
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_alphanumeric() || c == ' ' || c == '-' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let name = if name.trim().is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    name
+                };
+                std::path::PathBuf::from(format!("{}.ablt", name.trim()))
+            }
+        }
+    }
+
+    /// File > Save Live Set. Returns the status line.
+    pub fn save_set(&mut self) -> String {
+        let path = self.save_path();
+        match std::fs::write(&path, self.set.to_json()) {
+            Ok(()) => {
+                self.dirty = false;
+                self.set_path = Some(path.clone());
+                format!("saved {}", path.display())
+            }
+            Err(err) => format!("cannot save {}: {err}", path.display()),
+        }
+    }
+
+    /// File > Export Audio/Video: render the whole Set (to the end of its
+    /// last clip, at least one second) to a WAV beside the Set file.
+    pub fn export_audio(&mut self) -> String {
+        let path = self.save_path().with_extension("wav");
+        let length = self
+            .set
+            .state()
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .map(|c| c.start + c.length)
+            .fold(1.0f64, f64::max);
+        let mix = ableton_audio::render_set(&self.set, length, ableton_audio::SAMPLE_RATE);
+        match ableton_audio::write_wav(&path, &mix) {
+            Ok(()) => format!("exported {length:.2} s to {}", path.display()),
+            Err(err) => format!("cannot export {}: {err}", path.display()),
+        }
     }
 
     /// Advance the transport clock by `dt` seconds when playing.
@@ -900,6 +967,8 @@ impl Shell {
                 self.transport.playing = self.playing;
             }
             Action::ToggleRecord => self.recording = !self.recording,
+            Action::SaveSet => self.status = self.save_set(),
+            Action::ExportAudio => self.status = self.export_audio(),
             Action::ToggleMetronome => self.metronome = !self.metronome,
             Action::OpenSettings => {
                 self.settings_open = true;
@@ -3668,6 +3737,29 @@ fn separator(p: &Painter, x: f32, bar: Rect, color: Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_and_export_write_beside_the_set() {
+        let dir = std::env::temp_dir().join("able-ton-save-export-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Shell::new(ThemeKind::Dark);
+        // An imported .als saves as an .ablt beside it.
+        s.set_path = Some(dir.join("Song.als"));
+        s.dirty = true;
+        s.apply(Action::SaveSet);
+        let saved = dir.join("Song.ablt");
+        assert_eq!(s.status, format!("saved {}", saved.display()));
+        assert!(!s.dirty);
+        assert_eq!(s.set_path.as_deref(), Some(saved.as_path()));
+        let back = LiveSet::from_json(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+        assert_eq!(back.state(), s.set.state());
+        s.apply(Action::ExportAudio);
+        let wav = dir.join("Song.wav");
+        assert!(s.status.starts_with("exported 1.00 s"), "{}", s.status);
+        assert_eq!(ableton_audio::read_wav(&wav).unwrap().frames(), 44_100);
+        assert_eq!(s.last_command, Some(ableton_commands::id::SET_EXPORT));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn shell_starts_with_dark_theme_and_session_view() {
