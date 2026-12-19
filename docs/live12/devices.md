@@ -16,7 +16,7 @@ manual's description of each control.
 | 2 | Collision | v2: one modal resonator (six partials) struck by a mallet — Type Beam/Marimba/String/Membrane/Plate/Pipe/Tube (our textbook ratio tables), Decay, Material, Inharm, Stiffness, Hit (Position), Tune, Fine ±50 ct, Volume; two-value Sets keep the v1 pluck; Noise exciter, second resonator and Structure, Brightness/Opening/Radius/listening points, LFOs, MIDI/MPE are gaps | §1g (facts; most ranges not stated) | documented |
 | 3 | Drift | v2: Osc 1 with seven waves (Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle as our own shapes), fixed sine sub, white Noise, one-pole low-pass Cutoff, Drift (per-note ±25 ct and ±3 st cutoff), Transpose ±48 st, Volume; Osc 2 choice, resonance/Type II/HP, envelopes, LFO, Mod slots and voice modes are gaps | §1f (facts; most ranges not stated) | documented |
 | 4 | Drum Rack | stub | not started | documented |
-| 5 | Electric | stub | not started | documented |
+| 5 | Electric | stub | §1h (facts; most ranges not stated) | documented |
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
@@ -24,7 +24,7 @@ manual's description of each control.
 | 10 | Operator | v2: 2-op FM (Mod Ratio, Mod Index, Volume) plus Feedback, Transpose, Tone, carrier Wave sine/saw/square/triangle; 4 oscillators, 11 algorithms, envelopes, LFO, filter are gaps | §1c (facts; most ranges not stated) | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
-| 13 | Tension | stub | not started | documented |
+| 13 | Tension | stub | §1i (facts; most ranges not stated) | documented |
 | 14 | Wavetable | v2: one harmonic-morph oscillator (Position, Volume) plus Transpose, Sub Gain and Sub Octave (1–2 down), Classic unison (1–8 voices, ±50 ct at full Amount); second oscillator, oscillator effects, filters and routing, envelopes, LFOs, matrix and other unison modes are gaps | §1d (facts; most ranges not stated) | documented |
 
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
@@ -143,6 +143,34 @@ recorded as `not stated`.
 | LFOs | Two; sine, square, triangle, saw up, saw down, stepped and smooth noise; Offset, Retrigger, two destinations with amounts, Rate in Hz or synced, Amount; LFOs can modulate each other | §32.2.5 | documented (ranges `not stated`) |
 | MIDI/MPE | Pitch bend, mod wheel, pressure and slide each to two destinations with amounts; Key and Vel sliders on mallet, noise, resonator and LFO parameters | §32.2.6 | documented |
 | Global | Voices, Retrig. (reuse a sounding voice), Structure 1 > 2 (serial: resonator 1 summed to mono into resonator 2) or 1 + 2 (parallel), Volume | §32.2.6.1 | documented |
+
+## 1h. Electric catalog (manual §32.5, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference. Ranges the text omits are `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Physical model of an electric piano: a hammer strikes a fork (tine plus tone bar) read by a magnetic pickup; sections Hammer, Fork, Damper/Pickup, Global | §32.5 | documented |
+| Hammer | Stiffness (hardness, Vel/Key), Noise with Pitch, Decay and Key, Force Amount (Vel/Key) | §32.5 | documented (ranges `not stated`) |
+| Fork | Tine Color (harmonic balance), Tine Decay, Tine Key level; Tone as the secondary resonance; Release for tine and tone | §32.5 | documented |
+| Pickup | Symmetry, Distance, type R (electro-dynamic) or W (electro-static), Input, Output, Key on output | §32.5 | documented |
+| Damper | Tone (stiffness), Level (damper noise), Att/Rel -100 (attack only) .. 100 (release only) | §32.5 | documented |
+| Global | Volume, Voices, Semi, Detune (cent steps, up to ±50), Stretch (0% equal temperament), Pitch Bend range, Note PB range | §32.5 | documented |
+
+## 1i. Tension catalog (manual §32.12, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference. Ranges the text omits are `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Physical string model: exciter, damper, string, vibrato, termination, pickup and body on the String tab; filter, MPE, keyboard, portamento, unison and volume on the Filter/Global tab; all but String and Keyboard can be switched off | §32.12 | documented |
+| Exciter | Bow (Force, Friction), Hammer and Hammer (bouncing) (Mass, Stiffness), Plectrum (Protrusion, Stiffness); shared Velocity, Position (0% at the termination, 50% mid-string), Damping, Fix. Pos | §32.12 | documented (ranges `not stated`) |
+| Damper | Mass, Stiffness, Velocity (Gated only), Position, Damping, with Key modulation | §32.12 | documented |
+| String | Decay with key scaling, Ratio (0% same decay at onset and release), Inharm, Damping with key scaling | §32.12 | documented |
+| Vibrato and termination | Vibrato Delay, Attack, Rate, Amount, mod-wheel depth, Error; termination Finger Mass, Finger Stiff, Fret Stiff | §32.12 | documented |
+| Pickup and body | Pickup Position (low brighter and thinner, high fuller); Body Type, Size XS–XL (larger is lower), Decay, Str/Body balance, Low Cut, High Cut, Volume | §32.12 | documented (body type list `not stated`) |
+| Filter | 2nd/4th-order low-pass, band-pass, notch, high-pass, formant; Freq, Res; LFO/Env/Key modulation; ADSR filter envelope; LFO with sine, triangle, rectangle and two random shapes | §32.12 | documented |
+| Keyboard and voices | Octave, Semi, Detune up to ±50 cents, Voices, Stretch, Error, Priority High/Low/Last; Portamento Time, Legato, Prop.; Unison 2 or 4 voices with Detune and Delay; MPE Pressure/Slide routes | §32.12 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
