@@ -255,6 +255,10 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
     // LFO to filter cutoff, ±4 octaves at 100% (filter must be on).
     p("LFO to Filter", "%", 0.0, 100.0, 0.0),
+    // Filter envelope: attack/decay sweep of the cutoff by Amount octaves.
+    p("F.Env Attack", "ms", 0.0, 20000.0, 0.0),
+    p("F.Env Decay", "ms", 0.0, 20000.0, 300.0),
+    p("F.Env Amount", "oct", -8.0, 8.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
@@ -296,6 +300,10 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
     // LFO to filter cutoff, ±4 octaves at 100% (filter must be on).
     p("LFO to Filter", "%", 0.0, 100.0, 0.0),
+    // Filter envelope: attack/decay sweep of the cutoff by Amount octaves.
+    p("F.Env Attack", "ms", 0.0, 20000.0, 0.0),
+    p("F.Env Decay", "ms", 0.0, 20000.0, 300.0),
+    p("F.Env Amount", "oct", -8.0, 8.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

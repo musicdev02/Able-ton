@@ -486,3 +486,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred third full gate with synth LFO | xtask ci exit 0: 340 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 LFO to filter cutoff for Analog and Sampler (appended LFO to Filter, ±4 octaves); 0 bit-identical. Catalog: §1e Filters (cutoff modulation from LFO), §1l Modulation. | LFO test extended | devices.md rows 1, 11 |
 | 2026-12-19 | implementer | Two hundred fourth full gate with LFO filter sweep | xtask ci exit 0: 340 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 filter envelope for Analog and Sampler: appended F.Env Attack/Decay/Amount (octaves), combined with the LFO sweep in `mod_cutoff`; Amount 0 bit-identical. Catalog §1e Filters/Envelopes, §1l Envelopes (filter envelope). | LFO test extended | devices.md rows 1, 11 |
+| 2026-12-19 | implementer | Two hundred fifth full gate with filter envelopes | xtask ci exit 0: 340 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

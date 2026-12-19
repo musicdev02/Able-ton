@@ -835,6 +835,8 @@ enum Voice {
         adsr: [f32; 4],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
         lfo: [f32; 3],
+        /// Filter envelope: attack and decay in seconds, amount in octaves.
+        fenv: [f32; 3],
     },
     Looplet {
         heads: usize,
@@ -901,6 +903,8 @@ enum Voice {
         adsr: [f32; 4],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
         lfo: [f32; 3],
+        /// Filter envelope: attack and decay in seconds, amount in octaves.
+        fenv: [f32; 3],
     },
     Pluck {
         feedback: f32,
@@ -1136,6 +1140,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             steep: value(11) > 0.5,
             adsr: adsr_at(device, 12),
             lfo: lfo_at(device, 16),
+            fenv: fenv_at(device, 19),
         }),
         "looplet" => Some(Voice::Looplet {
             heads: (value(0).round() as usize).clamp(1, 4),
@@ -1225,6 +1230,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             noise: value(11).clamp(0.0, 100.0) / 100.0,
             adsr: adsr_at(device, 12),
             lfo: lfo_at(device, 16),
+            fenv: fenv_at(device, 19),
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
@@ -1455,10 +1461,27 @@ fn lfo_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 3] {
     [rate, amount(1), amount(2)]
 }
 
-/// Cutoff swept by the LFO: ±4 octaves at full filter depth.
-fn lfo_cutoff(cutoff: f32, lfo: [f32; 3], t: f64) -> f64 {
-    let sweep = 4.0 * lfo[2] as f64 * (TAU * lfo[0] as f64 * t).sin();
-    (cutoff as f64 * sweep.exp2()).max(20.0)
+/// Filter envelope params (ms, ms, octaves) appended at `base`; absent
+/// is a zero amount.
+fn fenv_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 3] {
+    let v = |i: usize, d: f32| device.values.get(base + i).copied().unwrap_or(d);
+    [
+        v(0, 0.0).clamp(0.0, 20_000.0) / 1000.0,
+        v(1, 300.0).clamp(0.0, 20_000.0) / 1000.0,
+        v(2, 0.0).clamp(-8.0, 8.0),
+    ]
+}
+
+/// Cutoff swept by the LFO (±4 octaves at full filter depth) and the
+/// filter envelope (attack to Amount octaves, then decay back).
+fn mod_cutoff(cutoff: f32, lfo: [f32; 3], fenv: [f32; 3], t: f64) -> f64 {
+    let lfo_oct = 4.0 * lfo[2] as f64 * (TAU * lfo[0] as f64 * t).sin();
+    let env_oct = if fenv[2] == 0.0 {
+        0.0
+    } else {
+        fenv[2] as f64 * amp_adsr([fenv[0], fenv[1], 0.0, 0.0], t, f64::INFINITY) as f64
+    };
+    (cutoff as f64 * (lfo_oct + env_oct).exp2()).max(20.0)
 }
 
 /// Tremolo gain at `t` seconds: starts at full level and dips by `depth`.
@@ -3106,6 +3129,7 @@ fn render_notes(
                     res,
                     steep,
                     lfo,
+                    fenv,
                     ..
                 } if loaded.is_some() => match loaded {
                     None => 0.0,
@@ -3156,7 +3180,7 @@ fn render_notes(
                                 let [lp, bp, hp] = svf_tick(
                                     stage,
                                     v,
-                                    lfo_cutoff(cutoff, lfo, i as f64 / sr),
+                                    mod_cutoff(cutoff, lfo, fenv, i as f64 / sr),
                                     res as f64,
                                     sr,
                                 );
@@ -3378,6 +3402,7 @@ fn render_notes(
                     osc2,
                     noise,
                     lfo,
+                    fenv,
                     ..
                 } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
@@ -3433,7 +3458,7 @@ fn render_notes(
                     }
                     if cutoff < 18_000.0 {
                         // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
-                        let swept = lfo_cutoff(cutoff, lfo, i as f64 / sr);
+                        let swept = mod_cutoff(cutoff, lfo, fenv, i as f64 / sr);
                         v = svf_tick(&mut an_svf, v, swept, reso as f64, sr)[0];
                     }
                     v as f32 * amp * env
@@ -6152,7 +6177,7 @@ mod tests {
             set.add_note(clip, note).unwrap();
             let mut state = default_state(id).unwrap();
             let filtered = matches!(id, "analog" | "sampler");
-            let base = state.values.len() - if filtered { 3 } else { 2 };
+            let base = if filtered { 16 } else { state.values.len() - 2 };
             match amount {
                 Some(a) => {
                     state.values[base] = 2.0;
@@ -6188,9 +6213,8 @@ mod tests {
             set.add_note(clip, note).unwrap();
             let mut state = default_state("analog").unwrap();
             state.values[5] = 500.0;
-            let n = state.values.len();
-            state.values[n - 3] = 2.0;
-            state.values[n - 1] = depth;
+            state.values[16] = 2.0;
+            state.values[18] = depth;
             set.add_device(track, state).unwrap();
             render_set(&set, 0.5, 44_100).left
         };
@@ -6201,6 +6225,32 @@ mod tests {
         assert!(top > 20.0 * bottom, "sweep top {top} vs bottom {bottom}");
         let still = sweep(0.0);
         assert!((bright(&still[4_410..6_615]) / bright(&still[15_435..17_640]) - 1.0).abs() < 0.3);
+        // Filter envelope: +5 octaves decaying over 100 ms opens the
+        // 500 Hz low-pass at the start only.
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "N", 4.0).unwrap();
+        let note = Note {
+            pitch: 45,
+            start: 0.0,
+            duration: 2.0,
+            velocity: 127,
+        };
+        set.add_note(clip, note).unwrap();
+        let mut state = default_state("analog").unwrap();
+        state.values[5] = 500.0;
+        state.values[20] = 100.0;
+        state.values[21] = 5.0;
+        set.add_device(track, state).unwrap();
+        let env = render_set(&set, 0.5, 44_100).left;
+        let early = bright(&env[441..2_646]);
+        let late = bright(&env[15_435..17_640]);
+        assert!(early > 10.0 * late, "f.env early {early} vs late {late}");
+        let settled = bright(&still[15_435..17_640]);
+        assert!(
+            (late / settled - 1.0).abs() < 0.05,
+            "settled {late} vs {settled}"
+        );
     }
 
     #[test]
