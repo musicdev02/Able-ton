@@ -211,6 +211,11 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
     // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
     p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
+    // Oscillator envelopes, decay only (0 holds): B, C and D level fall
+    // to silence over this time (§32.9; full ADSR per oscillator is a gap).
+    p("Osc B Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Osc C Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Osc D Decay", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[

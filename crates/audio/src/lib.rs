@@ -863,6 +863,8 @@ enum Voice {
         algorithm: u8,
         /// Oscillators C and D: ratio and level 0..1 each.
         osc_cd: [f32; 4],
+        /// Decay times (s) of B, C and D; 0 holds the level.
+        op_decay: [f32; 3],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -1183,6 +1185,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 value(15).clamp(0.0, 100.0) / 100.0,
             ],
             lfo: lfo_at(device, 16, 18),
+            op_decay: [19, 20, 21].map(|k| value(k).clamp(0.0, 20_000.0) / 1000.0),
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -3306,6 +3309,7 @@ fn render_notes(
                     wave,
                     algorithm,
                     osc_cd,
+                    op_decay,
                     ..
                 } => {
                     // FM: carrier A's phase modulated by B (ratio x freq,
@@ -3329,8 +3333,19 @@ fn render_notes(
                             _ => carrier.sin(),
                         }
                     };
+                    // Oscillator envelopes: each modulator's level falls
+                    // linearly to silence over its decay time.
+                    let t = i as f64 / sr;
+                    let fall = |d: f32| {
+                        if d > 0.0 {
+                            (1.0 - t / d as f64).max(0.0)
+                        } else {
+                            1.0
+                        }
+                    };
                     let [rc, lc, rd, ld] = osc_cd.map(|v| v as f64);
-                    let (index, fb) = (index as f64, feedback as f64);
+                    let (lc, ld) = (lc * fall(op_decay[1]), ld * fall(op_decay[2]));
+                    let (index, fb) = (index as f64 * fall(op_decay[0]), feedback as f64);
                     let raw = match algorithm {
                         // D -> C -> B -> A stack; D carries the feedback.
                         1 => {
@@ -6764,6 +6779,15 @@ mod tests {
         }
         // The D -> C -> B -> A stack is brighter than B -> A alone.
         assert!(bright(&outs[1]) > bright(&plain));
+        // Oscillator envelope: B decaying over 100 ms leaves a bright FM
+        // attack and a plain sine after it; 0 holds (the defaults).
+        assert_eq!(build(&[], Some(19)), plain);
+        let bell = build(&[(19, 100.0)], None);
+        let sine = build(&[(1, 0.0)], None);
+        let (b0, s0) = (bright(&bell[441..2_646]), bright(&sine[441..2_646]));
+        assert!(b0 > 1.4 * s0, "bell {b0} vs sine {s0}");
+        let tail = &bell[8_820..13_230];
+        assert!((bright(tail) / bright(&sine[8_820..13_230]) - 1.0).abs() < 0.02);
     }
 
     #[test]
