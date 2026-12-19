@@ -14,7 +14,7 @@ manual's description of each control.
 |---|---|---|---|---|
 | 1 | Analog | v2: one oscillator (Wave sine/saw/rectangle, Detune, Volume) plus Pulse Width (100% square), Sub Level (sine or square one octave down), 12 dB low-pass Filter Freq/Reso (bypassed at 18 kHz); second oscillator, noise, second filter and filter types, amps, envelopes, LFOs, vibrato/unison/glide are gaps | §1e (facts; most ranges not stated) | documented |
 | 2 | Collision | stub | not started | documented |
-| 3 | Drift | stub | not started | documented |
+| 3 | Drift | stub | §1f (facts; most ranges not stated) | documented |
 | 4 | Drum Rack | stub | not started | documented |
 | 5 | Electric | stub | not started | documented |
 | 6 | External Instrument | stub | not started | documented |
@@ -106,6 +106,25 @@ are recorded as `not stated`.
 | LFOs | Two; Rate in Hz or synced; Wave sine, triangle, rectangle, stepped and smooth noise; Width for triangle/rectangle (50% symmetric); Delay, Attack, Retrig, Offset | §32.1 | documented |
 | Global | Volume; Vibrato with Rate, Delay, Attack, Error, Amt < MW; Unison with Detune and 2 or 4 voices plus Delay; Glide with Time, Legato, Const/Prop mode; four Quick Routing presets; keyboard Octave, Semi, Detune (up to 50 cents), PB Range, Stretch (0% equal temperament), Error, Voices, Priority High/Low/Last | §32.1 | documented |
 | MPE | Pressure and Slide each to two destinations with amounts; per-note pitch bend range | §32.1 | documented |
+
+## 1f. Drift catalog (manual §32.3, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference (§32.3.1–32.3.7). Ranges the text omits are
+recorded as `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | MPE-capable subtractive synth: oscillators, filter, envelopes, LFO, Mod and global sections | §32.3 | documented |
+| Oscillator 1 | Waveforms Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle; Oct; Shape (waveform-dependent, PWM-like) with a modulation source and amount -100..100% | §32.3 | documented |
+| Oscillator 2 | Waveforms Sine, Triangle, Saturated, Saw, Rectangle; Oct; Detune in semitones | §32.3 | documented (Detune range `not stated`) |
+| Pitch modulation | Two sources, each -100..100%, acting on both oscillators | §32.3 | documented |
+| Mixer and noise | On switches and Gain for Osc 1, Osc 2 and white noise (oscillator default -6.0 dB; above 0 dB drives the filter's second saturation stage); per-source filter bypass toggles; R oscillator retrigger | §32.3 | documented |
+| Filter | Low-pass Type I (12 dB/oct) or Type II (24 dB/oct); Freq, Res, HP (high-pass cutoff), Key tracking 0.00–1.00, two frequency modulation sources -100..100%, X/Y pad | §32.3 | documented (Freq/Res ranges `not stated`) |
+| Envelopes | Env 1 ADSR drives amplitude; Env 2 ADSR is a free modulation source or a Cycling envelope with Tilt, Hold and Rate/Ratio/Time/Sync timing | §32.3 | documented (ranges `not stated`) |
+| LFO | Timing Rate (Hz), Ratio, Time (ms) or Sync; nine shapes Sine, Triangle, Saw Up, Saw Down, Square, Sample & Hold, Wander, Linear Envelope, Exponential Envelope; Retrigger; Amount with its own modulation source | §32.3 | documented (rate range `not stated`) |
+| Mod section | Three source/destination pairs, -100..100%; sources Env 1, Env 2/Cyc, LFO, Key, Velocity, Modwheel, Pressure, Slide; destinations oscillator gains, Osc 1 Shape, Osc 2 Detune, noise gain, LP freq/res, HP freq, LFO rate, cycling envelope rate, main volume | §32.3 | documented |
+| Voice modes | Poly (one voice per note, up to 32 voices), Mono (four voices per note with Thickness for the extra three, Legato, Glide), Stereo (two voices panned, Spread), Unison (four detuned voices, Strength); Voices sets the maximum | §32.3 | documented |
+| Global | Drift (per-voice random pitch and cutoff offsets), Transpose -48..48 st, Volume, Vel > Vol, Note PB, PB Range | §32.3 | documented (Drift/Volume ranges `not stated`) |
 
 ## 2. Audio effects (named in chapter 29)
 
