@@ -780,6 +780,15 @@ enum Voice {
     Wavetable {
         position: f32,
         gain: f32,
+        /// Semitones.
+        transpose: f32,
+        /// Sub sine level, 0..1.
+        sub: f32,
+        /// Sub octaves down, 1 or 2.
+        sub_octave: u8,
+        /// Classic unison: voice count and detune amount 0..1.
+        unison: u8,
+        spread: f32,
     },
     Analog {
         wave: f32,
@@ -978,6 +987,11 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
             gain: db_gain(value(1)),
+            transpose: value(2).clamp(-48.0, 48.0),
+            sub: value(3).clamp(0.0, 100.0) / 100.0,
+            sub_octave: value(4).round().clamp(1.0, 2.0) as u8,
+            unison: value(5).round().clamp(1.0, 8.0) as u8,
+            spread: value(6).clamp(0.0, 100.0) / 100.0,
         }),
         "analog" => Some(Voice::Analog {
             wave: value(0).round().clamp(0.0, 2.0),
@@ -2781,17 +2795,44 @@ fn render_notes(
                     };
                     shaped * amp * env
                 }
-                Voice::Wavetable { position, .. } => {
+                Voice::Wavetable {
+                    position,
+                    transpose,
+                    sub,
+                    sub_octave,
+                    unison,
+                    spread,
+                    ..
+                } => {
                     // Harmonic morph: pure sine at 0, saw-like 1/k stack at 1.
+                    // Classic unison: copies detuned evenly across +-50
+                    // cents at full Amount, averaged.
                     let pos = position as f64;
-                    let mut sum = 0.0f64;
-                    let mut norm = 0.0f64;
-                    for k in 1..=8usize {
-                        let amp_k = (1.0 - pos) * if k == 1 { 1.0 } else { 0.0 } + pos / k as f64;
-                        sum += amp_k * (TAU * freq * k as f64 * i as f64 / sr).sin();
-                        norm += amp_k;
+                    let f = freq * 2f64.powf(transpose as f64 / 12.0);
+                    let t = i as f64 / sr;
+                    let voices = unison.max(1) as usize;
+                    let mut out = 0.0f64;
+                    for v in 0..voices {
+                        let cents = if voices > 1 {
+                            spread as f64 * 50.0 * (2.0 * v as f64 / (voices - 1) as f64 - 1.0)
+                        } else {
+                            0.0
+                        };
+                        let fv = f * 2f64.powf(cents / 1200.0);
+                        let mut sum = 0.0f64;
+                        let mut norm = 0.0f64;
+                        for k in 1..=8usize {
+                            let amp_k =
+                                (1.0 - pos) * if k == 1 { 1.0 } else { 0.0 } + pos / k as f64;
+                            sum += amp_k * (TAU * fv * k as f64 * t).sin();
+                            norm += amp_k;
+                        }
+                        out += sum / norm.max(1e-6);
                     }
-                    (sum / norm.max(1e-6)) as f32 * amp * env
+                    out /= voices as f64;
+                    let sub_f = f / 2f64.powi(sub_octave.max(1) as i32);
+                    out += sub as f64 * (TAU * sub_f * t).sin();
+                    out as f32 * amp * env
                 }
                 Voice::Analog { wave, detune, .. } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
@@ -4747,6 +4788,54 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn wavetable_v2_transpose_sub_and_unison() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], truncate: Option<usize>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("wavetable").unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            if let Some(n) = truncate {
+                state.values.truncate(n);
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        let sine = build(&[(0, 0.0)], None);
+        let up = build(&[(0, 0.0), (2, 12.0)], None);
+        let ratio = crossings(&up) as f32 / crossings(&sine) as f32;
+        assert!((ratio - 2.0).abs() < 0.05, "transpose ratio {ratio}");
+        // Sub one and two octaves down change the sound differently.
+        let sub1 = build(&[(0, 0.0), (3, 100.0)], None);
+        let sub2 = build(&[(0, 0.0), (3, 100.0), (4, 2.0)], None);
+        assert_ne!(sub1, sine);
+        assert_ne!(sub1, sub2);
+        // One unison voice ignores Amount; four detuned voices differ.
+        assert_eq!(build(&[(6, 100.0)], None), build(&[], None));
+        let wide = build(&[(5, 4.0), (6, 100.0)], None);
+        assert_ne!(wide, build(&[], None));
+        assert!(wide.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        // A Set saved with only Position and Volume plays like defaults.
+        assert_eq!(build(&[], Some(2)), build(&[], None));
     }
 
     #[test]

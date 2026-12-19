@@ -25,7 +25,7 @@ manual's description of each control.
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
 | 13 | Tension | stub | not started | documented |
-| 14 | Wavetable | stub | §1d (facts; most ranges not stated) | documented |
+| 14 | Wavetable | v2: one harmonic-morph oscillator (Position, Volume) plus Transpose, Sub Gain and Sub Octave (1–2 down), Classic unison (1–8 voices, ±50 ct at full Amount); second oscillator, oscillator effects, filters and routing, envelopes, LFOs, matrix and other unison modes are gaps | §1d (facts; most ranges not stated) | documented |
 
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
 plus the CV tools. The gap is recorded as unknown #5 below.

@@ -199,6 +199,12 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
     p("Position", "%", 0.0, 100.0, 25.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.13 names these; it gives no ranges, so ours are v1 choices.
+    p("Transpose", "st", -48.0, 48.0, 0.0),
+    p("Sub Gain", "%", 0.0, 100.0, 0.0),
+    p("Sub Octave", "", 1.0, 2.0, 1.0),
+    p("Unison Voices", "", 1.0, 8.0, 1.0),
+    p("Unison Amount", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const ANALOG_PARAMS: &[ParamSpec] = &[
