@@ -1797,12 +1797,8 @@ impl Shell {
                     r.detail.max,
                 );
                 let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
-                let mut x = body.left() + 10.0;
-                for (device_index, device) in track.devices.iter().enumerate() {
-                    let cell = Rect::from_min_size(
-                        Pos2::new(x, body.top() + 8.0),
-                        Vec2::new(170.0, body.height() - 16.0 - strip_h),
-                    );
+                let cells = device_cells(&track.devices, body, strip_h);
+                for ((device_index, device), cell) in track.devices.iter().enumerate().zip(cells) {
                     if let Some(spec) = ableton_devices::spec(&device.id) {
                         if device.id == "phaser" {
                             // Custom panel (row 29): knob hits for
@@ -1842,15 +1838,8 @@ impl Shell {
                                 });
                             }
                         } else {
-                            let mut py = cell.top() + 28.0;
                             for (param_index, _) in spec.params.iter().enumerate() {
-                                if py + 20.0 > cell.bottom() {
-                                    break;
-                                }
-                                let bar = Rect::from_min_size(
-                                    Pos2::new(cell.left() + 8.0, py + 12.0),
-                                    Vec2::new(cell.width() - 16.0, 3.0),
-                                );
+                                let bar = param_bar(cell, param_index);
                                 out.push(DragHit {
                                     rect: Rect::from_min_size(
                                         Pos2::new(bar.left(), bar.top() - 5.0),
@@ -1863,11 +1852,9 @@ impl Shell {
                                         param: param_index as u8,
                                     },
                                 });
-                                py += 22.0;
                             }
                         }
                     }
-                    x += 178.0;
                 }
             }
         }
@@ -2088,16 +2075,14 @@ impl Shell {
                     r.detail.max,
                 );
                 let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
-                let mut x = body.left() + 10.0;
-                for (index, _) in track.devices.iter().enumerate() {
+                for (index, rect) in device_cells(&track.devices, body, strip_h)
+                    .into_iter()
+                    .enumerate()
+                {
                     out.push(Hit {
-                        rect: Rect::from_min_size(
-                            Pos2::new(x, body.top() + 8.0),
-                            Vec2::new(170.0, body.height() - 16.0 - strip_h),
-                        ),
+                        rect,
                         action: Action::SelectDevice(index as u16),
                     });
-                    x += 178.0;
                 }
             }
         }
@@ -3375,12 +3360,8 @@ impl Shell {
                         c.text_dim,
                     );
                 } else {
-                    let mut x = body.left() + 10.0;
-                    for (device_index, device) in devices.iter().enumerate() {
-                        let cell = Rect::from_min_size(
-                            Pos2::new(x, body.top() + 8.0),
-                            Vec2::new(170.0, body.height() - 16.0 - strip_h),
-                        );
+                    let cells = device_cells(devices, body, strip_h);
+                    for ((device_index, device), cell) in devices.iter().enumerate().zip(cells) {
                         p.rect_filled(cell, 3.0, c.panel);
                         if self.selected_device == Some(device_index) {
                             p.rect_stroke(
@@ -3498,11 +3479,9 @@ impl Shell {
                                     );
                                 }
                             } else {
-                                let mut py = cell.top() + 28.0;
                                 for (index, param) in spec.params.iter().enumerate() {
-                                    if py + 20.0 > cell.bottom() {
-                                        break;
-                                    }
+                                    let bar = param_bar(cell, index);
+                                    let py = bar.top() - 12.0;
                                     let value =
                                         device.values.get(index).copied().unwrap_or(param.default);
                                     let span = param.max - param.min;
@@ -3512,15 +3491,11 @@ impl Shell {
                                         0.0
                                     };
                                     p.text(
-                                        Pos2::new(cell.left() + 8.0, py + 5.0),
+                                        Pos2::new(bar.left(), py + 5.0),
                                         Align2::LEFT_CENTER,
                                         param.name,
                                         FontId::proportional(m.font_small),
                                         c.text_dim,
-                                    );
-                                    let bar = Rect::from_min_size(
-                                        Pos2::new(cell.left() + 8.0, py + 12.0),
-                                        Vec2::new(cell.width() - 16.0, 3.0),
                                     );
                                     p.rect_filled(bar, 1.0, c.recessed);
                                     p.rect_filled(
@@ -3531,11 +3506,9 @@ impl Shell {
                                         1.0,
                                         c.accent,
                                     );
-                                    py += 22.0;
                                 }
                             }
                         }
-                        x += 178.0;
                     }
                 }
                 if !macros.is_empty() {
@@ -3681,6 +3654,49 @@ fn send_thumb_rect(bar: Rect, value: f32) -> Rect {
     Rect::from_min_size(
         Pos2::new(x, bar.top() - 2.0),
         Vec2::new(3.0, bar.height() + 4.0),
+    )
+}
+
+/// Rows of parameter sliders that fit one column of a device cell.
+fn param_rows(cell_height: f32) -> usize {
+    (((cell_height - 48.0) / 22.0).floor().max(0.0) as usize) + 1
+}
+
+/// Device cells left to right in the Device view: 170 px per column of
+/// parameters, so a device with more parameters than fit grows wider
+/// instead of hiding them. Shared by the painter and the hits.
+fn device_cells(devices: &[ableton_model::DeviceState], body: Rect, strip_h: f32) -> Vec<Rect> {
+    let height = body.height() - 16.0 - strip_h;
+    let rows = param_rows(height);
+    let mut x = body.left() + 10.0;
+    devices
+        .iter()
+        .map(|device| {
+            let params = match ableton_devices::spec(&device.id) {
+                Some(spec) if device.id != "phaser" => spec.params.len(),
+                _ => 0,
+            };
+            let columns = params.div_ceil(rows).max(1) as f32;
+            let cell = Rect::from_min_size(
+                Pos2::new(x, body.top() + 8.0),
+                Vec2::new(170.0 * columns + 8.0 * (columns - 1.0), height),
+            );
+            x = cell.right() + 8.0;
+            cell
+        })
+        .collect()
+}
+
+/// The slider bar of parameter `index` in a device cell (column-major).
+fn param_bar(cell: Rect, index: usize) -> Rect {
+    let rows = param_rows(cell.height());
+    let (column, row) = (index / rows, index % rows);
+    Rect::from_min_size(
+        Pos2::new(
+            cell.left() + 8.0 + column as f32 * 178.0,
+            cell.top() + 40.0 + row as f32 * 22.0,
+        ),
+        Vec2::new(154.0, 3.0),
     )
 }
 
@@ -4645,6 +4661,30 @@ mod tests {
                 ..
             }
         )));
+        // Every Sampler parameter gets a slider: the cell grows extra
+        // columns instead of cutting the list at the panel bottom, and the
+        // next device's cell starts after it.
+        s.set
+            .add_device(track, ableton_devices::default_state("sampler").unwrap())
+            .unwrap();
+        s.set
+            .add_device(track, ableton_devices::default_state("utility").unwrap())
+            .unwrap();
+        let count = ableton_devices::spec("sampler").unwrap().params.len();
+        let drags = s.drag_hits(&r);
+        let bars: Vec<Rect> = drags
+            .iter()
+            .filter(|d| matches!(d.kind, DragKind::DeviceParam { device: 1, .. }))
+            .map(|d| d.span)
+            .collect();
+        assert_eq!(bars.len(), count);
+        let cells = device_cells(&s.set.state().tracks[0].devices, r.detail, 0.0);
+        assert!(cells[1].width() > 170.0, "sampler cell widens");
+        assert!(cells[2].left() > cells[1].right());
+        let cell = cells[1];
+        assert!(bars.iter().all(|b| b.bottom() <= cell.bottom()
+            && b.left() >= cell.left()
+            && b.right() <= cell.right()));
     }
 
     #[test]
