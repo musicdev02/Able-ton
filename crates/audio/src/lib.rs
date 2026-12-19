@@ -924,6 +924,8 @@ enum Voice {
         filter2: [f32; 4],
         /// Noise color 0..1 (1 white) and sync ratio 0..1.
         color_sync: [f32; 2],
+        /// Filter 1 type (0 LP .. 4 formant) and F1/F2 balance 0..1.
+        type_balance: [f32; 2],
     },
     Pluck {
         feedback: f32,
@@ -1274,6 +1276,16 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                     .clamp(0.0, 100.0)
                     / 100.0,
                 value(28).clamp(0.0, 100.0) / 100.0,
+            ],
+            type_balance: [
+                value(30).round().clamp(0.0, 4.0),
+                device
+                    .values
+                    .get(31)
+                    .copied()
+                    .unwrap_or(50.0)
+                    .clamp(0.0, 100.0)
+                    / 100.0,
             ],
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
@@ -2997,6 +3009,7 @@ fn render_notes(
         let mut an_svf = [0.0f64; 2];
         let mut an_svf2 = [0.0f64; 2];
         let mut an_noise = 0.0f64;
+        let mut an_svf3 = [0.0f64; 2];
         // Sampler filter: two cascaded stages for 24 dB.
         let mut smp_svf = [[0.0f64; 2]; 2];
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
@@ -3520,6 +3533,7 @@ fn render_notes(
                     fenv,
                     filter2,
                     color_sync,
+                    type_balance,
                     ..
                 } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
@@ -3591,10 +3605,33 @@ fn render_notes(
                         v += noise as f64 * n;
                     }
                     let mix_in = v;
-                    if cutoff < 18_000.0 {
-                        // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
+                    let [type1, balance] = type_balance;
+                    if type1 == 4.0 {
+                        // Formant: two band-passes at the first two
+                        // formants of a vowel (textbook values), Reso
+                        // picking A, E, I, O or U.
+                        const VOWELS: [[f64; 2]; 5] = [
+                            [800.0, 1200.0],
+                            [400.0, 2000.0],
+                            [300.0, 2300.0],
+                            [450.0, 800.0],
+                            [325.0, 700.0],
+                        ];
+                        let [f1, f2] = VOWELS[(reso * 4.0).round() as usize];
+                        let a = svf_tick(&mut an_svf, v, f1, 0.8, sr)[1];
+                        let b = svf_tick(&mut an_svf3, v, f2, 0.8, sr)[1];
+                        v = a + 0.7 * b;
+                    } else if cutoff < 18_000.0 || type1 > 0.0 {
+                        // 12 dB/oct state-variable filter; Q from 0.5 (Reso
+                        // 0) to ~25; low-pass unless Filter 1 Type says so.
                         let swept = mod_cutoff(cutoff, lfo, fenv, i as f64 / sr);
-                        v = svf_tick(&mut an_svf, v, swept, reso as f64, sr)[0];
+                        let [lp, bp, hp] = svf_tick(&mut an_svf, v, swept, reso as f64, sr);
+                        v = match type1 as u8 {
+                            1 => hp,
+                            2 => bp,
+                            3 => lp + hp,
+                            _ => lp,
+                        };
                     }
                     let [kind2, cutoff2, reso2, parallel] = filter2;
                     if kind2 > 0.0 {
@@ -3610,7 +3647,8 @@ fn render_notes(
                             _ => lp + hp,
                         };
                         v = if parallel > 0.5 {
-                            0.5 * (v + out2)
+                            // Balance 50% is the even 0.5/0.5 sum.
+                            (1.0 - balance as f64) * v + balance as f64 * out2
                         } else {
                             out2
                         };
@@ -6884,6 +6922,17 @@ mod tests {
         let synced = build(&[(28, 60.0)], None);
         assert!(bright(&synced) > 1.5 * bright(&saw));
         assert_eq!(build(&[], Some(27)), saw);
+        assert_eq!(build(&[], Some(30)), saw);
+        // Filter 1 Type high-pass at 2 kHz thins the saw; formant vowels
+        // differ from each other.
+        let thin = build(&[(5, 2000.0), (30, 1.0)], None);
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        assert!(rms(&thin) < 0.5 * rms(&saw));
+        let vowel_a = build(&[(30, 4.0), (6, 0.0)], None);
+        let vowel_i = build(&[(30, 4.0), (6, 50.0)], None);
+        assert_ne!(vowel_a, vowel_i);
+        assert!(vowel_a.iter().chain(&vowel_i).all(|v| v.is_finite()));
+        assert!(rms(&vowel_a) > 0.001);
         assert!(noisy.iter().chain(&octave).all(|v| v.is_finite()));
     }
 

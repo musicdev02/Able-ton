@@ -303,6 +303,11 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
     // while the note is held; 0 is off.
     p("Env Loop", "", 0.0, 1.0, 0.0),
+    // Filter 1 Type: 0 low-pass (v1), 1 high-pass, 2 band-pass, 3 notch,
+    // 4 formant (Reso steps through the vowels A E I O U).
+    p("Filter 1 Type", "", 0.0, 4.0, 0.0),
+    // F1/F2 Balance in parallel routing: 0% only Filter 1, 100% only F2.
+    p("F1/F2 Balance", "%", 0.0, 100.0, 50.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[

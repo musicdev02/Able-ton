@@ -521,3 +521,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred twenty-first full gate with Fade Mode | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 amp Env Loop for Operator, Wavetable, Analog, Drift, Sampler (appended; Attack+Decay repeat while held via `env_level`). §1c Envelopes loop modes (Loop only; Beat/Sync/Trigger are gaps). | envelope test extended | devices.md rows 1, 3, 10, 11, 14 |
 | 2026-12-19 | implementer | Two hundred twenty-second full gate with Env Loop | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Analog Filter 1 Type (LP default, HP, BP, notch, formant via two band-passes at textbook vowel formants stepped by Reso) and F1/F2 Balance for parallel routing. §1e Filters row. | analog test extended | devices.md row 1 |
+| 2026-12-19 | implementer | Two hundred twenty-third full gate with Analog filter types | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
