@@ -865,6 +865,9 @@ enum Voice {
         osc_cd: [f32; 4],
         /// Decay times (s) of B, C and D; 0 holds the level.
         op_decay: [f32; 3],
+        /// Attack times (s) and sustain levels (0..1) of B, C and D.
+        op_attack: [f32; 3],
+        op_sustain: [f32; 3],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -1189,6 +1192,8 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             ],
             lfo: lfo_at(device, 16, 18),
             op_decay: [19, 20, 21].map(|k| value(k).clamp(0.0, 20_000.0) / 1000.0),
+            op_attack: [22, 23, 24].map(|k| value(k).clamp(0.0, 20_000.0) / 1000.0),
+            op_sustain: [25, 26, 27].map(|k| value(k).clamp(0.0, 100.0) / 100.0),
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -3325,6 +3330,8 @@ fn render_notes(
                     algorithm,
                     osc_cd,
                     op_decay,
+                    op_attack,
+                    op_sustain,
                     ..
                 } => {
                     // FM: carrier A's phase modulated by B (ratio x freq,
@@ -3351,16 +3358,19 @@ fn render_notes(
                     // Oscillator envelopes: each modulator's level falls
                     // linearly to silence over its decay time.
                     let t = i as f64 / sr;
-                    let fall = |d: f32| {
-                        if d > 0.0 {
-                            (1.0 - t / d as f64).max(0.0)
-                        } else {
+                    let fall = |k: usize| {
+                        let (a, d) = (op_attack[k], op_decay[k]);
+                        if a == 0.0 && d == 0.0 {
                             1.0
+                        } else {
+                            // Decay 0 holds full level after the attack.
+                            let s = if d == 0.0 { 1.0 } else { op_sustain[k] };
+                            amp_adsr([a, d, s, 0.0], t, f64::INFINITY) as f64
                         }
                     };
                     let [rc, lc, rd, ld] = osc_cd.map(|v| v as f64);
-                    let (lc, ld) = (lc * fall(op_decay[1]), ld * fall(op_decay[2]));
-                    let (index, fb) = (index as f64 * fall(op_decay[0]), feedback as f64);
+                    let (lc, ld) = (lc * fall(1), ld * fall(2));
+                    let (index, fb) = (index as f64 * fall(0), feedback as f64);
                     let raw = match algorithm {
                         // D -> C -> B -> A stack; D carries the feedback.
                         1 => {
@@ -6881,6 +6891,14 @@ mod tests {
         assert!(b0 > 1.4 * s0, "bell {b0} vs sine {s0}");
         let tail = &bell[8_820..13_230];
         assert!((bright(tail) / bright(&sine[8_820..13_230]) - 1.0).abs() < 0.02);
+        // Attack 200 ms: the FM brightness grows in instead (dull start);
+        // Sustain 100% keeps the modulator after its decay.
+        assert_eq!(build(&[], Some(22)), plain);
+        let swell = build(&[(22, 200.0)], None);
+        assert!(bright(&swell[441..2_646]) < bright(&plain[441..2_646]));
+        let held = build(&[(19, 50.0), (25, 100.0)], None);
+        let late = 8_820..13_230;
+        assert!((bright(&held[late.clone()]) / bright(&plain[late]) - 1.0).abs() < 0.02);
     }
 
     #[test]

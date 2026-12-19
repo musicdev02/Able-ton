@@ -216,6 +216,14 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Osc B Decay", "ms", 0.0, 20000.0, 0.0),
     p("Osc C Decay", "ms", 0.0, 20000.0, 0.0),
     p("Osc D Decay", "ms", 0.0, 20000.0, 0.0),
+    // Oscillator envelope Attack and Sustain for B, C, D (with Decay
+    // above): attack rises to full, decay falls to Sustain (default 0%).
+    p("Osc B Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Osc C Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Osc D Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Osc B Sustain", "%", 0.0, 100.0, 0.0),
+    p("Osc C Sustain", "%", 0.0, 100.0, 0.0),
+    p("Osc D Sustain", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
