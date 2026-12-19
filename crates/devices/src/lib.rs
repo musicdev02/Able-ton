@@ -344,6 +344,8 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     // Sample Select (§32.10.5.5): zones whose select range holds this
     // value can trigger; the default 0 matches zones with the full range.
     p("Sample Selector", "", 0.0, 127.0, 0.0),
+    // Zone fade curve (§32.10.5): 0 Lin, 1 Pow (squared, steeper).
+    p("Fade Mode", "", 0.0, 1.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

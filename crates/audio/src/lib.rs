@@ -361,7 +361,7 @@ fn render_clips_map(
     let sample = instrument_sample(track);
     let pads = drum_pads(track);
     let layers = rack_layers(track).or_else(|| sampler_zones(track));
-    let single = [(voice, None, sample, [0.0, 0.0])];
+    let single = [(voice, None, sample, [0.0, 0.0, 1.0])];
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -388,7 +388,7 @@ fn render_clips_map(
             // An Instrument Rack plays its chains in parallel, each on the
             // notes inside its zone; otherwise the track voice plays all.
             let layers = layers.as_deref().unwrap_or(&single);
-            for (voice, zone, sample, [fade_low, fade_high]) in layers {
+            for (voice, zone, sample, [fade_low, fade_high, curve]) in layers {
                 let mut notes = rest.clone();
                 if let Some(zone) = zone {
                     notes.notes.retain(|n| zone.contains(n.pitch, n.velocity));
@@ -396,7 +396,7 @@ fn render_clips_map(
                         let p = n.pitch as f32;
                         let below = (p - zone.keys[0] as f32 + 1.0) / (fade_low + 1.0);
                         let above = (zone.keys[1] as f32 - p + 1.0) / (fade_high + 1.0);
-                        let scale = below.min(above).min(1.0);
+                        let scale = below.min(above).min(1.0).powf(*curve);
                         n.velocity = ((n.velocity as f32 * scale).round() as u8).max(1);
                     }
                 }
@@ -4774,12 +4774,13 @@ fn drum_pads(track: &Track) -> Vec<DrumPad> {
 }
 
 /// One Instrument Rack chain: its voice, zone and loaded sample.
-/// The last item is the key fade width below and above the zone, in keys.
+/// The last item is the key fade width below and above the zone, in keys,
+/// and the fade curve exponent (1 Lin, 2 Pow).
 type Layer = (
     Voice,
     Option<ableton_model::Zone>,
     Option<Mixdown>,
-    [f32; 2],
+    [f32; 3],
 );
 
 /// The parallel chains of the track's first active Instrument Rack, when it
@@ -4801,7 +4802,7 @@ fn rack_layers(track: &Track) -> Option<Vec<Layer>> {
                 .source
                 .as_deref()
                 .and_then(|p| read_wav(Path::new(p)).ok());
-            Some((voice_from_device(c)?, c.zone, sample, [0.0, 0.0]))
+            Some((voice_from_device(c)?, c.zone, sample, [0.0, 0.0, 1.0]))
         })
         .collect();
     (layers.len() >= 2 || layers.iter().any(|l| l.1.is_some())).then_some(layers)
@@ -4820,6 +4821,11 @@ fn sampler_zones(track: &Track) -> Option<Vec<Layer>> {
     // Sample Select: a zone's `values` hold its select range (empty is
     // 0-127); only zones holding the selector can trigger.
     let selector = sampler.values.get(23).copied().unwrap_or(0.0).round();
+    let curve = if sampler.values.get(24).copied().unwrap_or(0.0) > 0.5 {
+        2.0
+    } else {
+        1.0
+    };
     let layers: Vec<Layer> = sampler
         .chain
         .iter()
@@ -4837,7 +4843,7 @@ fn sampler_zones(track: &Track) -> Option<Vec<Layer>> {
             }
             // Key fades (values 2 and 3): velocity scales down toward the edges.
             let fade = |i: usize| z.values.get(i).copied().unwrap_or(0.0).max(0.0);
-            Some((voice, z.zone, Some(sample), [fade(2), fade(3)]))
+            Some((voice, z.zone, Some(sample), [fade(2), fade(3), curve]))
         })
         .collect();
     Some(layers)
@@ -6089,6 +6095,11 @@ mod tests {
         let peak = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs()));
         let ratio = peak(&faded[2_205..6_615]) / peak(&mix[2_205..6_615]);
         assert!(ratio < 0.15, "fade ratio {ratio}");
+        // Pow mode squares the fade: far quieter at the same key.
+        set.set_device_param(track, 0, 24, 1.0).unwrap();
+        let squared = render_set(&set, 1.0, 44_100).left;
+        let pow_ratio = peak(&squared[2_205..6_615]) / peak(&mix[2_205..6_615]);
+        assert!(pow_ratio < 0.3 * ratio, "pow {pow_ratio} vs lin {ratio}");
         assert_eq!(crossings(&faded[2_205..6_615]), low);
         set.set_sampler_zone_fades(track, 0, [0, 0]).unwrap();
         // Sample Select: give the low zone the range 64-127; at the

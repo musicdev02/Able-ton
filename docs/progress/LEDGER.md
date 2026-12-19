@@ -517,3 +517,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred nineteenth full gate with Operator oscillator Release | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Analog Noise Color (one-pole low-pass on the noise) and Sync Ratio (hard sync to a hidden oscillator, up to 4x); defaults bit-identical. §1e Noise and Sub/Sync rows. | analog test extended | devices.md row 1 |
 | 2026-12-19 | implementer | Two hundred twentieth full gate with Analog Color and Sync | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Sampler Fade Mode Lin/Pow (appended; Pow squares the zone fade). §1l Zone editor (Lin/Pow toggle). | sampler zone test extended | devices.md row 11 |
+| 2026-12-19 | implementer | Two hundred twenty-first full gate with Fade Mode | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
