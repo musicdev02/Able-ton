@@ -2531,6 +2531,7 @@ fn render_notes(
             }
             Voice::Drum { gain } => (0.0, 1.0, gain),
             Voice::DrumSynth { gain, .. } => (0.0, 1.0, gain),
+            Voice::Sampler { gain, .. } if loaded.is_some() => (0.0, 1.0, gain),
             Voice::Sampler {
                 start, end, gain, ..
             } => {
@@ -2809,6 +2810,38 @@ fn render_notes(
                         }
                     }
                 }
+                Voice::Sampler {
+                    start,
+                    end,
+                    loop_start,
+                    ..
+                } if loaded.is_some() => match loaded {
+                    None => 0.0,
+                    Some(smp) => {
+                        // Sample from Start; past End it loops back to Loop
+                        // Start (a fraction of the Start..End window).
+                        let n = smp.frames() as f64;
+                        let first = n * start as f64 / 100.0;
+                        let last = (n * end as f64 / 100.0).min(n - 1.0).max(first + 1.0);
+                        let loop_from = first + (last - first) * (loop_start as f64 / 100.0);
+                        let rate = smp.sample_rate as f64 / sr
+                            * 2f64.powf((note.pitch as f64 - 60.0) / 12.0);
+                        let mut pos = first + i as f64 * rate;
+                        if pos >= last {
+                            let loop_len = (last - loop_from).max(1.0);
+                            pos = loop_from + (pos - last) % loop_len;
+                        }
+                        let k = (pos as usize).min(smp.frames().saturating_sub(2));
+                        if smp.frames() < 2 {
+                            0.0
+                        } else {
+                            let t = (pos - k as f64).clamp(0.0, 1.0) as f32;
+                            let l = smp.left[k] + (smp.left[k + 1] - smp.left[k]) * t;
+                            let r = smp.right[k] + (smp.right[k + 1] - smp.right[k]) * t;
+                            0.5 * (l + r) * amp * 5.0 * env
+                        }
+                    }
+                },
                 Voice::Sampler {
                     start,
                     end,
@@ -4091,13 +4124,13 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
     }
 }
 
-/// The sample loaded into the track's first Simpler or Impulse, if any
+/// The sample loaded into the track's first Simpler, Impulse or Sampler, if any
 /// (`DeviceState::source`); unreadable files play as if none were loaded.
 fn instrument_sample(track: &Track) -> Option<Mixdown> {
     let device = track
         .devices
         .iter()
-        .find(|d| !d.bypass && (d.id == "simpler" || d.id == "impulse"))?;
+        .find(|d| !d.bypass && matches!(d.id.as_str(), "simpler" | "impulse" | "sampler"))?;
     read_wav(Path::new(device.source.as_deref()?)).ok()
 }
 
@@ -5187,6 +5220,25 @@ mod tests {
         assert!(tail.iter().all(|v| v.abs() < 1e-6));
         let peak = c3.iter().fold(0.0f32, |a, v| a.max(v.abs()));
         assert!(peak > 0.3 && peak <= 0.5 * 1.0001, "peak {peak}");
+        // Sampler with End 10%: loops instead of stopping.
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let clip = set.add_clip(track, "N", 4.0).unwrap();
+        let note = Note {
+            pitch: 60,
+            start: 0.0,
+            duration: 0.5,
+            velocity: 127,
+        };
+        set.add_note(clip, note).unwrap();
+        let mut state = ableton_devices::default_state("sampler").unwrap();
+        state.values[1] = 10.0;
+        set.add_device(track, state).unwrap();
+        set.set_device_source(track, 0, Some(wav.to_string_lossy().to_string()))
+            .unwrap();
+        let looped = render_set(&set, 0.5, 44_100).left;
+        let tail = &looped[(0.2 * 44_100.0) as usize..(0.4 * 44_100.0) as usize];
+        assert!(tail.iter().any(|v| v.abs() > 0.1));
         let _ = std::fs::remove_dir_all(dir);
     }
 

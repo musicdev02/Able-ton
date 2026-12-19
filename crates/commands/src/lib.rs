@@ -1038,8 +1038,8 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             note(format!("device {index} replaced with {}", state.name))
         }
         id::DEVICE_SAMPLE => {
-            // "track path": load into the track's first Simpler or
-            // Impulse, adding a Simpler when it has neither.
+            // "track path": load into the track's first Simpler,
+            // Impulse or Sampler, adding a Simpler when it has neither.
             let (track, path) = split_id_text(arg)?;
             let path = path.trim().to_string();
             let existing = set
@@ -1050,7 +1050,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .ok_or_else(|| err(ModelError::TrackNotFound(track)))?
                 .devices
                 .iter()
-                .position(|d| d.id == "simpler" || d.id == "impulse");
+                .position(|d| matches!(d.id.as_str(), "simpler" | "impulse" | "sampler"));
             let index = match existing {
                 Some(index) => index,
                 None => {
