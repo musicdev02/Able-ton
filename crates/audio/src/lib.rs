@@ -4354,7 +4354,11 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         let start = (e.start_sec.max(0.0) * sr).round() as usize;
         for repeat in 0..e.repeats {
             let note_start = start + repeat * note_len.max(1);
-            for i in 0..note_len {
+            // An amp envelope shapes each step and rings over its Release.
+            let adsr = voice_adsr(&voice);
+            let ring = adsr.map_or(0, |a| (a[3] as f64 * sr).round() as usize);
+            let length = note_len + ring;
+            for i in 0..length {
                 let out = note_start + i;
                 if out >= frames {
                     return;
@@ -4364,13 +4368,15 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
                     _ => {
                         let attack = (0.005 * sr).max(1.0);
                         let release = (0.02 * sr).max(1.0);
-                        if (i as f64) < attack {
+                        let declick = if (i as f64) < attack {
                             (i as f64 / attack) as f32
-                        } else if i + release as usize >= note_len {
-                            ((note_len - i) as f64 / release).clamp(0.0, 1.0) as f32
+                        } else if i + release as usize >= length {
+                            ((length - i) as f64 / release).clamp(0.0, 1.0) as f32
                         } else {
                             1.0
-                        }
+                        };
+                        let held = note_len as f64 / sr;
+                        declick * adsr.map_or(1.0, |a| amp_adsr(a, i as f64 / sr, held))
                     }
                 };
                 let freq = 440.0 * 2f64.powf((e.pitch as f64 - 69.0) / 12.0);
@@ -5988,6 +5994,40 @@ mod tests {
             let tail = build(id, [0.0, 0.0, 100.0, 300.0], false);
             assert!(peak(&tail[end + 2_205..end + 6_615]) > 0.01, "{id} release");
         }
+    }
+
+    #[test]
+    fn step_clips_follow_the_amp_envelope() {
+        use ableton_devices::default_state;
+        use ableton_model::TrackKind;
+        let build = |env: Option<[f32; 4]>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let mut state = default_state("analog").unwrap();
+            if let Some(env) = env {
+                let base = state.values.len() - 4;
+                state.values[base..].copy_from_slice(&env);
+            }
+            set.add_device(track, state).unwrap();
+            let clip = set.add_step_clip(track, "Steps", 16).unwrap();
+            let step = ableton_model::Step {
+                pitch: Some(60),
+                velocity: 127,
+                gate: 0.9,
+                repeat: 1,
+                chance: 1.0,
+                shift_beats: 0.0,
+            };
+            set.set_step(clip, 0, step).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let plain = build(None);
+        let end = plain.iter().rposition(|v| v.abs() > 1e-4).unwrap();
+        let peak = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let long = build(Some([0.0, 0.0, 100.0, 200.0]));
+        assert!(peak(&long[end + 441..end + 4_410]) > 0.01, "release rings");
+        let short = build(Some([0.0, 10.0, 0.0, 0.0]));
+        assert!(peak(&short[2_205..]) < 1e-3, "decay to zero sustain");
     }
 
     #[test]
