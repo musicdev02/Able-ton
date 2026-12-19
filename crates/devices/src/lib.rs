@@ -189,6 +189,11 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Mod Ratio", "x", 0.1, 10.0, 1.0),
     p("Mod Index", "", 0.0, 10.0, 2.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.9 names these; it gives no ranges, so ours are v1 choices.
+    p("Feedback", "%", 0.0, 100.0, 0.0),
+    p("Transpose", "st", -48.0, 48.0, 0.0),
+    p("Tone", "%", 0.0, 100.0, 100.0),
+    p("Wave", "", 0.0, 3.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[

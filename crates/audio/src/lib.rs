@@ -768,6 +768,14 @@ enum Voice {
         ratio: f32,
         index: f32,
         gain: f32,
+        /// Modulator self-feedback, 0..1.
+        feedback: f32,
+        /// Semitones.
+        transpose: f32,
+        /// 0..1; 1 leaves the output unfiltered.
+        tone: f32,
+        /// Carrier wave: 0 sine, 1 saw, 2 square, 3 triangle.
+        wave: u8,
     },
     Wavetable {
         position: f32,
@@ -955,6 +963,17 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             ratio: value(0).clamp(0.1, 10.0),
             index: value(1).clamp(0.0, 10.0),
             gain: db_gain(value(2)),
+            feedback: value(3).clamp(0.0, 100.0) / 100.0,
+            transpose: value(4).clamp(-48.0, 48.0),
+            // Sets saved before Tone existed play open.
+            tone: device
+                .values
+                .get(5)
+                .copied()
+                .unwrap_or(100.0)
+                .clamp(0.0, 100.0)
+                / 100.0,
+            wave: value(6).round().clamp(0.0, 3.0) as u8,
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -2440,6 +2459,9 @@ fn render_notes(
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
         let mut drift_lp = 0.0f32;
+        // Operator modulator feedback and Tone low-pass state.
+        let mut op_fb = 0.0f64;
+        let mut op_lp = 0.0f32;
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
         // each stacked copy runs through its own filter instance.
         let mut meld_svf_a = [[0.0f32; 2]; 4];
@@ -2717,11 +2739,47 @@ fn render_notes(
                         }
                     }
                 }
-                Voice::Operator { ratio, index, .. } => {
-                    // FM: carrier phase modulated by a sine at ratio x freq.
-                    let phase = TAU * freq * i as f64 / sr;
-                    let mod_phase = TAU * freq * ratio as f64 * i as f64 / sr;
-                    (phase + index as f64 * mod_phase.sin()).sin() as f32 * amp * env
+                Voice::Operator {
+                    ratio,
+                    index,
+                    feedback,
+                    transpose,
+                    tone,
+                    wave,
+                    ..
+                } => {
+                    // FM: carrier phase modulated by a sine at ratio x freq;
+                    // the modulator feeds back on itself (one-sample delay).
+                    let f = freq * 2f64.powf(transpose as f64 / 12.0);
+                    let phase = TAU * f * i as f64 / sr;
+                    let mod_phase = TAU * f * ratio as f64 * i as f64 / sr;
+                    let modulator = (mod_phase + feedback as f64 * op_fb).sin();
+                    op_fb = modulator;
+                    let carrier = phase + index as f64 * modulator;
+                    let x = (carrier / TAU).rem_euclid(1.0);
+                    let raw = match wave {
+                        1 => 2.0 * x - 1.0,
+                        2 => {
+                            if x < 0.5 {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
+                        3 => 1.0 - 4.0 * (x - 0.5).abs(),
+                        _ => carrier.sin(),
+                    } as f32;
+                    let shaped = if tone >= 1.0 {
+                        raw
+                    } else {
+                        // Tone: one-pole low-pass from 200 Hz (0) up the
+                        // spectrum, about 25.6 kHz just below 1.
+                        let cutoff = 200.0 * 2f64.powf(tone as f64 * 7.0);
+                        let a = 1.0 - (-TAU * cutoff / sr).exp() as f32;
+                        op_lp += a * (raw - op_lp);
+                        op_lp
+                    };
+                    shaped * amp * env
                 }
                 Voice::Wavetable { position, .. } => {
                     // Harmonic morph: pure sine at 0, saw-like 1/k stack at 1.
@@ -4689,6 +4747,53 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn operator_v2_transpose_tone_feedback_and_wave() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], truncate: Option<usize>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("operator").unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            if let Some(n) = truncate {
+                state.values.truncate(n);
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        // Diff energy: a high-pass proxy for brightness.
+        let bright = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>();
+        let base = build(&[(1, 0.0)], None);
+        let up = build(&[(1, 0.0), (4, 12.0)], None);
+        let ratio = crossings(&up) as f32 / crossings(&base) as f32;
+        assert!((ratio - 2.0).abs() < 0.05, "transpose ratio {ratio}");
+        let saw = build(&[(1, 0.0), (6, 1.0)], None);
+        let dark = build(&[(1, 0.0), (6, 1.0), (5, 0.0)], None);
+        assert!(bright(&dark) < 0.1 * bright(&saw));
+        assert_ne!(saw, base);
+        let fb = build(&[(3, 100.0)], None);
+        assert_ne!(fb, build(&[], None));
+        assert!(fb.iter().all(|v| v.is_finite()));
+        // A Set saved with only the first three values plays like defaults.
+        assert_eq!(build(&[], Some(3)), build(&[], None));
     }
 
     #[test]
