@@ -194,6 +194,11 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Transpose", "st", -48.0, 48.0, 0.0),
     p("Tone", "%", 0.0, 100.0, 100.0),
     p("Wave", "", 0.0, 3.0, 0.0),
+    // Amp envelope (appended; defaults leave older Sets unchanged).
+    p("Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
@@ -205,6 +210,11 @@ pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
     p("Sub Octave", "", 1.0, 2.0, 1.0),
     p("Unison Voices", "", 1.0, 8.0, 1.0),
     p("Unison Amount", "%", 0.0, 100.0, 0.0),
+    // Amp envelope (appended; defaults leave older Sets unchanged).
+    p("Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const ANALOG_PARAMS: &[ParamSpec] = &[
@@ -222,6 +232,11 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("Osc 2 Semi", "st", -24.0, 24.0, 0.0),
     p("Osc 2 Detune", "ct", -300.0, 300.0, 0.0),
     p("Noise Level", "%", 0.0, 100.0, 0.0),
+    // Amp envelope (appended; defaults leave older Sets unchanged).
+    p("Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
@@ -360,6 +375,11 @@ pub const DRIFT_PARAMS: &[ParamSpec] = &[
     p("Noise", "%", 0.0, 100.0, 0.0),
     p("Drift", "%", 0.0, 100.0, 0.0),
     p("Transpose", "st", -48.0, 48.0, 0.0),
+    // Amp envelope (appended; defaults leave older Sets unchanged).
+    p("Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[
