@@ -12,7 +12,7 @@ manual's description of each control.
 
 | # | Device | Panel state | Parameter catalog | Tag |
 |---|---|---|---|---|
-| 1 | Analog | stub | not started | documented |
+| 1 | Analog | stub | §1e (facts; most ranges not stated) | documented |
 | 2 | Collision | stub | not started | documented |
 | 3 | Drift | stub | not started | documented |
 | 4 | Drum Rack | stub | not started | documented |
@@ -88,6 +88,24 @@ recorded as `not stated`.
 | Modulation | Matrix of sources (envelopes, LFOs) against targets; additive and multiplicative targets (multiplicative neutral 1, floor 0); global Time and Amount scalers; MIDI sources Velocity, Note (centred on C3, 100% on filter tracks the note), Pitch Bend, Aftertouch, Mod Wheel, Random per note | §32.13.5, §32.13.7 | documented |
 | Global and unison | Transpose (semitones), Volume, Poly/Mono, Poly Voices, Glide (Mono only); Unison none or Classic, Shimmer, Noise, Phase Sync, Position Spread, Random Note, with Voices and Amount | §32.13.8 | documented (ranges `not stated`) |
 | Hi-Quality | Context-menu toggle; off computes modulation every 32 samples with lighter filters; new instances default to off | §32.13.9 | documented |
+
+## 1e. Analog catalog (manual §32.1, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference (§32.1, read in full). Ranges the text omits
+are recorded as `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Two oscillators and a noise generator, each sent to two multi-mode filters through an F1/F2 balance; each filter feeds an amplifier; filters in series or parallel; two LFOs; an envelope per filter and per amp; global and MPE sections | §32.1 | documented |
+| Oscillators | On switch and Level; Shape sine, sawtooth, rectangular, white noise; Pulse Width on rectangular (100% is square, low values thin), LFO-modulatable; Octave, Semi, Detune (cent steps, up to 300 cents either way); pitch LFO and Key amount (default 100%, 0% no tracking); pitch envelope Initial and Time | §32.1 | documented |
+| Sub/Sync | Mode Sub adds a sub one octave down with its own Level (square for saw/rectangle, sine for sine, none for noise); Mode Sync uses a Ratio (0% no effect) on a hidden resetting oscillator | §32.1 | documented |
+| Noise | On switch, Level, F1/F2 balance, built-in 6 dB/oct low-pass set by Color | §32.1 | documented |
+| Filters | Two; Type 2nd/4th-order low-pass, band-pass, notch, high-pass, and formant (Reso steps through vowels); Freq, Reso; Filter 1 To F2 amount; Filter 2 Follow (tracks Filter 1 with an offset); cutoff and resonance modulation from LFO, key and envelope; Drive Off, three symmetric and asymmetric modes | §32.1 | documented (ranges `not stated`) |
+| Amplifiers | Two; On, Level, Pan, with level and pan modulation from LFO, key (middle C unchanged) and envelope | §32.1 | documented |
+| Envelopes | Four (per filter and amp): Attack, Att < Vel, Decay, Sustain, S.Time, Env < Vel, Release, Slope (linear/exponential), Legato, Free; Loop Off, AD-R, ADR-R, ADS-R | §32.1 | documented (ranges `not stated`) |
+| LFOs | Two; Rate in Hz or synced; Wave sine, triangle, rectangle, stepped and smooth noise; Width for triangle/rectangle (50% symmetric); Delay, Attack, Retrig, Offset | §32.1 | documented |
+| Global | Volume; Vibrato with Rate, Delay, Attack, Error, Amt < MW; Unison with Detune and 2 or 4 voices plus Delay; Glide with Time, Legato, Const/Prop mode; four Quick Routing presets; keyboard Octave, Semi, Detune (up to 50 cents), PB Range, Stretch (0% equal temperament), Error, Voices, Priority High/Low/Last | §32.1 | documented |
+| MPE | Pressure and Slide each to two destinations with amounts; per-note pitch bend range | §32.1 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
