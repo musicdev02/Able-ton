@@ -240,6 +240,10 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("End", "%", 0.0, 100.0, 100.0),
     p("Loop Start", "%", 0.0, 100.0, 50.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    p("Root Key", "", 0.0, 127.0, 60.0),
+    p("Detune", "ct", -50.0, 50.0, 0.0),
+    p("Reverse", "", 0.0, 1.0, 0.0),
+    p("Sustain Mode", "", 0.0, 2.0, 1.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
