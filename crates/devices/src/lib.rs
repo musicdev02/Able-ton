@@ -209,6 +209,8 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
     p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
+    // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
+    p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
@@ -228,6 +230,8 @@ pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
     // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
     p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
+    // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
+    p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
 ];
 
 pub const ANALOG_PARAMS: &[ParamSpec] = &[
@@ -259,6 +263,8 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("F.Env Attack", "ms", 0.0, 20000.0, 0.0),
     p("F.Env Decay", "ms", 0.0, 20000.0, 300.0),
     p("F.Env Amount", "oct", -8.0, 8.0, 0.0),
+    // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
+    p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
@@ -304,6 +310,8 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("F.Env Attack", "ms", 0.0, 20000.0, 0.0),
     p("F.Env Decay", "ms", 0.0, 20000.0, 300.0),
     p("F.Env Amount", "oct", -8.0, 8.0, 0.0),
+    // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
+    p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
@@ -414,6 +422,8 @@ pub const DRIFT_PARAMS: &[ParamSpec] = &[
     // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
     p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
+    // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
+    p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
 ];
 
 pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[

@@ -833,8 +833,8 @@ enum Voice {
         steep: bool,
         /// Volume envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
-        lfo: [f32; 3],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
+        lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
         fenv: [f32; 3],
     },
@@ -863,8 +863,8 @@ enum Voice {
         algorithm: u8,
         /// Oscillators C and D: ratio and level 0..1 each.
         osc_cd: [f32; 4],
-        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
-        lfo: [f32; 3],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
+        lfo: [f32; 4],
     },
     Wavetable {
         position: f32,
@@ -880,8 +880,8 @@ enum Voice {
         spread: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
-        lfo: [f32; 3],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
+        lfo: [f32; 4],
     },
     Analog {
         wave: f32,
@@ -901,8 +901,8 @@ enum Voice {
         noise: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
-        lfo: [f32; 3],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
+        lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
         fenv: [f32; 3],
     },
@@ -956,8 +956,8 @@ enum Voice {
         transpose: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
-        lfo: [f32; 3],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
+        lfo: [f32; 4],
     },
     Meld {
         a_type: u8,
@@ -1139,7 +1139,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             res: value(10).clamp(0.0, 100.0) / 100.0,
             steep: value(11) > 0.5,
             adsr: adsr_at(device, 12),
-            lfo: lfo_at(device, 16),
+            lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
         }),
         "looplet" => Some(Voice::Looplet {
@@ -1182,7 +1182,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                     .clamp(0.1, 10.0),
                 value(15).clamp(0.0, 100.0) / 100.0,
             ],
-            lfo: lfo_at(device, 16),
+            lfo: lfo_at(device, 16, 18),
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -1193,7 +1193,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             unison: value(5).round().clamp(1.0, 8.0) as u8,
             spread: value(6).clamp(0.0, 100.0) / 100.0,
             adsr: adsr_at(device, 7),
-            lfo: lfo_at(device, 11),
+            lfo: lfo_at(device, 11, 13),
         }),
         "analog" => Some(Voice::Analog {
             wave: value(0).round().clamp(0.0, 2.0),
@@ -1229,7 +1229,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             ],
             noise: value(11).clamp(0.0, 100.0) / 100.0,
             adsr: adsr_at(device, 12),
-            lfo: lfo_at(device, 16),
+            lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
@@ -1301,7 +1301,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             drift: value(4).clamp(0.0, 100.0) / 100.0,
             transpose: value(5).clamp(-48.0, 48.0),
             adsr: adsr_at(device, 6),
-            lfo: lfo_at(device, 10),
+            lfo: lfo_at(device, 10, 12),
         }),
         "meld" => Some(Voice::Meld {
             a_type: value(0).round().clamp(0.0, 21.0) as u8,
@@ -1442,7 +1442,7 @@ fn adsr_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 4] {
 
 /// LFO Rate (Hz), Amount (%) and, for devices with a filter, LFO to
 /// Filter (%), appended at `base`; absent is off.
-fn lfo_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 3] {
+fn lfo_at(device: &ableton_model::DeviceState, base: usize, pitch: usize) -> [f32; 4] {
     let rate = device
         .values
         .get(base)
@@ -1458,7 +1458,13 @@ fn lfo_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 3] {
             .clamp(0.0, 100.0)
             / 100.0
     };
-    [rate, amount(1), amount(2)]
+    let cents = device
+        .values
+        .get(pitch)
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(0.0, 100.0);
+    [rate, amount(1), amount(2), cents]
 }
 
 /// Filter envelope params (ms, ms, octaves) appended at `base`; absent
@@ -1474,7 +1480,7 @@ fn fenv_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 3] {
 
 /// Cutoff swept by the LFO (±4 octaves at full filter depth) and the
 /// filter envelope (attack to Amount octaves, then decay back).
-fn mod_cutoff(cutoff: f32, lfo: [f32; 3], fenv: [f32; 3], t: f64) -> f64 {
+fn mod_cutoff(cutoff: f32, lfo: [f32; 4], fenv: [f32; 3], t: f64) -> f64 {
     let lfo_oct = 4.0 * lfo[2] as f64 * (TAU * lfo[0] as f64 * t).sin();
     let env_oct = if fenv[2] == 0.0 {
         0.0
@@ -1482,6 +1488,25 @@ fn mod_cutoff(cutoff: f32, lfo: [f32; 3], fenv: [f32; 3], t: f64) -> f64 {
         fenv[2] as f64 * amp_adsr([fenv[0], fenv[1], 0.0, 0.0], t, f64::INFINITY) as f64
     };
     (cutoff as f64 * (lfo_oct + env_oct).exp2()).max(20.0)
+}
+
+/// Vibrato of a voice with LFO to Pitch: (rate Hz, peak delay seconds)
+/// for a delay swing whose slope gives the cents deviation.
+fn voice_vibrato(voice: &Voice) -> Option<(f64, f64)> {
+    match *voice {
+        Voice::Sampler { lfo, .. }
+        | Voice::Operator { lfo, .. }
+        | Voice::Wavetable { lfo, .. }
+        | Voice::Analog { lfo, .. }
+        | Voice::Drift { lfo, .. }
+            if lfo[3] > 0.0 =>
+        {
+            let rate = lfo[0] as f64;
+            let ratio = (lfo[3] as f64 / 1200.0).exp2() - 1.0;
+            Some((rate, ratio / (TAU * rate)))
+        }
+        _ => None,
+    }
 }
 
 /// Tremolo gain at `t` seconds: starts at full level and dips by `depth`.
@@ -2934,6 +2959,11 @@ fn render_notes(
         };
         let mut meld_comb_a: Vec<Vec<f32>> = vec![vec![0.0f32; comb_len_a]; 4];
         let mut meld_comb_b: Vec<Vec<f32>> = vec![vec![0.0f32; comb_len_b]; 4];
+        // With vibrato the note renders into a buffer first, then is read
+        // through a delay swinging at the LFO rate (pitch = 1 - delay'):
+        // flat first, then sharp, with no delay at the note start.
+        let vibrato = voice_vibrato(&voice);
+        let mut vib_buf: Option<Vec<f32>> = vibrato.map(|_| Vec::with_capacity(length));
         for i in 0..length {
             let out = start + i;
             if out >= frames {
@@ -4335,8 +4365,25 @@ fn render_notes(
                 }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
-            mix.left[out] += sample * gain_l;
-            mix.right[out] += sample * gain_r;
+            match vib_buf.as_mut() {
+                Some(buf) => buf.push(sample),
+                None => {
+                    mix.left[out] += sample * gain_l;
+                    mix.right[out] += sample * gain_r;
+                }
+            }
+        }
+        if let (Some(buf), Some((rate, depth))) = (vib_buf, vibrato) {
+            for i in 0..buf.len() {
+                let t = i as f64 / sr;
+                let delay = depth * (1.0 - (TAU * rate * t).cos()) * sr;
+                let pos = (i as f64 - delay).max(0.0);
+                let k = pos as usize;
+                let next = buf.get(k + 1).copied().unwrap_or(buf[k]);
+                let sample = buf[k] + (next - buf[k]) * (pos - k as f64) as f32;
+                mix.left[start + i] += sample * gain_l;
+                mix.right[start + i] += sample * gain_r;
+            }
         }
         prev_freq = Some(base_freq);
     }
@@ -6177,7 +6224,12 @@ mod tests {
             set.add_note(clip, note).unwrap();
             let mut state = default_state(id).unwrap();
             let filtered = matches!(id, "analog" | "sampler");
-            let base = if filtered { 16 } else { state.values.len() - 2 };
+            let base = match id {
+                "operator" | "analog" | "sampler" => 16,
+                "wavetable" => 11,
+                _ => 10,
+            };
+            let _ = filtered;
             match amount {
                 Some(a) => {
                     state.values[base] = 2.0;
@@ -6251,6 +6303,60 @@ mod tests {
             (late / settled - 1.0).abs() < 0.05,
             "settled {late} vs {settled}"
         );
+    }
+
+    #[test]
+    fn synth_lfo_vibrato_bends_pitch_both_ways() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        for (id, rate_at, pitch_at) in [
+            ("operator", 16, 18),
+            ("wavetable", 11, 13),
+            ("analog", 16, 22),
+            ("drift", 10, 12),
+        ] {
+            let build = |cents: Option<f32>| {
+                let mut set = LiveSet::new();
+                let track = set.add_track(TrackKind::Midi);
+                let clip = set.add_clip(track, "N", 8.0).unwrap();
+                let note = Note {
+                    pitch: 69,
+                    start: 0.0,
+                    duration: 3.0,
+                    velocity: 127,
+                };
+                set.add_note(clip, note).unwrap();
+                let mut state = default_state(id).unwrap();
+                if id == "operator" {
+                    state.values[1] = 0.0; // plain sine carrier
+                }
+                if id == "analog" {
+                    state.values[0] = 0.0;
+                }
+                match cents {
+                    Some(c) => {
+                        state.values[rate_at] = 1.0;
+                        state.values[pitch_at] = c;
+                    }
+                    None => state.values.truncate(pitch_at),
+                }
+                set.add_device(track, state).unwrap();
+                render_set(&set, 1.0, 44_100).left
+            };
+            assert_eq!(build(Some(0.0)), build(None), "{id} default");
+            // 1 Hz, 100 cents: the swing starts flat (near 0.25 s) and
+            // turns sharp (near 0.75 s), so the note onset is not delayed.
+            let bent = build(Some(100.0));
+            let low = crossings(&bent[6_615..15_435]);
+            let high = crossings(&bent[28_665..37_485]);
+            let ratio = high as f32 / low as f32;
+            assert!((ratio - 1.12).abs() < 0.05, "{id} vibrato ratio {ratio}");
+        }
     }
 
     #[test]

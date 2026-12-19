@@ -4799,7 +4799,11 @@ mod tests {
             .map(|d| d.span)
             .collect();
         assert_eq!(bars.len(), count);
-        let cells = device_cells(&s.set.state().tracks[0].devices, r.detail, 0.0);
+        let body = Rect::from_min_max(
+            Pos2::new(r.detail.left(), r.detail.top() + 30.0),
+            r.detail.max,
+        );
+        let cells = device_cells(&s.set.state().tracks[0].devices, body, 0.0);
         assert!(cells[1].width() > 170.0, "sampler cell widens");
         assert!(cells[2].left() > cells[1].right());
         let cell = cells[1];
