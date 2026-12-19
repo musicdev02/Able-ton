@@ -25,7 +25,7 @@ manual's description of each control.
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
 | 13 | Tension | stub | not started | documented |
-| 14 | Wavetable | stub | not started | documented |
+| 14 | Wavetable | stub | §1d (facts; most ranges not stated) | documented |
 
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
 plus the CV tools. The gap is recorded as unknown #5 below.
@@ -69,6 +69,25 @@ not given in the text for most controls; those are recorded as `not stated`.
 | Pitch | Pitch envelope with amount from -100% (inverted) to 100%, destinations A–D, LFO and B; Spread (two detuned voices panned apart, costly); Transpose; polyphonic Glide with Glide Time | §32.9 | documented (ranges `not stated`) |
 | Global | Time (scales every envelope rate), Tone (brightness vs aliasing), Volume, Algorithm, Voices (up to 32; 1 is legato; oldest note is stolen), Retrigger, Interpolation, Antialias (on for new patches), Time < Key, PB Range, Pan with Pan < Key and Pan < Random; per-note pitch bend on by default | §32.9 | documented |
 | Modulation routing | Velocity, Key, Aftertouch, Pitch Bend and Mod Wheel each drive two destinations with amounts; targets include oscillator volumes and crossfades, feedback, FM drive, filter frequency/resonance/morph/drive, shaper drive, LFO rate/amount, pitch envelope amount, volume, pan, tone, time | §32.9 | documented |
+
+## 1d. Wavetable catalog (manual §32.13, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference (§32.13.1–32.13.9). Ranges the text omits are
+recorded as `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Two wavetable oscillators plus a sub oscillator, two filters, and a modulation area (Matrix, Mod Sources and MIDI tabs) | §32.13 | documented |
+| Oscillator controls | On switch, Gain, Pan, Semi and Detune (relative to global Transpose), category and table choosers, Wave Position (slider or drag on a linear or polar display), user import of WAV/AIFF with a Raw switch | §32.13.2 | documented (category names and ranges `not stated`) |
+| Oscillator effects | One of three modes, each with two controls kept across mode changes: FM (Amt; Tune, where ±50% is one octave up/down and ±100% two, inharmonic between), Classic (PW; Sync via a hidden phase-resetting oscillator), Modern (Warp, like pulse width; Fold, wavefolding) | §32.13.2 | documented |
+| Sub oscillator | On switch, Gain, Tone (0% is a pure sine, higher adds harmonics), Octave switch for one or two octaves down; follows note and Transpose | §32.13.3 | documented |
+| Filters | Two; types low-pass, high-pass, band-pass, notch, Morph (LP→BP→HP→notch→LP); 12 or 24 dB slopes; circuits Clean and OSR for all types, MS2/SMP/PRD for low/high-pass; Frequency, Resonance, Drive (non-Clean LP/HP/BP), Morph | §32.13.4 | documented (ranges `not stated`) |
+| Filter routing | Serial (all oscillators into Filter 1, then Filter 2; sub to both), Parallel (Osc 1 → Filter 1, Osc 2 → Filter 2; sub to both), Split (as Parallel with the sub halved between filters; a switched-off filter passes its oscillator) | §32.13.4 | documented |
+| Envelopes | Amp, Env 2, Env 3; Attack/Decay/Sustain/Release with attack/decay/release slopes (0 is linear); Env 2/3 add Initial, Peak, Final; loop modes None, Trigger, Loop | §32.13.6 | documented |
+| LFOs | Two; shapes Sine, Saw, Triangle, Square, Random with a Shape control; Sync (Hz or beat divisions), Rate, Amount, Offset (start phase), Attack (fade-in), Retrigger | §32.13.6.1 | documented (ranges `not stated`) |
+| Modulation | Matrix of sources (envelopes, LFOs) against targets; additive and multiplicative targets (multiplicative neutral 1, floor 0); global Time and Amount scalers; MIDI sources Velocity, Note (centred on C3, 100% on filter tracks the note), Pitch Bend, Aftertouch, Mod Wheel, Random per note | §32.13.5, §32.13.7 | documented |
+| Global and unison | Transpose (semitones), Volume, Poly/Mono, Poly Voices, Glide (Mono only); Unison none or Classic, Shimmer, Noise, Phase Sync, Position Spread, Random Note, with Voices and Amount | §32.13.8 | documented (ranges `not stated`) |
+| Hi-Quality | Context-menu toggle; off computes modulation every 32 samples with lighter filters; new instances default to off | §32.13.9 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
