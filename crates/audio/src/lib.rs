@@ -855,6 +855,10 @@ enum Voice {
         wave: u8,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
+        /// Our routing of oscillators A-D (0 is B->A).
+        algorithm: u8,
+        /// Oscillators C and D: ratio and level 0..1 each.
+        osc_cd: [f32; 4],
     },
     Wavetable {
         position: f32,
@@ -1145,6 +1149,23 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 / 100.0,
             wave: value(6).round().clamp(0.0, 3.0) as u8,
             adsr: adsr_at(device, 7),
+            algorithm: value(11).round().clamp(0.0, 4.0) as u8,
+            osc_cd: [
+                device
+                    .values
+                    .get(12)
+                    .copied()
+                    .unwrap_or(2.0)
+                    .clamp(0.1, 10.0),
+                value(13).clamp(0.0, 100.0) / 100.0,
+                device
+                    .values
+                    .get(14)
+                    .copied()
+                    .unwrap_or(3.0)
+                    .clamp(0.1, 10.0),
+                value(15).clamp(0.0, 100.0) / 100.0,
+            ],
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -3163,28 +3184,72 @@ fn render_notes(
                     transpose,
                     tone,
                     wave,
+                    algorithm,
+                    osc_cd,
                     ..
                 } => {
-                    // FM: carrier phase modulated by a sine at ratio x freq;
-                    // the modulator feeds back on itself (one-sample delay).
+                    // FM: carrier A's phase modulated by B (ratio x freq,
+                    // depth Mod Index); B feeds back on itself (one-sample
+                    // delay). Algorithms 1-4 bring in C and D (levels as
+                    // FM depth up to 5, or as mix level when they sound).
                     let f = freq * 2f64.powf(transpose as f64 / 12.0);
-                    let phase = TAU * f * i as f64 / sr;
-                    let mod_phase = TAU * f * ratio as f64 * i as f64 / sr;
-                    let modulator = (mod_phase + feedback as f64 * op_fb).sin();
-                    op_fb = modulator;
-                    let carrier = phase + index as f64 * modulator;
-                    let x = (carrier / TAU).rem_euclid(1.0);
-                    let raw = match wave {
-                        1 => 2.0 * x - 1.0,
-                        2 => {
-                            if x < 0.5 {
-                                1.0
-                            } else {
-                                -1.0
+                    let ph = |r: f64| TAU * f * r * i as f64 / sr;
+                    let shape = |carrier: f64| {
+                        let x = (carrier / TAU).rem_euclid(1.0);
+                        match wave {
+                            1 => 2.0 * x - 1.0,
+                            2 => {
+                                if x < 0.5 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                }
                             }
+                            3 => 1.0 - 4.0 * (x - 0.5).abs(),
+                            _ => carrier.sin(),
                         }
-                        3 => 1.0 - 4.0 * (x - 0.5).abs(),
-                        _ => carrier.sin(),
+                    };
+                    let [rc, lc, rd, ld] = osc_cd.map(|v| v as f64);
+                    let (index, fb) = (index as f64, feedback as f64);
+                    let raw = match algorithm {
+                        // D -> C -> B -> A stack; D carries the feedback.
+                        1 => {
+                            let d = (ph(rd) + fb * op_fb).sin();
+                            op_fb = d;
+                            let c = (ph(rc) + 5.0 * ld * d).sin();
+                            let b = (ph(ratio as f64) + 5.0 * lc * c).sin();
+                            shape(ph(1.0) + index * b)
+                        }
+                        // B, C and D all modulate A.
+                        2 => {
+                            let b = (ph(ratio as f64) + fb * op_fb).sin();
+                            op_fb = b;
+                            let cd = 5.0 * lc * ph(rc).sin() + 5.0 * ld * ph(rd).sin();
+                            shape(ph(1.0) + index * b + cd)
+                        }
+                        // Two pairs: B -> A and D -> C, both heard.
+                        3 => {
+                            let b = (ph(ratio as f64) + fb * op_fb).sin();
+                            op_fb = b;
+                            let d = ph(rd).sin();
+                            let a = shape(ph(1.0) + index * b);
+                            let c = shape(ph(rc) + 5.0 * ld * d);
+                            (a + lc * c) / (1.0 + lc)
+                        }
+                        // Additive: all four heard, B at Mod Index / 10.
+                        4 => {
+                            let lb = index / 10.0;
+                            let b = (ph(ratio as f64) + fb * op_fb).sin();
+                            op_fb = b;
+                            let sum =
+                                shape(ph(1.0)) + lb * b + lc * ph(rc).sin() + ld * ph(rd).sin();
+                            sum / (1.0 + lb + lc + ld)
+                        }
+                        _ => {
+                            let modulator = (ph(ratio as f64) + fb * op_fb).sin();
+                            op_fb = modulator;
+                            shape(ph(1.0) + index * modulator)
+                        }
                     } as f32;
                     let shaped = if tone >= 1.0 {
                         raw
@@ -5972,8 +6037,12 @@ mod tests {
             };
             set.add_note(clip, note).unwrap();
             let mut state = default_state(id).unwrap();
-            let base = state.values.len() - 4;
-            state.values[base..].copy_from_slice(&env);
+            let base = match id {
+                "operator" | "wavetable" => 7,
+                "analog" => 12,
+                _ => 6,
+            };
+            state.values[base..base + 4].copy_from_slice(&env);
             if truncate {
                 state.values.truncate(base);
             }
@@ -6005,8 +6074,7 @@ mod tests {
             let track = set.add_track(TrackKind::Midi);
             let mut state = default_state("analog").unwrap();
             if let Some(env) = env {
-                let base = state.values.len() - 4;
-                state.values[base..].copy_from_slice(&env);
+                state.values[12..16].copy_from_slice(&env);
             }
             set.add_device(track, state).unwrap();
             let clip = set.add_step_clip(track, "Steps", 16).unwrap();
@@ -6187,6 +6255,31 @@ mod tests {
         assert!(fb.iter().all(|v| v.is_finite()));
         // A Set saved with only the first three values plays like defaults.
         assert_eq!(build(&[], Some(3)), build(&[], None));
+        // Algorithms (our own routings, unknown #11): with C and D at
+        // level 0, algorithms 0-2 sound the same; a level makes each
+        // routing distinct, and the output stays bounded.
+        let plain = build(&[], None);
+        assert_eq!(build(&[], Some(11)), plain);
+        assert_eq!(build(&[(11, 2.0)], None), plain);
+        let cd = [(13, 60.0), (15, 60.0)];
+        let mut outs = Vec::new();
+        for alg in 0..5 {
+            let mut values = cd.to_vec();
+            values.push((11, alg as f32));
+            let out = build(&values, None);
+            let peak = out.iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(peak > 0.01 && peak < 1.0, "alg {alg} peak {peak}");
+            outs.push(out);
+        }
+        // Algorithm 0 ignores C and D.
+        assert_eq!(outs[0], plain);
+        for a in 1..5 {
+            for b in 0..a {
+                assert_ne!(outs[a], outs[b], "alg {a} vs {b}");
+            }
+        }
+        // The D -> C -> B -> A stack is brighter than B -> A alone.
+        assert!(bright(&outs[1]) > bright(&plain));
     }
 
     #[test]

@@ -199,6 +199,13 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Decay", "ms", 0.0, 20000.0, 0.0),
     p("Sustain", "%", 0.0, 100.0, 100.0),
     p("Release", "ms", 0.0, 20000.0, 0.0),
+    // Oscillators C and D and our own routings (§32.9; Live's eleven
+    // topologies are not stated, unknown #11). Algorithm 0 is the v1 B->A.
+    p("Algorithm", "", 0.0, 4.0, 0.0),
+    p("Osc C Ratio", "x", 0.1, 10.0, 2.0),
+    p("Osc C Level", "%", 0.0, 100.0, 0.0),
+    p("Osc D Ratio", "x", 0.1, 10.0, 3.0),
+    p("Osc D Level", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
