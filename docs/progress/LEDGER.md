@@ -523,3 +523,4 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred twenty-second full gate with Env Loop | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Analog Filter 1 Type (LP default, HP, BP, notch, formant via two band-passes at textbook vowel formants stepped by Reso) and F1/F2 Balance for parallel routing. §1e Filters row. | analog test extended | devices.md row 1 |
 | 2026-12-19 | implementer | Two hundred twenty-third full gate with Analog filter types | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | observer | Switch to Observer. Catalogued envelope loop modes (Loop/Beat/Sync/Trigger, Repeat, Loop Time) for Operator §32.9.10.7 and Sampler §32.10.6.1, paraphrased from the public manual | n/a (docs) | devices.md §1c, §1l |
