@@ -1627,38 +1627,30 @@ impl LiveSet {
         zone: usize,
         range: [u8; 2],
     ) -> Result<(), ModelError> {
-        let track = self
-            .state
-            .tracks
-            .iter()
-            .find(|t| t.id == track_id)
-            .ok_or(ModelError::TrackNotFound(track_id))?;
-        let device = track
-            .devices
-            .iter()
-            .position(|d| d.id == "sampler")
-            .ok_or(ModelError::DeviceNotFound(0))?;
-        if zone >= track.devices[device].chain.len() {
-            return Err(ModelError::DeviceNotFound(zone));
-        }
-        let current = &track.devices[device].chain[zone].values;
-        let fades = [2, 3].map(|i| current.get(i).copied().unwrap_or(0.0));
-        let values = vec![range[0] as f32, range[1] as f32, fades[0], fades[1]];
-        self.edit(|s| {
-            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
-                t.devices[device].chain[zone].values = values;
-            }
-        });
-        Ok(())
+        self.set_sampler_zone_pair(track_id, zone, 0, range)
     }
 
-    /// Set the key fade widths (keys below and above) of zone `zone` on the
-    /// track's first Sampler (§32.10.5.3); notes there play softer.
+    /// Set the fade widths below and above zone `zone` on the track's
+    /// first Sampler (§32.10.5.3-5) for `kind` 0 key (keys), 1 velocity or
+    /// 2 Sample Select (values); notes inside the fade play softer.
     pub fn set_sampler_zone_fades(
         &mut self,
         track_id: u64,
         zone: usize,
+        kind: usize,
         fades: [u8; 2],
+    ) -> Result<(), ModelError> {
+        self.set_sampler_zone_pair(track_id, zone, 2 + 2 * kind.min(2), fades)
+    }
+
+    /// Write one pair of a Sampler zone entry's values: select range at 0,
+    /// key fades at 2, velocity fades at 4, select fades at 6.
+    fn set_sampler_zone_pair(
+        &mut self,
+        track_id: u64,
+        zone: usize,
+        at: usize,
+        pair: [u8; 2],
     ) -> Result<(), ModelError> {
         let track = self
             .state
@@ -1671,12 +1663,18 @@ impl LiveSet {
             .iter()
             .position(|d| d.id == "sampler")
             .ok_or(ModelError::DeviceNotFound(0))?;
-        let entry = track.devices[device]
+        let mut values = track.devices[device]
             .chain
             .get(zone)
-            .ok_or(ModelError::DeviceNotFound(zone))?;
-        let select = [(0, 0.0), (1, 127.0)].map(|(i, d)| entry.values.get(i).copied().unwrap_or(d));
-        let values = vec![select[0], select[1], fades[0] as f32, fades[1] as f32];
+            .ok_or(ModelError::DeviceNotFound(zone))?
+            .values
+            .clone();
+        let defaults = [0.0, 127.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        while values.len() < at + 2 {
+            values.push(defaults[values.len()]);
+        }
+        values[at] = pair[0] as f32;
+        values[at + 1] = pair[1] as f32;
         self.edit(|s| {
             if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
                 t.devices[device].chain[zone].values = values;

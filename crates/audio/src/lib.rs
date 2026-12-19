@@ -361,7 +361,7 @@ fn render_clips_map(
     let sample = instrument_sample(track);
     let pads = drum_pads(track);
     let layers = rack_layers(track).or_else(|| sampler_zones(track));
-    let single = [(voice, None, sample, [0.0, 0.0, 1.0])];
+    let single = [(voice, None, sample, [0.0, 0.0, 1.0, 0.0, 0.0, 1.0])];
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -388,15 +388,23 @@ fn render_clips_map(
             // An Instrument Rack plays its chains in parallel, each on the
             // notes inside its zone; otherwise the track voice plays all.
             let layers = layers.as_deref().unwrap_or(&single);
-            for (voice, zone, sample, [fade_low, fade_high, curve]) in layers {
+            for (voice, zone, sample, [fade_low, fade_high, curve, vel_low, vel_high, select]) in
+                layers
+            {
                 let mut notes = rest.clone();
                 if let Some(zone) = zone {
                     notes.notes.retain(|n| zone.contains(n.pitch, n.velocity));
+                    // Fades run inward from each edge: 1 at the edge's far
+                    // side of the fade, down to 1/(width+1) at the edge.
+                    let edge = |x: f32, [lo, hi]: [u8; 2], [below, above]: [f32; 2]| {
+                        ((x - lo as f32 + 1.0) / (below + 1.0))
+                            .min((hi as f32 - x + 1.0) / (above + 1.0))
+                            .min(1.0)
+                    };
                     for n in &mut notes.notes {
-                        let p = n.pitch as f32;
-                        let below = (p - zone.keys[0] as f32 + 1.0) / (fade_low + 1.0);
-                        let above = (zone.keys[1] as f32 - p + 1.0) / (fade_high + 1.0);
-                        let scale = below.min(above).min(1.0).powf(*curve);
+                        let key = edge(n.pitch as f32, zone.keys, [*fade_low, *fade_high]);
+                        let vel = edge(n.velocity as f32, zone.velocities, [*vel_low, *vel_high]);
+                        let scale = (key * vel * select).powf(*curve);
                         n.velocity = ((n.velocity as f32 * scale).round() as u8).max(1);
                     }
                 }
@@ -4869,12 +4877,13 @@ fn drum_pads(track: &Track) -> Vec<DrumPad> {
 
 /// One Instrument Rack chain: its voice, zone and loaded sample.
 /// The last item is the key fade width below and above the zone, in keys,
-/// and the fade curve exponent (1 Lin, 2 Pow).
+/// the fade curve exponent (1 Lin, 2 Pow), the velocity fade widths and
+/// the zone's Sample Select fade scale.
 type Layer = (
     Voice,
     Option<ableton_model::Zone>,
     Option<Mixdown>,
-    [f32; 3],
+    [f32; 6],
 );
 
 /// The parallel chains of the track's first active Instrument Rack, when it
@@ -4896,7 +4905,12 @@ fn rack_layers(track: &Track) -> Option<Vec<Layer>> {
                 .source
                 .as_deref()
                 .and_then(|p| read_wav(Path::new(p)).ok());
-            Some((voice_from_device(c)?, c.zone, sample, [0.0, 0.0, 1.0]))
+            Some((
+                voice_from_device(c)?,
+                c.zone,
+                sample,
+                [0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+            ))
         })
         .collect();
     (layers.len() >= 2 || layers.iter().any(|l| l.1.is_some())).then_some(layers)
@@ -4935,9 +4949,16 @@ fn sampler_zones(track: &Track) -> Option<Vec<Layer>> {
             if let (Voice::Sampler { root, .. }, Some(key)) = (&mut voice, z.receive) {
                 *root = key as f32;
             }
-            // Key fades (values 2 and 3): velocity scales down toward the edges.
+            // Key fades (values 2, 3), velocity fades (4, 5) and select
+            // fades (6, 7): velocity scales down toward the edges.
             let fade = |i: usize| z.values.get(i).copied().unwrap_or(0.0).max(0.0);
-            Some((voice, z.zone, Some(sample), [fade(2), fade(3), curve]))
+            let low = z.values.first().copied().unwrap_or(0.0);
+            let high = z.values.get(1).copied().unwrap_or(127.0);
+            let select = ((selector - low + 1.0) / (fade(6) + 1.0))
+                .min((high - selector + 1.0) / (fade(7) + 1.0))
+                .min(1.0);
+            let fades = [fade(2), fade(3), curve, fade(4), fade(5), select];
+            Some((voice, z.zone, Some(sample), fades))
         })
         .collect();
     Some(layers)
@@ -6184,7 +6205,7 @@ mod tests {
         assert_eq!(crossings(&mix[2_205..6_615]), low);
         // Key fade: a 100-key fade at the low zone's top (59) scales note
         // 48 (12 keys in) to 12/101 velocity: quieter, same pitch.
-        set.set_sampler_zone_fades(track, 0, [0, 100]).unwrap();
+        set.set_sampler_zone_fades(track, 0, 0, [0, 100]).unwrap();
         let faded = render_set(&set, 1.0, 44_100).left;
         let peak = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs()));
         let ratio = peak(&faded[2_205..6_615]) / peak(&mix[2_205..6_615]);
@@ -6195,12 +6216,30 @@ mod tests {
         let pow_ratio = peak(&squared[2_205..6_615]) / peak(&mix[2_205..6_615]);
         assert!(pow_ratio < 0.3 * ratio, "pow {pow_ratio} vs lin {ratio}");
         assert_eq!(crossings(&faded[2_205..6_615]), low);
-        set.set_sampler_zone_fades(track, 0, [0, 0]).unwrap();
+        set.set_sampler_zone_fades(track, 0, 0, [0, 0]).unwrap();
+        set.set_device_param(track, 0, 24, 0.0).unwrap();
+        // Velocity fade: 100 values down from 127 put velocity 100 at
+        // 28/101 of its level; the key fade is untouched.
+        set.set_sampler_zone_fades(track, 0, 1, [0, 100]).unwrap();
+        let vel = render_set(&set, 1.0, 44_100).left;
+        let vel_ratio = peak(&vel[2_205..6_615]) / peak(&mix[2_205..6_615]);
+        assert!((0.05..0.5).contains(&vel_ratio), "vel fade {vel_ratio}");
+        assert_eq!(crossings(&vel[2_205..6_615]), low);
+        set.set_sampler_zone_fades(track, 0, 1, [0, 0]).unwrap();
+        assert_eq!(render_set(&set, 1.0, 44_100).left, mix);
         // Sample Select: give the low zone the range 64-127; at the
         // default selector (0) it can no longer trigger.
         set.set_sampler_zone_select(track, 0, [64, 127]).unwrap();
         let mix = render_set(&set, 1.0, 44_100).left;
         assert!(mix[2_205..6_615].iter().all(|v| v.abs() < 1e-6));
+        // Selector 70 is 7 values inside; a 100-value select fade there
+        // plays the zone at 7/101 of its level.
+        set.set_device_param(track, 0, 23, 70.0).unwrap();
+        let full = render_set(&set, 1.0, 44_100).left;
+        set.set_sampler_zone_fades(track, 0, 2, [100, 0]).unwrap();
+        let sel = render_set(&set, 1.0, 44_100).left;
+        let sel_ratio = peak(&sel[2_205..6_615]) / peak(&full[2_205..6_615]);
+        assert!(sel_ratio < 0.15, "select fade {sel_ratio}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

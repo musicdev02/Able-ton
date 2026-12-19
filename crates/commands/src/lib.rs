@@ -674,7 +674,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: id::SAMPLER_ZONE_FADE,
-        label: "Set Sampler Zone Key Fades",
+        label: "Set Sampler Zone Fades",
         shortcut: "",
         section: "Devices",
         scope: Scope::Model,
@@ -1272,15 +1272,27 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
         id::SAMPLER_ZONE_FADE => {
             // "track zone below above": key fade widths, 0-127 keys each.
             let (track, rest) = split_id_text(arg)?;
-            let nums: Vec<Option<usize>> =
-                rest.split_whitespace().map(|p| p.parse().ok()).collect();
+            // Optional last word picks the editor: key (default), vel, sel.
+            let mut words: Vec<&str> = rest.split_whitespace().collect();
+            let kind = match words.last() {
+                Some(&"vel") => 1,
+                Some(&"sel") => 2,
+                Some(&"key") => 0,
+                _ => 3,
+            };
+            if kind < 3 {
+                words.pop();
+            }
+            let nums: Vec<Option<usize>> = words.iter().map(|p| p.parse().ok()).collect();
             let [Some(zone), Some(below), Some(above)] = nums[..] else {
-                return Err("sampler.zone_fade needs \"track zone below above\"".into());
+                return Err(
+                    "sampler.zone_fade needs \"track zone below above [key|vel|sel]\"".into(),
+                );
             };
             if below > 127 || above > 127 {
-                return Err("fade widths must be 0-127 keys".into());
+                return Err("fade widths must be 0-127".into());
             }
-            set.set_sampler_zone_fades(track, zone, [below as u8, above as u8])
+            set.set_sampler_zone_fades(track, zone, kind % 3, [below as u8, above as u8])
                 .map_err(err)?;
             note(format!("zone {zone} fades {below}/{above}"))
         }
@@ -1731,6 +1743,16 @@ mod tests {
                 "{bad}"
             );
         }
+        // Fades: key by default, then velocity and select pairs.
+        for arg in ["0 3 4", "0 5 6 vel", "0 7 8 sel"] {
+            let arg = format!("{track} {arg}");
+            apply(&mut set, id::SAMPLER_ZONE_FADE, Some(&arg)).unwrap();
+        }
+        let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+        let values = &t.devices[0].chain[0].values;
+        assert_eq!(values[..], [0.0, 127.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        let arg = format!("{track} 0 1 2 pan");
+        assert!(apply(&mut set, id::SAMPLER_ZONE_FADE, Some(&arg)).is_err());
     }
 
     #[test]
