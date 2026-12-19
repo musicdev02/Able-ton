@@ -400,11 +400,27 @@ fn render_clips_map(
                     .notes
                     .iter()
                     .filter(|n| n.pitch == pad.note)
-                    .map(|n| ableton_model::Note {
-                        pitch: 60,
-                        start: n.start,
-                        duration: n.duration,
-                        velocity: n.velocity,
+                    .map(|n| {
+                        // A later hit on another pad of the same choke
+                        // group cuts this one (manual §26.7).
+                        let cut = clip
+                            .notes
+                            .iter()
+                            .filter(|m| m.start > n.start && m.pitch != pad.note)
+                            .filter(|m| {
+                                pad.choke.is_some()
+                                    && pads
+                                        .iter()
+                                        .any(|q| q.note == m.pitch && q.choke == pad.choke)
+                            })
+                            .map(|m| m.start - n.start)
+                            .fold(n.duration, f64::min);
+                        ableton_model::Note {
+                            pitch: 60,
+                            start: n.start,
+                            duration: cut,
+                            velocity: n.velocity,
+                        }
                     })
                     .collect();
                 if hits.notes.is_empty() {
@@ -4166,6 +4182,7 @@ struct DrumPad {
     voice: Voice,
     sample: Mixdown,
     rack_gain: f32,
+    choke: Option<u8>,
 }
 
 /// The pads of the track's first active Drum Rack whose sample loads.
@@ -4187,6 +4204,7 @@ fn drum_pads(track: &Track) -> Vec<DrumPad> {
                 voice: voice_from_device(c)?,
                 sample: read_wav(Path::new(c.source.as_deref()?)).ok()?,
                 rack_gain,
+                choke: c.choke,
             })
         })
         .collect()
@@ -4945,6 +4963,7 @@ mod tests {
                     source: Some(library.to_string_lossy().to_string()),
                     state_hex: state_hex.map(str::to_string),
                     receive: None,
+                    choke: None,
                 },
             )
             .unwrap();
@@ -5296,6 +5315,60 @@ mod tests {
         assert!((390..=410).contains(&sn), "snare crossings {sn}");
         // A note with no pad still plays the rack's decaying hit.
         assert!(window(2.0).iter().any(|v| v.abs() > 0.01));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn drum_rack_choke_group_cuts_other_members() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join("able-ton-drum-choke-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, amp: f32| {
+            let tone: Vec<f32> = (0..132_300)
+                .map(|i| (TAU * 200.0 * i as f64 / 44_100.0).sin() as f32 * amp)
+                .collect();
+            let path = dir.join(name);
+            let mix = Mixdown {
+                sample_rate: 44_100,
+                left: tone.clone(),
+                right: tone,
+            };
+            write_wav(&path, &mix).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let open = write("open.wav", 0.5);
+        let closed = write("closed.wav", 0.0);
+        let tail = |choke: bool| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            set.add_device(track, ableton_devices::default_state("drumrack").unwrap())
+                .unwrap();
+            let pad = ableton_devices::default_state("simpler").unwrap();
+            set.set_drum_pad_sample(track, 0, 46, open.clone(), pad.clone())
+                .unwrap();
+            set.set_drum_pad_sample(track, 0, 42, closed.clone(), pad)
+                .unwrap();
+            if choke {
+                set.set_drum_pad_choke(track, 46, Some(1)).unwrap();
+                set.set_drum_pad_choke(track, 42, Some(1)).unwrap();
+            }
+            let clip = set.add_clip(track, "Hats", 4.0).unwrap();
+            for (pitch, start, duration) in [(46u8, 0.0, 4.0), (42, 1.0, 0.25)] {
+                let note = Note {
+                    pitch,
+                    start,
+                    duration,
+                    velocity: 127,
+                };
+                set.add_note(clip, note).unwrap();
+            }
+            let mix = render_set(&set, 3.0, 44_100).left;
+            mix[88_200..110_250]
+                .iter()
+                .fold(0f32, |m, v| m.max(v.abs()))
+        };
+        assert!(tail(false) > 0.1, "open hat rings without a choke group");
+        assert!(tail(true) < 1e-4, "the closed hat chokes the open hat");
         let _ = std::fs::remove_dir_all(dir);
     }
 

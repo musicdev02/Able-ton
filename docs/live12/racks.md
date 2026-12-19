@@ -26,8 +26,9 @@ rows 6–11/16/17, synthesized in an observer step.
   (chain Receive = note; re-drop replaces). A pad note plays its sample
   unpitched through a Simpler-style voice at track volume x chain Volume;
   other notes use the track instrument. Browser audio onto a track with a
-  Drum Rack fills the next empty pad from C1 (36, unknown #10). Gaps: choke
-  groups, Play/Preview, pad view grid, chromatic multi-drop.
+  Drum Rack fills the next empty pad from C1 (36, unknown #10). Choke: `drum.pad_choke track note
+  group` (1-16, 0 clears); a later hit on another member cuts the pad.
+  Gaps: Play/Preview, pad view grid, chromatic multi-drop.
 - Audio Effect Rack holds a nested chain (`rack.device.add`) processed in
   order, then its Volume; a rack-with-Utility render is bit-identical to the
   direct device (tested).

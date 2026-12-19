@@ -222,6 +222,9 @@ pub struct DeviceState {
     /// For a Drum Rack pad chain: the MIDI note it receives.
     #[serde(default)]
     pub receive: Option<u8>,
+    /// For a Drum Rack pad chain: its choke group (1-16); members cut each other.
+    #[serde(default)]
+    pub choke: Option<u8>,
 }
 
 /// One automation point: time in seconds from the Set start, value in the target's unit.
@@ -1527,6 +1530,38 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Put the pad receiving `note` on the track's first Drum Rack into a
+    /// choke group (1-16), or out of one with `None`.
+    pub fn set_drum_pad_choke(
+        &mut self,
+        track_id: u64,
+        note: u8,
+        group: Option<u8>,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let rack = track
+            .devices
+            .iter()
+            .position(|d| d.id == "drumrack")
+            .ok_or(ModelError::DeviceNotFound(0))?;
+        let pad = track.devices[rack]
+            .chain
+            .iter()
+            .position(|c| c.receive == Some(note))
+            .ok_or(ModelError::DeviceNotFound(note as usize))?;
+        self.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                t.devices[rack].chain[pad].choke = group;
+            }
+        });
+        Ok(())
+    }
+
     /// Point a device at a file (a sample for Simpler/Impulse); `None`
     /// clears it.
     pub fn set_device_source(
@@ -1939,6 +1974,7 @@ mod tests {
             source: None,
             state_hex: None,
             receive: None,
+            choke: None,
         };
         assert_eq!(set.add_device(id, device).unwrap(), 0);
         set.set_device_param(id, 0, 0, -6.0).unwrap();
@@ -1990,6 +2026,7 @@ mod tests {
             source: None,
             state_hex: None,
             receive: None,
+            choke: None,
         };
         set.add_device(track, rack).unwrap();
         let effect = DeviceState {
@@ -2001,6 +2038,7 @@ mod tests {
             source: None,
             state_hex: None,
             receive: None,
+            choke: None,
         };
         set.add_rack_device(track, 0, effect).unwrap();
         assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
@@ -2017,6 +2055,7 @@ mod tests {
                     source: None,
                     state_hex: None,
                     receive: None,
+                    choke: None,
                 }
             )
             .is_err());
@@ -2035,6 +2074,7 @@ mod tests {
             source: None,
             state_hex: None,
             receive: None,
+            choke: None,
         };
         set.add_device(track, device).unwrap();
         let mac = set.add_macro(track, "Tone").unwrap();
@@ -2239,6 +2279,7 @@ mod tests {
             source: None,
             state_hex: None,
             receive: None,
+            choke: None,
         };
         set.add_device(track, device).unwrap();
         set.map_macro_curve(

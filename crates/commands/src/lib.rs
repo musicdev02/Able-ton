@@ -76,6 +76,7 @@ pub mod id {
     pub const DEVICE_ADD_PRESET: &str = "device.add_preset";
     pub const DEVICE_SAMPLE: &str = "device.sample";
     pub const DRUM_PAD_SAMPLE: &str = "drum.pad_sample";
+    pub const DRUM_PAD_CHOKE: &str = "drum.pad_choke";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -632,6 +633,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::DRUM_PAD_CHOKE,
+        label: "Set Pad Choke Group",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_ADD_PRESET,
         label: "Add Device Preset",
         shortcut: "",
@@ -1026,6 +1034,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 source: Some(path.to_string()),
                 state_hex: None,
                 receive: None,
+                choke: None,
             };
             let index = set.add_device(track, state).map_err(err)?;
             note(format!("device {index}"))
@@ -1107,6 +1116,22 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_drum_pad_sample(track, rack, pitch, path.clone(), pad)
                 .map_err(err)?;
             note(format!("pad {pitch} plays {path}"))
+        }
+        id::DRUM_PAD_CHOKE => {
+            // "track note group": group 1-16, 0 for none (manual §26.7).
+            let (track, rest) = split_id_text(arg)?;
+            let mut parts = rest.split_whitespace().map(|p| p.parse::<u8>().ok());
+            let (Some(Some(pitch)), Some(Some(group)), None) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return Err("drum.pad_choke needs \"track note group\"".into());
+            };
+            if group > 16 {
+                return Err("choke group must be 0-16".into());
+            }
+            set.set_drum_pad_choke(track, pitch, (group > 0).then_some(group))
+                .map_err(err)?;
+            note(format!("pad {pitch} choke group {group}"))
         }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
@@ -1530,6 +1555,29 @@ fn parse_bool(text: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn drum_pad_choke_sets_and_clears_group() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let arg = format!("{track} 42 /hat.wav");
+        apply(&mut set, id::DRUM_PAD_SAMPLE, Some(&arg)).unwrap();
+        apply(&mut set, id::DRUM_PAD_CHOKE, Some(&format!("{track} 42 1"))).unwrap();
+        let choke = |set: &LiveSet| {
+            let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+            t.devices[0].chain[0].choke
+        };
+        assert_eq!(choke(&set), Some(1));
+        apply(&mut set, id::DRUM_PAD_CHOKE, Some(&format!("{track} 42 0"))).unwrap();
+        assert_eq!(choke(&set), None);
+        for bad in ["42 17", "43 1", "42", "42 1 2"] {
+            let arg = format!("{track} {bad}");
+            assert!(
+                apply(&mut set, id::DRUM_PAD_CHOKE, Some(&arg)).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn drum_pad_sample_adds_rack_and_pads_then_replaces() {
