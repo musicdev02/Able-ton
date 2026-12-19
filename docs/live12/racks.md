@@ -30,7 +30,8 @@ rows 6–11/16/17, synthesized in an observer step.
 
 - Instrument Rack: with Round Robin off, the instruments in its chain play in
   parallel (layered); `rack.zone track chain lowkey highkey lowvel highvel`
-  gives a chain a key and velocity zone (no args after chain clears it).
+  gives a chain a key and velocity zone (no args after chain clears it);
+  the rack panel lists chains and a click opens a zone prompt.
   Gaps: zone fades, chain-select zones, per-chain volume/pan/solo, chain
   effects per chain, Randomize, Variations.
 - Drum Rack pads: `drum.pad_sample track note path` puts a sample on a pad
@@ -39,7 +40,8 @@ rows 6–11/16/17, synthesized in an observer step.
   other notes use the track instrument. Browser audio onto a track with a
   Drum Rack fills the next empty pad from C1 (36, unknown #10). Choke: `drum.pad_choke track note
   group` (1-16, 0 clears); a later hit on another member cuts the pad.
-  Gaps: Play/Preview, pad view grid, chromatic multi-drop.
+  The Drum Rack panel lists pads (note, sample, choke); a click
+  cycles the choke group. Gaps: Play/Preview, pad view grid, chromatic multi-drop.
 - Audio Effect Rack holds a nested chain (`rack.device.add`) processed in
   order, then its Volume; a rack-with-Utility render is bit-identical to the
   direct device (tested).

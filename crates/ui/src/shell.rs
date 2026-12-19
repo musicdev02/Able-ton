@@ -46,6 +46,8 @@ pub enum TextPurpose {
     LibraryTag,
     OpenSet,
     SaveSetAs,
+    /// Key and velocity zone of this Instrument Rack chain.
+    ChainZone(u16),
 }
 
 /// An in-progress value entry (rename field or typed-in tempo).
@@ -539,6 +541,7 @@ impl Shell {
             TextPurpose::LibraryTag => "Add Tag",
             TextPurpose::OpenSet => "Open Live Set (path)",
             TextPurpose::SaveSetAs => "Save Live Set As (path)",
+            TextPurpose::ChainZone(_) => "Chain Zone (low key, high key, low vel, high vel)",
         };
         let mut submit = false;
         egui::Window::new(title)
@@ -599,6 +602,16 @@ impl Shell {
                         self.info_text = format!("Tagged item with '{token}'.");
                     }
                     _ => self.info_text = "No library item selected for tagging.".to_string(),
+                }
+            }
+            TextPurpose::ChainZone(chain) => {
+                // Empty clears the zone (the chain plays every note).
+                match self.set.state().tracks.get(self.selected_track) {
+                    Some(track) => {
+                        let arg = format!("{} {chain} {}", track.id, entry.buffer.trim());
+                        self.run_model(ableton_commands::id::RACK_ZONE, Some(arg.trim()));
+                    }
+                    None => self.info_text = "No track selected.".to_string(),
                 }
             }
             TextPurpose::OpenSet => {
@@ -1245,6 +1258,40 @@ impl Shell {
                     },
                     self.library.len()
                 );
+            }
+            Action::CyclePadChoke(note) => {
+                let Some(track) = self.set.state().tracks.get(self.selected_track) else {
+                    return;
+                };
+                let pad = track
+                    .devices
+                    .iter()
+                    .find(|d| d.id == "drumrack")
+                    .and_then(|r| r.chain.iter().find(|c| c.receive == Some(note)));
+                if let Some(pad) = pad {
+                    let next = pad.choke.map_or(1, |g| (g + 1) % 17);
+                    let arg = format!("{} {note} {next}", track.id);
+                    self.run_model(ableton_commands::id::DRUM_PAD_CHOKE, Some(&arg));
+                }
+            }
+            Action::EditChainZone(chain) => {
+                let zone = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(self.selected_track)
+                    .and_then(|t| t.devices.iter().find(|d| d.id == "instrrack"))
+                    .and_then(|r| r.chain.get(chain as usize))
+                    .map(|c| c.zone);
+                if let Some(zone) = zone {
+                    let initial = zone.map_or("0 127 1 127".to_string(), |z| {
+                        format!(
+                            "{} {} {} {}",
+                            z.keys[0], z.keys[1], z.velocities[0], z.velocities[1]
+                        )
+                    });
+                    self.begin_text_entry(TextPurpose::ChainZone(chain), initial);
+                }
             }
             Action::SelectDevice(index) => {
                 let count = self
@@ -2075,14 +2122,26 @@ impl Shell {
                     r.detail.max,
                 );
                 let strip_h = if track.macros.is_empty() { 0.0 } else { 54.0 };
-                for (index, rect) in device_cells(&track.devices, body, strip_h)
-                    .into_iter()
-                    .enumerate()
-                {
+                let cells = device_cells(&track.devices, body, strip_h);
+                for (index, rect) in cells.iter().copied().enumerate() {
                     out.push(Hit {
                         rect,
                         action: Action::SelectDevice(index as u16),
                     });
+                }
+                // Chain rows sit on top of their device's select hit.
+                for (device, cell) in track.devices.iter().zip(&cells) {
+                    let params = ableton_devices::spec(&device.id).map_or(0, |s| s.params.len());
+                    for (k, (_, action)) in chain_rows(device).into_iter().enumerate() {
+                        let bar = param_bar(*cell, params + k);
+                        out.push(Hit {
+                            rect: Rect::from_min_size(
+                                Pos2::new(bar.left(), bar.top() - 14.0),
+                                Vec2::new(bar.width(), 20.0),
+                            ),
+                            action,
+                        });
+                    }
                 }
             }
         }
@@ -3507,6 +3566,22 @@ impl Shell {
                                         c.accent,
                                     );
                                 }
+                                let params = spec.params.len();
+                                for (k, (label, _)) in chain_rows(device).iter().enumerate() {
+                                    let bar = param_bar(cell, params + k);
+                                    let row = Rect::from_min_size(
+                                        Pos2::new(bar.left(), bar.top() - 14.0),
+                                        Vec2::new(bar.width(), 18.0),
+                                    );
+                                    p.rect_filled(row, 2.0, c.panel_alt);
+                                    p.text(
+                                        row.left_center() + Vec2::new(4.0, 0.0),
+                                        Align2::LEFT_CENTER,
+                                        label,
+                                        FontId::proportional(m.font_small),
+                                        c.text,
+                                    );
+                                }
                             }
                         }
                     }
@@ -3673,7 +3748,7 @@ fn device_cells(devices: &[ableton_model::DeviceState], body: Rect, strip_h: f32
         .iter()
         .map(|device| {
             let params = match ableton_devices::spec(&device.id) {
-                Some(spec) if device.id != "phaser" => spec.params.len(),
+                Some(spec) if device.id != "phaser" => spec.params.len() + chain_rows(device).len(),
                 _ => 0,
             };
             let columns = params.div_ceil(rows).max(1) as f32;
@@ -3685,6 +3760,52 @@ fn device_cells(devices: &[ableton_model::DeviceState], body: Rect, strip_h: f32
             cell
         })
         .collect()
+}
+
+/// Rows listed after a rack's sliders: Drum Rack pads (click cycles the
+/// choke group) and Instrument Rack chains (click edits the zone).
+fn chain_rows(device: &ableton_model::DeviceState) -> Vec<(String, Action)> {
+    let file = |c: &ableton_model::DeviceState| {
+        c.source
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_stem()?.to_str())
+            .unwrap_or("empty")
+            .to_string()
+    };
+    match device.id.as_str() {
+        "drumrack" => device
+            .chain
+            .iter()
+            .filter_map(|c| {
+                let note = c.receive?;
+                let names = [
+                    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+                ];
+                let name = format!("{}{}", names[note as usize % 12], note as i32 / 12 - 2);
+                let choke = c.choke.map_or("-".to_string(), |g| g.to_string());
+                let label = format!("{name} {} · choke {choke}", file(c));
+                Some((label, Action::CyclePadChoke(note)))
+            })
+            .collect(),
+        "instrrack" => device
+            .chain
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let zone = c.zone.map_or("all notes".to_string(), |z| {
+                    format!(
+                        "keys {}-{} · vel {}-{}",
+                        z.keys[0], z.keys[1], z.velocities[0], z.velocities[1]
+                    )
+                });
+                (
+                    format!("{} · {zone}", c.name),
+                    Action::EditChainZone(i as u16),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// The slider bar of parameter `index` in a device cell (column-major).
@@ -4685,6 +4806,68 @@ mod tests {
         assert!(bars.iter().all(|b| b.bottom() <= cell.bottom()
             && b.left() >= cell.left()
             && b.right() <= cell.right()));
+    }
+
+    #[test]
+    fn rack_rows_edit_pad_choke_and_chain_zone() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.add_track(ableton_model::TrackKind::Midi);
+        let index = s
+            .set
+            .state()
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .unwrap();
+        s.selected_track = index;
+        let pad = ableton_devices::default_state("simpler").unwrap();
+        s.set
+            .add_device(track, ableton_devices::default_state("drumrack").unwrap())
+            .unwrap();
+        s.set
+            .set_drum_pad_sample(track, 0, 36, "/k/kick.wav".into(), pad)
+            .unwrap();
+        let mut rack = ableton_devices::default_state("instrrack").unwrap();
+        rack.chain
+            .push(ableton_devices::default_state("operator").unwrap());
+        s.set.add_device(track, rack).unwrap();
+        s.detail_open = true;
+        s.detail_page = DetailPage::Device;
+        let r = geometry::layout(
+            egui::vec2(1600.0, 900.0),
+            &s.theme.metrics,
+            true,
+            true,
+            true,
+        );
+        let hits = s.hits(&r);
+        let row = |a: Action| hits.iter().rposition(|h| h.action == a).unwrap();
+        let select = hits
+            .iter()
+            .position(|h| h.action == Action::SelectDevice(0))
+            .unwrap();
+        // Rows are registered after (on top of) the device select hit.
+        assert!(row(Action::CyclePadChoke(36)) > select);
+        assert!(row(Action::EditChainZone(0)) > select);
+        let labels = chain_rows(&s.set.state().tracks[index].devices[0]);
+        assert_eq!(labels[0].0, "C1 kick · choke -");
+        // Choke cycles none -> 1 -> 2.
+        let choke = |s: &Shell| s.set.state().tracks[index].devices[0].chain[0].choke;
+        s.apply(Action::CyclePadChoke(36));
+        assert_eq!(choke(&s), Some(1));
+        s.apply(Action::CyclePadChoke(36));
+        assert_eq!(choke(&s), Some(2));
+        // Zone: the prompt starts at the full range, then sets and clears.
+        s.apply(Action::EditChainZone(0));
+        assert_eq!(s.text_entry.as_ref().unwrap().buffer, "0 127 1 127");
+        s.text_entry.as_mut().unwrap().buffer = "36 59 1 100".into();
+        s.submit_text_entry();
+        let zone = |s: &Shell| s.set.state().tracks[index].devices[1].chain[0].zone;
+        assert_eq!(zone(&s).unwrap().keys, [36, 59]);
+        s.apply(Action::EditChainZone(0));
+        s.text_entry.as_mut().unwrap().buffer = String::new();
+        s.submit_text_entry();
+        assert_eq!(zone(&s), None);
     }
 
     #[test]

@@ -112,6 +112,10 @@ pub enum Action {
     RemoveTagOverride(u16),
     SelectDevice(u16),
     OpenDeviceForTrack(u16),
+    /// Drum Rack pad on this note: next choke group (none, 1..16, none).
+    CyclePadChoke(u8),
+    /// Instrument Rack chain: type its key and velocity zone.
+    EditChainZone(u16),
 }
 
 impl Action {
@@ -172,6 +176,8 @@ impl Action {
                 c::VIEW_BROWSER
             }
             SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
+            CyclePadChoke(_) => c::DRUM_PAD_CHOKE,
+            EditChainZone(_) => c::RACK_ZONE,
             SaveSet => c::SET_SAVE,
             ExportAudio => c::SET_EXPORT,
             ExportMidi => c::MIDI_EXPORT,
