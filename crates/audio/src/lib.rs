@@ -922,6 +922,8 @@ enum Voice {
         /// Filter 2: type (0 off, LP, HP, BP, notch), cutoff Hz, reso 0..1,
         /// routing (0 series, 1 parallel).
         filter2: [f32; 4],
+        /// Noise color 0..1 (1 white) and sync ratio 0..1.
+        color_sync: [f32; 2],
     },
     Pluck {
         feedback: f32,
@@ -1262,6 +1264,16 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                     .clamp(30.0, 18_000.0),
                 value(25).clamp(0.0, 100.0) / 100.0,
                 value(26).round().clamp(0.0, 1.0),
+            ],
+            color_sync: [
+                device
+                    .values
+                    .get(27)
+                    .copied()
+                    .unwrap_or(100.0)
+                    .clamp(0.0, 100.0)
+                    / 100.0,
+                value(28).clamp(0.0, 100.0) / 100.0,
             ],
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
@@ -2965,6 +2977,7 @@ fn render_notes(
         // Analog filter (TPT state-variable) integrator state.
         let mut an_svf = [0.0f64; 2];
         let mut an_svf2 = [0.0f64; 2];
+        let mut an_noise = 0.0f64;
         // Sampler filter: two cascaded stages for 24 dB.
         let mut smp_svf = [[0.0f64; 2]; 2];
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
@@ -3487,14 +3500,22 @@ fn render_notes(
                     lfo,
                     fenv,
                     filter2,
+                    color_sync,
                     ..
                 } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
                     let cycles = detuned * i as f64 / sr;
-                    let frac = cycles.fract();
+                    let [color, sync] = color_sync;
+                    // Sync: the audible phase restarts each hidden cycle.
+                    let heard = if sync > 0.0 {
+                        cycles.fract() * (1.0 + 3.0 * sync as f64)
+                    } else {
+                        cycles
+                    };
+                    let frac = heard.fract();
                     let duty = 0.5 * width as f64;
                     let mut v = match wave as i32 {
-                        0 => (TAU * cycles).sin(),
+                        0 => (TAU * heard).sin(),
                         2 => {
                             if frac < duty {
                                 1.0
@@ -3538,7 +3559,17 @@ fn render_notes(
                             };
                     }
                     if noise > 0.0 {
-                        v += noise as f64 * white(0x4e01);
+                        let n = white(0x4e01);
+                        let n = if color < 1.0 {
+                            // One-pole low-pass from 200 Hz (0%) upward.
+                            let cutoff = 200.0 * 2f64.powf(color as f64 * 7.0);
+                            let a = 1.0 - (-TAU * cutoff / sr).exp();
+                            an_noise += a * (n - an_noise);
+                            an_noise
+                        } else {
+                            n
+                        };
+                        v += noise as f64 * n;
                     }
                     let mix_in = v;
                     if cutoff < 18_000.0 {
@@ -6804,6 +6835,12 @@ mod tests {
         assert_ne!(detuned, octave);
         let noisy = build(&[(0, 0.0), (11, 50.0)], None);
         assert!(bright(&noisy) > 20.0 * bright(&sine));
+        // Noise Color 0% darkens the noise; Sync adds upper harmonics.
+        let dull = build(&[(0, 0.0), (11, 50.0), (27, 0.0)], None);
+        assert!(bright(&dull) < 0.2 * bright(&noisy));
+        let synced = build(&[(28, 60.0)], None);
+        assert!(bright(&synced) > 1.5 * bright(&saw));
+        assert_eq!(build(&[], Some(27)), saw);
         assert!(noisy.iter().chain(&octave).all(|v| v.is_finite()));
     }
 

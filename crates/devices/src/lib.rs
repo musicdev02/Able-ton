@@ -289,6 +289,11 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("Filter 2 Reso", "%", 0.0, 100.0, 0.0),
     // 0 series (F1 into F2), 1 parallel (both on the oscillator mix, summed).
     p("Filter Routing", "", 0.0, 1.0, 0.0),
+    // Noise Color: 6 dB/oct low-pass on the noise (100% is white).
+    p("Noise Color", "%", 0.0, 100.0, 100.0),
+    // Sync (Mode Sync): Osc 1 restarts each cycle of a hidden oscillator
+    // and runs up to 4x faster at 100% (0% no effect).
+    p("Sync Ratio", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
