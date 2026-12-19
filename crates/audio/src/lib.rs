@@ -833,8 +833,8 @@ enum Voice {
         steep: bool,
         /// Volume envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO to amp level: rate in Hz, depth 0..1.
-        lfo: [f32; 2],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
+        lfo: [f32; 3],
     },
     Looplet {
         heads: usize,
@@ -861,8 +861,8 @@ enum Voice {
         algorithm: u8,
         /// Oscillators C and D: ratio and level 0..1 each.
         osc_cd: [f32; 4],
-        /// LFO to amp level: rate in Hz, depth 0..1.
-        lfo: [f32; 2],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
+        lfo: [f32; 3],
     },
     Wavetable {
         position: f32,
@@ -878,8 +878,8 @@ enum Voice {
         spread: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO to amp level: rate in Hz, depth 0..1.
-        lfo: [f32; 2],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
+        lfo: [f32; 3],
     },
     Analog {
         wave: f32,
@@ -899,8 +899,8 @@ enum Voice {
         noise: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO to amp level: rate in Hz, depth 0..1.
-        lfo: [f32; 2],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
+        lfo: [f32; 3],
     },
     Pluck {
         feedback: f32,
@@ -952,8 +952,8 @@ enum Voice {
         transpose: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
-        /// LFO to amp level: rate in Hz, depth 0..1.
-        lfo: [f32; 2],
+        /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1.
+        lfo: [f32; 3],
     },
     Meld {
         a_type: u8,
@@ -1434,16 +1434,31 @@ fn adsr_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 4] {
     [ms(0), ms(1), sustain.clamp(0.0, 100.0) / 100.0, ms(3)]
 }
 
-/// LFO Rate (Hz) and Amount (%) appended at `base`; absent is off.
-fn lfo_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 2] {
+/// LFO Rate (Hz), Amount (%) and, for devices with a filter, LFO to
+/// Filter (%), appended at `base`; absent is off.
+fn lfo_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 3] {
     let rate = device
         .values
         .get(base)
         .copied()
         .unwrap_or(5.0)
         .clamp(0.01, 30.0);
-    let amount = device.values.get(base + 1).copied().unwrap_or(0.0);
-    [rate, amount.clamp(0.0, 100.0) / 100.0]
+    let amount = |i: usize| {
+        device
+            .values
+            .get(base + i)
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(0.0, 100.0)
+            / 100.0
+    };
+    [rate, amount(1), amount(2)]
+}
+
+/// Cutoff swept by the LFO: ±4 octaves at full filter depth.
+fn lfo_cutoff(cutoff: f32, lfo: [f32; 3], t: f64) -> f64 {
+    let sweep = 4.0 * lfo[2] as f64 * (TAU * lfo[0] as f64 * t).sin();
+    (cutoff as f64 * sweep.exp2()).max(20.0)
 }
 
 /// Tremolo gain at `t` seconds: starts at full level and dips by `depth`.
@@ -3090,6 +3105,7 @@ fn render_notes(
                     cutoff,
                     res,
                     steep,
+                    lfo,
                     ..
                 } if loaded.is_some() => match loaded {
                     None => 0.0,
@@ -3137,8 +3153,13 @@ fn render_notes(
                         let mut v = dry as f64;
                         if filter > 0 {
                             for stage in smp_svf.iter_mut().take(if steep { 2 } else { 1 }) {
-                                let [lp, bp, hp] =
-                                    svf_tick(stage, v, cutoff as f64, res as f64, sr);
+                                let [lp, bp, hp] = svf_tick(
+                                    stage,
+                                    v,
+                                    lfo_cutoff(cutoff, lfo, i as f64 / sr),
+                                    res as f64,
+                                    sr,
+                                );
                                 v = match filter {
                                     1 => lp,
                                     2 => hp,
@@ -3356,6 +3377,7 @@ fn render_notes(
                     reso,
                     osc2,
                     noise,
+                    lfo,
                     ..
                 } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
@@ -3411,7 +3433,8 @@ fn render_notes(
                     }
                     if cutoff < 18_000.0 {
                         // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
-                        v = svf_tick(&mut an_svf, v, cutoff as f64, reso as f64, sr)[0];
+                        let swept = lfo_cutoff(cutoff, lfo, i as f64 / sr);
+                        v = svf_tick(&mut an_svf, v, swept, reso as f64, sr)[0];
                     }
                     v as f32 * amp * env
                 }
@@ -6128,7 +6151,8 @@ mod tests {
             };
             set.add_note(clip, note).unwrap();
             let mut state = default_state(id).unwrap();
-            let base = state.values.len() - 2;
+            let filtered = matches!(id, "analog" | "sampler");
+            let base = state.values.len() - if filtered { 3 } else { 2 };
             match amount {
                 Some(a) => {
                     state.values[base] = 2.0;
@@ -6149,6 +6173,34 @@ mod tests {
             let trough = rms(&wobble[9_922..12_128]);
             assert!(trough < 0.1 * peak, "{id} trough {trough} vs peak {peak}");
         }
+        // LFO to Filter (Analog): a 500 Hz low-pass swept ±4 octaves at
+        // 2 Hz is far brighter at the sweep top (0.125 s) than the bottom.
+        let sweep = |depth: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 45,
+                start: 0.0,
+                duration: 2.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("analog").unwrap();
+            state.values[5] = 500.0;
+            let n = state.values.len();
+            state.values[n - 3] = 2.0;
+            state.values[n - 1] = depth;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let bright = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>();
+        let swept = sweep(100.0);
+        let top = bright(&swept[4_410..6_615]);
+        let bottom = bright(&swept[15_435..17_640]);
+        assert!(top > 20.0 * bottom, "sweep top {top} vs bottom {bottom}");
+        let still = sweep(0.0);
+        assert!((bright(&still[4_410..6_615]) / bright(&still[15_435..17_640]) - 1.0).abs() < 0.3);
     }
 
     #[test]

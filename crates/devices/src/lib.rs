@@ -253,6 +253,8 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
     p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
+    // LFO to filter cutoff, ±4 octaves at 100% (filter must be on).
+    p("LFO to Filter", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
@@ -292,6 +294,8 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
     p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
+    // LFO to filter cutoff, ±4 octaves at 100% (filter must be on).
+    p("LFO to Filter", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

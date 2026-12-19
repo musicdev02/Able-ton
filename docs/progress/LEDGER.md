@@ -484,3 +484,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred second full gate with Operator v3 | xtask ci exit 0: 339 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 LFO to amp level (tremolo) for Operator, Wavetable, Analog, Drift, Sampler: appended LFO Rate/Amount; Amount 0 bit-identical; applies in step clips too. Catalog LFO rows (§1c-§1f, §1l Modulation); pitch/filter destinations are gaps. | 1 new test | devices.md rows 1, 3, 10, 11, 14 |
 | 2026-12-19 | implementer | Two hundred third full gate with synth LFO | xtask ci exit 0: 340 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 LFO to filter cutoff for Analog and Sampler (appended LFO to Filter, ±4 octaves); 0 bit-identical. Catalog: §1e Filters (cutoff modulation from LFO), §1l Modulation. | LFO test extended | devices.md rows 1, 11 |
+| 2026-12-19 | implementer | Two hundred fourth full gate with LFO filter sweep | xtask ci exit 0: 340 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
