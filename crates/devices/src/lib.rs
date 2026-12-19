@@ -377,6 +377,10 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     // Loop/Trigger: time to fall from Sustain back to the start before
     // the next Attack (range not stated; ours); 0 restarts at once.
     p("Env Loop Time", "ms", 0.0, 20000.0, 0.0),
+    // Zone Round Robin (§32.10.5): 0 off (overlapping zones layer),
+    // 1 Forward, 2 Backward, 3 Random; each note plays one of the zones
+    // that hold it. "Other" and the reset interval are gaps.
+    p("Round Robin", "", 0.0, 3.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

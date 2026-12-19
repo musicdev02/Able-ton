@@ -360,7 +360,13 @@ fn render_clips_map(
     let robin = robin_voices(track);
     let sample = instrument_sample(track);
     let pads = drum_pads(track);
-    let layers = rack_layers(track).or_else(|| sampler_zones(track));
+    let rack = rack_layers(track);
+    let zone_robin = if rack.is_none() {
+        sampler_robin(track)
+    } else {
+        0
+    };
+    let layers = rack.or_else(|| sampler_zones(track));
     let single = [(voice, None, sample, [0.0, 0.0, 1.0, 0.0, 0.0, 1.0])];
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
@@ -388,10 +394,45 @@ fn render_clips_map(
             // An Instrument Rack plays its chains in parallel, each on the
             // notes inside its zone; otherwise the track voice plays all.
             let layers = layers.as_deref().unwrap_or(&single);
-            for (voice, zone, sample, [fade_low, fade_high, curve, vel_low, vel_high, select]) in
-                layers
+            // Sampler Round Robin: each note, in time order, goes to one
+            // of the zones holding it instead of all of them.
+            let picks = (zone_robin > 0).then(|| {
+                let mut order: Vec<usize> = (0..rest.notes.len()).collect();
+                order.sort_by(|&a, &b| rest.notes[a].start.total_cmp(&rest.notes[b].start));
+                let mut picks = vec![usize::MAX; rest.notes.len()];
+                let mut count = 0usize;
+                for k in order {
+                    let n = &rest.notes[k];
+                    let held: Vec<usize> = (0..layers.len())
+                        .filter(|&i| layers[i].1.is_none_or(|z| z.contains(n.pitch, n.velocity)))
+                        .collect();
+                    if held.is_empty() {
+                        continue;
+                    }
+                    let m = held.len();
+                    let j = match zone_robin {
+                        2 => m - 1 - count % m,
+                        3 => (count.wrapping_mul(2_654_435_761) >> 7) % m,
+                        _ => count % m,
+                    };
+                    picks[k] = held[j];
+                    count += 1;
+                }
+                picks
+            });
+            for (
+                layer,
+                (voice, zone, sample, [fade_low, fade_high, curve, vel_low, vel_high, select]),
+            ) in layers.iter().enumerate()
             {
                 let mut notes = rest.clone();
+                if let Some(picks) = &picks {
+                    let mut k = 0;
+                    notes.notes.retain(|_| {
+                        k += 1;
+                        picks[k - 1] == layer
+                    });
+                }
                 if let Some(zone) = zone {
                     notes.notes.retain(|n| zone.contains(n.pitch, n.velocity));
                     // Fades run inward from each edge: 1 at the edge's far
@@ -4985,6 +5026,19 @@ fn sampler_zones(track: &Track) -> Option<Vec<Layer>> {
     Some(layers)
 }
 
+/// The Round Robin mode of the track's first active Sampler with zones
+/// (0 off, 1 Forward, 2 Backward, 3 Random).
+fn sampler_robin(track: &Track) -> u8 {
+    track
+        .devices
+        .iter()
+        .find(|d| !d.bypass && d.id == "sampler" && !d.chain.is_empty())
+        .and_then(|d| d.values.get(28).copied())
+        .unwrap_or(0.0)
+        .round()
+        .clamp(0.0, 3.0) as u8
+}
+
 /// The sample loaded into the track's first Simpler, Impulse or Sampler, if any
 /// (`DeviceState::source`); unreadable files play as if none were loaded.
 fn instrument_sample(track: &Track) -> Option<Mixdown> {
@@ -6161,6 +6215,71 @@ mod tests {
             peak > zoned_peak * 1.3,
             "layered {peak} vs zoned {zoned_peak}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sampler_round_robin_alternates_overlapping_zones() {
+        use ableton_model::{Note, TrackKind, Zone};
+        let dir = std::env::temp_dir().join("able-ton-sampler-robin-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, hz: f64| {
+            let tone: Vec<f32> = (0..88_200)
+                .map(|i| (TAU * hz * i as f64 / 44_100.0).sin() as f32 * 0.5)
+                .collect();
+            let path = dir.join(name);
+            let mix = Mixdown {
+                sample_rate: 44_100,
+                left: tone.clone(),
+                right: tone,
+            };
+            write_wav(&path, &mix).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        set.add_device(track, ableton_devices::default_state("sampler").unwrap())
+            .unwrap();
+        let full = Zone {
+            keys: [0, 127],
+            velocities: [1, 127],
+        };
+        for (name, hz) in [("a.wav", 200.0), ("b.wav", 1000.0)] {
+            set.add_sampler_zone(track, 0, write(name, hz), 60, full)
+                .unwrap();
+        }
+        let clip = set.add_clip(track, "Robin", 8.0).unwrap();
+        for start in [0.0, 0.5] {
+            let note = Note {
+                pitch: 60,
+                start,
+                duration: 0.4,
+                velocity: 100,
+            };
+            set.add_note(clip, note).unwrap();
+        }
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        // Zero crossings in 0.1 s of each note: ~40 is 200 Hz, ~200 is 1 kHz.
+        let mut notes = |mode: f32| {
+            set.set_device_param(track, 0, 28, mode).unwrap();
+            let mix = render_set(&set, 1.0, 44_100).left;
+            [
+                crossings(&mix[2_205..6_615]),
+                crossings(&mix[24_255..28_665]),
+            ]
+        };
+        let near = |n: usize, want: usize| n.abs_diff(want) <= 5;
+        let [a, b] = notes(1.0);
+        assert!(near(a, 40) && near(b, 200), "forward {a} {b}");
+        let [a, b] = notes(2.0);
+        assert!(near(a, 200) && near(b, 40), "backward {a} {b}");
+        // Off layers both zones on every note: the mix is no single tone.
+        let [a, _] = notes(0.0);
+        assert!(!near(a, 40), "off layers {a}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
