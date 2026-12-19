@@ -274,6 +274,8 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("Filter 2 Type", "", 0.0, 4.0, 0.0),
     p("Filter 2 Freq", "Hz", 30.0, 18_000.0, 1000.0),
     p("Filter 2 Reso", "%", 0.0, 100.0, 0.0),
+    // 0 series (F1 into F2), 1 parallel (both on the oscillator mix, summed).
+    p("Filter Routing", "", 0.0, 1.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[

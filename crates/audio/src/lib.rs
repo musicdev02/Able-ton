@@ -907,8 +907,9 @@ enum Voice {
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
         fenv: [f32; 3],
-        /// Filter 2: type (0 off, LP, HP, BP, notch), cutoff Hz, reso 0..1.
-        filter2: [f32; 3],
+        /// Filter 2: type (0 off, LP, HP, BP, notch), cutoff Hz, reso 0..1,
+        /// routing (0 series, 1 parallel).
+        filter2: [f32; 4],
     },
     Pluck {
         feedback: f32,
@@ -1245,6 +1246,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                     .unwrap_or(1000.0)
                     .clamp(30.0, 18_000.0),
                 value(25).clamp(0.0, 100.0) / 100.0,
+                value(26).round().clamp(0.0, 1.0),
             ],
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
@@ -3515,20 +3517,29 @@ fn render_notes(
                     if noise > 0.0 {
                         v += noise as f64 * white(0x4e01);
                     }
+                    let mix_in = v;
                     if cutoff < 18_000.0 {
                         // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
                         let swept = mod_cutoff(cutoff, lfo, fenv, i as f64 / sr);
                         v = svf_tick(&mut an_svf, v, swept, reso as f64, sr)[0];
                     }
-                    let [kind2, cutoff2, reso2] = filter2;
+                    let [kind2, cutoff2, reso2, parallel] = filter2;
                     if kind2 > 0.0 {
+                        // Series feeds Filter 1's output; parallel feeds the
+                        // oscillator mix and sums both filters at half level.
+                        let input = if parallel > 0.5 { mix_in } else { v };
                         let [lp, bp, hp] =
-                            svf_tick(&mut an_svf2, v, cutoff2 as f64, reso2 as f64, sr);
-                        v = match kind2 as u8 {
+                            svf_tick(&mut an_svf2, input, cutoff2 as f64, reso2 as f64, sr);
+                        let out2 = match kind2 as u8 {
                             1 => lp,
                             2 => hp,
                             3 => bp,
                             _ => lp + hp,
+                        };
+                        v = if parallel > 0.5 {
+                            0.5 * (v + out2)
+                        } else {
+                            out2
                         };
                     }
                     v as f32 * amp * env
@@ -6473,6 +6484,28 @@ mod tests {
         let open2 = filter2(0.0);
         let hp2 = filter2(2.0);
         assert!(rms(&hp2[4_410..]) < 0.3 * rms(&open2[4_410..]));
+        // Parallel: the 2 kHz high-pass sees the unfiltered mix, so the
+        // sum keeps far more than the series chain, and differs from it.
+        let parallel = {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 45,
+                start: 0.0,
+                duration: 2.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("analog").unwrap();
+            state.values[5] = 500.0;
+            state.values[23] = 2.0;
+            state.values[24] = 2000.0;
+            state.values[26] = 1.0;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        assert!(rms(&parallel[4_410..]) > 2.0 * rms(&hp2[4_410..]));
         assert_eq!(filter2(-1.0), open2);
         assert!((bright(&still[4_410..6_615]) / bright(&still[15_435..17_640]) - 1.0).abs() < 0.3);
         // Filter envelope: +5 octaves decaying over 100 ms opens the

@@ -505,3 +505,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred thirteenth full gate with Analog Filter 2 | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | Sampler panel lists its zones (file, keys, root, velocity); a click opens a velocity prompt (`EditSamplerZone`, `TextPurpose::SamplerZone`). | rack rows test extended | devices.md row 11 |
 | 2026-12-19 | implementer | Two hundred fourteenth full gate with Sampler zone rows | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Analog Filter Routing: series (default, bit-identical) or parallel (both filters on the oscillator mix, summed at half). §1e Architecture (filters in series or parallel). | LFO test extended | devices.md row 1 |
+| 2026-12-19 | implementer | Two hundred fifteenth full gate with Analog parallel filters | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
