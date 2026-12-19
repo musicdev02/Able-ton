@@ -13,7 +13,7 @@ manual's description of each control.
 | # | Device | Panel state | Parameter catalog | Tag |
 |---|---|---|---|---|
 | 1 | Analog | v2: one oscillator (Wave sine/saw/rectangle, Detune, Volume) plus Pulse Width (100% square), Sub Level (sine or square one octave down), 12 dB low-pass Filter Freq/Reso (bypassed at 18 kHz); second oscillator, noise, second filter and filter types, amps, envelopes, LFOs, vibrato/unison/glide are gaps | §1e (facts; most ranges not stated) | documented |
-| 2 | Collision | stub | not started | documented |
+| 2 | Collision | stub | §1g (facts; most ranges not stated) | documented |
 | 3 | Drift | v2: Osc 1 with seven waves (Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle as our own shapes), fixed sine sub, white Noise, one-pole low-pass Cutoff, Drift (per-note ±25 ct and ±3 st cutoff), Transpose ±48 st, Volume; Osc 2 choice, resonance/Type II/HP, envelopes, LFO, Mod slots and voice modes are gaps | §1f (facts; most ranges not stated) | documented |
 | 4 | Drum Rack | stub | not started | documented |
 | 5 | Electric | stub | not started | documented |
@@ -125,6 +125,24 @@ recorded as `not stated`.
 | Mod section | Three source/destination pairs, -100..100%; sources Env 1, Env 2/Cyc, LFO, Key, Velocity, Modwheel, Pressure, Slide; destinations oscillator gains, Osc 1 Shape, Osc 2 Detune, noise gain, LP freq/res, HP freq, LFO rate, cycling envelope rate, main volume | §32.3 | documented |
 | Voice modes | Poly (one voice per note, up to 32 voices), Mono (four voices per note with Thickness for the extra three, Legato, Glide), Stereo (two voices panned, Spread), Unison (four detuned voices, Strength); Voices sets the maximum | §32.3 | documented |
 | Global | Drift (per-voice random pitch and cutoff offsets), Transpose -48..48 st, Volume, Vel > Vol, Note PB, PB Range | §32.3 | documented (Drift/Volume ranges `not stated`) |
+
+## 1g. Collision catalog (manual §32.2, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference (§32.2.1–32.2.7). Ranges the text omits are
+recorded as `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Two exciters (Mallet, Noise) drive two stereo resonators; with both exciters or both resonators off there is no sound; LFO, MIDI/MPE and Global sections | §32.2.1 | documented |
+| Mallet | On, Volume, Stiffness (soft and long vs hard and bright impact), Noise (impact noise amount), Color (noise pitch; inert at Noise 0); Key/Vel modulation | §32.2.2 | documented (ranges `not stated`) |
+| Noise exciter | On, filter LP, HP, BP or LP+HP, Freq, Res (bandwidth in LP+HP), Env Amt, Volume, ADSR (S 0 skips sustain, S 100 skips decay) | §32.2.3 | documented (ranges `not stated`) |
+| Resonator types | Beam, Marimba, String, Membrane, Plate, Pipe, Tube; Quality Eco..High (not for Pipe/Tube); copy 1→2 / 2→1; X/Y pad for Decay and Material/Radius | §32.2.4 | documented |
+| Resonator controls | Decay, Material (wood/rubber low, glass/metal high) or Radius (Pipe/Tube), Ratio (Membrane/Plate), Brightness, Inharm (negative compresses, positive stretches partials), Opening (Pipe: 0% one end closed, 100% both open), Hit with Rnd (0% centre), Note Off (0% ignore, 100% mute), Pos. L/Pos. R listening points | §32.2.4 | documented (ranges `not stated`) |
+| Tuning | Tune in semitones, Fine up to ±50 cents, Key tracking (default 100%; 200% doubles intervals; negative inverts), pitch envelope start and Time | §32.2.4.1 | documented |
+| Mixer | Gain, Pan (key-modulatable), Bleed (adds the dry exciter) | §32.2.4.2 | documented |
+| LFOs | Two; sine, square, triangle, saw up, saw down, stepped and smooth noise; Offset, Retrigger, two destinations with amounts, Rate in Hz or synced, Amount; LFOs can modulate each other | §32.2.5 | documented (ranges `not stated`) |
+| MIDI/MPE | Pitch bend, mod wheel, pressure and slide each to two destinations with amounts; Key and Vel sliders on mallet, noise, resonator and LFO parameters | §32.2.6 | documented |
+| Global | Voices, Retrig. (reuse a sounding voice), Structure 1 > 2 (serial: resonator 1 summed to mono into resonator 2) or 1 + 2 (parallel), Volume | §32.2.6.1 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
