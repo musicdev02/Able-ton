@@ -466,3 +466,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | One hundred ninety-third full gate with rack layers and zones | xtask ci exit 0: 336 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Sampler v2: appended Root Key, Detune, Reverse, Sustain Mode (default loop keeps old Sets identical) from devices.md §1l Sample tab/Playback rows. | sampler test extended | devices.md row 11 |
 | 2026-12-19 | implementer | One hundred ninety-fourth full gate with Sampler v2 | xtask ci exit 0: 336 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Sampler filter: Filter Type off/LP/HP/BP/notch, Freq, Res, 24 dB slope (cascaded TPT SVF); Analog now shares `svf_tick`. devices.md §1l Filter row (Clean circuit only). | sampler test extended | devices.md row 11 |
+| 2026-12-19 | implementer | One hundred ninety-fifth full gate with Sampler filter | xtask ci exit 0: 336 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

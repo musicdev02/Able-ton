@@ -825,6 +825,12 @@ enum Voice {
         reverse: bool,
         /// 0 no sustain loop, 1 loop, 2 back-and-forth (§32.10.6.1).
         sustain: u8,
+        /// 0 off, 1 low-pass, 2 high-pass, 3 band-pass, 4 notch (§32.10.8.1).
+        filter: u8,
+        cutoff: f32,
+        res: f32,
+        /// 24 dB slope instead of 12.
+        steep: bool,
     },
     Looplet {
         heads: usize,
@@ -1091,6 +1097,15 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .unwrap_or(1.0)
                 .round()
                 .clamp(0.0, 2.0) as u8,
+            filter: value(8).round().clamp(0.0, 4.0) as u8,
+            cutoff: device
+                .values
+                .get(9)
+                .copied()
+                .unwrap_or(20_000.0)
+                .clamp(20.0, 20_000.0),
+            res: value(10).clamp(0.0, 100.0) / 100.0,
+            steep: value(11) > 0.5,
         }),
         "looplet" => Some(Voice::Looplet {
             heads: (value(0).round() as usize).clamp(1, 4),
@@ -1333,6 +1348,22 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         "instrrack" => device.chain.iter().find_map(voice_from_device),
         _ => None,
     }
+}
+
+/// One sample of a 12 dB/oct TPT state-variable filter: returns
+/// [low-pass, band-pass, high-pass]. `res` 0..1 maps Q 0.5 to ~25.
+fn svf_tick(state: &mut [f64; 2], v: f64, cutoff: f64, res: f64, sr: f64) -> [f64; 3] {
+    let g = (std::f64::consts::PI * cutoff.min(0.45 * sr) / sr).tan();
+    let k = 2.0 - 1.96 * res;
+    let a1 = 1.0 / (1.0 + g * (g + k));
+    let a2 = g * a1;
+    let a3 = g * a2;
+    let v3 = v - state[1];
+    let v1 = a1 * state[0] + a2 * v3;
+    let v2 = state[1] + a2 * state[0] + a3 * v3;
+    state[0] = 2.0 * v1 - state[0];
+    state[1] = 2.0 * v2 - state[1];
+    [v2, v1, v - k * v1 - v2]
 }
 
 fn db_gain(db: f32) -> f32 {
@@ -2688,6 +2719,8 @@ fn render_notes(
         let mut op_lp = 0.0f32;
         // Analog filter (TPT state-variable) integrator state.
         let mut an_svf = [0.0f64; 2];
+        // Sampler filter: two cascaded stages for 24 dB.
+        let mut smp_svf = [[0.0f64; 2]; 2];
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
         // each stacked copy runs through its own filter instance.
         let mut meld_svf_a = [[0.0f32; 2]; 4];
@@ -2901,6 +2934,10 @@ fn render_notes(
                     detune,
                     reverse,
                     sustain,
+                    filter,
+                    cutoff,
+                    res,
+                    steep,
                     ..
                 } if loaded.is_some() => match loaded {
                     None => 0.0,
@@ -2937,14 +2974,28 @@ fn render_notes(
                             pos = first + last - pos;
                         }
                         let k = (pos as usize).min(smp.frames().saturating_sub(2));
-                        if smp.frames() < 2 || silent {
+                        let dry = if smp.frames() < 2 || silent {
                             0.0
                         } else {
                             let t = (pos - k as f64).clamp(0.0, 1.0) as f32;
                             let l = smp.left[k] + (smp.left[k + 1] - smp.left[k]) * t;
                             let r = smp.right[k] + (smp.right[k + 1] - smp.right[k]) * t;
-                            0.5 * (l + r) * amp * 5.0 * env
+                            0.5 * (l + r)
+                        };
+                        let mut v = dry as f64;
+                        if filter > 0 {
+                            for stage in smp_svf.iter_mut().take(if steep { 2 } else { 1 }) {
+                                let [lp, bp, hp] =
+                                    svf_tick(stage, v, cutoff as f64, res as f64, sr);
+                                v = match filter {
+                                    1 => lp,
+                                    2 => hp,
+                                    3 => bp,
+                                    _ => lp + hp,
+                                };
+                            }
                         }
+                        v as f32 * amp * 5.0 * env
                     }
                 },
                 Voice::Sampler {
@@ -3138,17 +3189,7 @@ fn render_notes(
                     }
                     if cutoff < 18_000.0 {
                         // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
-                        let g = (std::f64::consts::PI * (cutoff as f64).min(0.45 * sr) / sr).tan();
-                        let k = 2.0 - 1.96 * reso as f64;
-                        let a1 = 1.0 / (1.0 + g * (g + k));
-                        let a2 = g * a1;
-                        let a3 = g * a2;
-                        let v3 = v - an_svf[1];
-                        let v1 = a1 * an_svf[0] + a2 * v3;
-                        let v2 = an_svf[1] + a2 * an_svf[0] + a3 * v3;
-                        an_svf[0] = 2.0 * v1 - an_svf[0];
-                        an_svf[1] = 2.0 * v2 - an_svf[1];
-                        v = v2;
+                        v = svf_tick(&mut an_svf, v, cutoff as f64, reso as f64, sr)[0];
                     }
                     v as f32 * amp * env
                 }
@@ -5620,6 +5661,19 @@ mod tests {
         let rev = crossings(&back);
         assert!((430..=450).contains(&rev), "reverse crossings {rev}");
         assert_ne!(back, c3);
+        // Filter (§32.10.8.1): off by default; a 100 Hz low-pass cuts the
+        // 441 Hz file, 24 dB more than 12; high-pass at 100 Hz keeps it;
+        // a notch at 441 Hz cuts it.
+        let peak = |x: &[f32]| window(x).iter().fold(0f32, |m, v| m.max(v.abs()));
+        let open = peak(&c3);
+        let lp12 = peak(&sampler(&[(8, 1.0), (9, 100.0)], None));
+        let lp24 = peak(&sampler(&[(8, 1.0), (9, 100.0), (11, 1.0)], None));
+        let hp = peak(&sampler(&[(8, 2.0), (9, 100.0)], None));
+        let notch = peak(&sampler(&[(8, 4.0), (9, 441.0)], None));
+        assert!(lp12 < open * 0.15, "lp12 {lp12} vs {open}");
+        assert!(lp24 < lp12 * 0.3, "lp24 {lp24} vs lp12 {lp12}");
+        assert!(hp > open * 0.9, "hp {hp} vs {open}");
+        assert!(notch < open * 0.1, "notch {notch} vs {open}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
