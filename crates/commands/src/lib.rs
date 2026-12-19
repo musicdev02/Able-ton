@@ -78,6 +78,7 @@ pub mod id {
     pub const DRUM_PAD_SAMPLE: &str = "drum.pad_sample";
     pub const DRUM_PAD_CHOKE: &str = "drum.pad_choke";
     pub const RACK_ZONE: &str = "rack.zone";
+    pub const SAMPLER_ZONE: &str = "sampler.zone";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -648,6 +649,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::SAMPLER_ZONE,
+        label: "Add Sampler Zone",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_ADD_PRESET,
         label: "Add Device Preset",
         shortcut: "",
@@ -1163,6 +1171,50 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 .map_err(err)?;
             note(format!("chain {} zone {zone:?}", nums[0]))
         }
+        id::SAMPLER_ZONE => {
+            // "track lowkey highkey root path": a key zone on the track's
+            // Sampler (added when missing), full velocity range.
+            let (track, rest) = split_id_text(arg)?;
+            let usage = || "sampler.zone needs \"track lowkey highkey root path\"";
+            let mut parts = rest.splitn(4, ' ');
+            let mut key = || {
+                parts
+                    .next()
+                    .and_then(|p| p.parse::<u8>().ok())
+                    .filter(|k| *k < 128)
+            };
+            let (Some(low), Some(high), Some(root)) = (key(), key(), key()) else {
+                return Err(usage().into());
+            };
+            let path = parts.next().map(str::trim).filter(|p| !p.is_empty());
+            let (Some(path), true) = (path, low <= high) else {
+                return Err(usage().into());
+            };
+            let existing = set
+                .state()
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .ok_or_else(|| err(ModelError::TrackNotFound(track)))?
+                .devices
+                .iter()
+                .position(|d| d.id == "sampler");
+            let device = match existing {
+                Some(index) => index,
+                None => {
+                    let state = ableton_devices::default_state("sampler")
+                        .ok_or("no Sampler device".to_string())?;
+                    set.add_device(track, state).map_err(err)?
+                }
+            };
+            let zone = ableton_model::Zone {
+                keys: [low, high],
+                velocities: [1, 127],
+            };
+            set.add_sampler_zone(track, device, path.to_string(), root, zone)
+                .map_err(err)?;
+            note(format!("zone {low}-{high} root {root} plays {path}"))
+        }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
             let [track, path] = parts.as_slice() else {
@@ -1585,6 +1637,32 @@ fn parse_bool(text: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn sampler_zone_adds_sampler_and_zones() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let arg = format!("{track} 0 59 48 /s/low pad.wav");
+        apply(&mut set, id::SAMPLER_ZONE, Some(&arg)).unwrap();
+        let arg = format!("{track} 60 127 72 /s/high.wav");
+        apply(&mut set, id::SAMPLER_ZONE, Some(&arg)).unwrap();
+        let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+        assert_eq!(t.devices.len(), 1);
+        let zones: Vec<_> = t.devices[0]
+            .chain
+            .iter()
+            .map(|z| (z.source.clone().unwrap(), z.receive, z.zone.unwrap().keys))
+            .collect();
+        assert_eq!(zones[0], ("/s/low pad.wav".to_string(), Some(48), [0, 59]));
+        assert_eq!(zones[1], ("/s/high.wav".to_string(), Some(72), [60, 127]));
+        for bad in ["60 59 60 /x.wav", "0 127 60", "0 128 60 /x.wav"] {
+            let arg = format!("{track} {bad}");
+            assert!(
+                apply(&mut set, id::SAMPLER_ZONE, Some(&arg)).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn rack_zone_sets_and_clears_chain_zone() {

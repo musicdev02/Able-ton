@@ -1581,6 +1581,44 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Add a key zone to the track's Sampler at `device`: `sample` played
+    /// from Root Key `root` over `zone` (§32.10.5).
+    pub fn add_sampler_zone(
+        &mut self,
+        track_id: u64,
+        device: usize,
+        sample: String,
+        root: u8,
+        zone: Zone,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if track.devices.get(device).is_none_or(|d| d.id != "sampler") {
+            return Err(ModelError::DeviceNotFound(device));
+        }
+        self.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                t.devices[device].chain.push(DeviceState {
+                    id: "zone".to_string(),
+                    name: "Zone".to_string(),
+                    values: Vec::new(),
+                    bypass: false,
+                    chain: Vec::new(),
+                    source: Some(sample),
+                    state_hex: None,
+                    receive: Some(root),
+                    choke: None,
+                    zone: Some(zone),
+                });
+            }
+        });
+        Ok(())
+    }
+
     /// Set the zone of chain `chain` in the track's first Instrument Rack;
     /// `None` makes it play every note.
     pub fn set_rack_chain_zone(

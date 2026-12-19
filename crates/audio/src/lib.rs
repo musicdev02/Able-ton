@@ -360,7 +360,7 @@ fn render_clips_map(
     let robin = robin_voices(track);
     let sample = instrument_sample(track);
     let pads = drum_pads(track);
-    let layers = rack_layers(track);
+    let layers = rack_layers(track).or_else(|| sampler_zones(track));
     let single = [(voice, None, sample)];
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
@@ -4696,6 +4696,32 @@ fn rack_layers(track: &Track) -> Option<Vec<Layer>> {
     (layers.len() >= 2 || layers.iter().any(|l| l.1.is_some())).then_some(layers)
 }
 
+/// Sampler key zones (§32.10.5): the first active Sampler's zone entries
+/// (`chain`), each a sample with its key/velocity zone and Root Key
+/// (`receive`), all played through that Sampler's settings. A note sounds
+/// in every zone that contains it.
+fn sampler_zones(track: &Track) -> Option<Vec<Layer>> {
+    let sampler = track
+        .devices
+        .iter()
+        .find(|d| !d.bypass && d.id == "sampler" && !d.chain.is_empty())?;
+    let base = voice_from_device(sampler)?;
+    let layers: Vec<Layer> = sampler
+        .chain
+        .iter()
+        .filter(|z| !z.bypass)
+        .filter_map(|z| {
+            let sample = read_wav(Path::new(z.source.as_deref()?)).ok()?;
+            let mut voice = base;
+            if let (Voice::Sampler { root, .. }, Some(key)) = (&mut voice, z.receive) {
+                *root = key as f32;
+            }
+            Some((voice, z.zone, Some(sample)))
+        })
+        .collect();
+    Some(layers)
+}
+
 /// The sample loaded into the track's first Simpler, Impulse or Sampler, if any
 /// (`DeviceState::source`); unreadable files play as if none were loaded.
 fn instrument_sample(track: &Track) -> Option<Mixdown> {
@@ -5872,6 +5898,63 @@ mod tests {
             peak > zoned_peak * 1.3,
             "layered {peak} vs zoned {zoned_peak}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sampler_key_zones_pick_the_sample_and_root() {
+        use ableton_model::{Note, TrackKind, Zone};
+        let dir = std::env::temp_dir().join("able-ton-sampler-zone-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, hz: f64| {
+            let tone: Vec<f32> = (0..88_200)
+                .map(|i| (TAU * hz * i as f64 / 44_100.0).sin() as f32 * 0.5)
+                .collect();
+            let path = dir.join(name);
+            let mix = Mixdown {
+                sample_rate: 44_100,
+                left: tone.clone(),
+                right: tone,
+            };
+            write_wav(&path, &mix).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        set.add_device(track, ableton_devices::default_state("sampler").unwrap())
+            .unwrap();
+        for (path, keys, root) in [
+            (write("low.wav", 200.0), [0, 59], 48),
+            (write("high.wav", 1000.0), [60, 127], 72),
+        ] {
+            let zone = Zone {
+                keys,
+                velocities: [1, 127],
+            };
+            set.add_sampler_zone(track, 0, path, root, zone).unwrap();
+        }
+        let clip = set.add_clip(track, "Keys", 8.0).unwrap();
+        for (pitch, start) in [(48u8, 0.0), (72, 0.5)] {
+            let note = Note {
+                pitch,
+                start,
+                duration: 0.4,
+                velocity: 100,
+            };
+            set.add_note(clip, note).unwrap();
+        }
+        let mix = render_set(&set, 1.0, 44_100).left;
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        // Each note plays its zone's sample at the root's own pitch:
+        // 200 Hz (~40 in 0.1 s) then 1 kHz (~200).
+        let low = crossings(&mix[2_205..6_615]);
+        let high = crossings(&mix[24_255..28_665]);
+        assert!((38..=42).contains(&low), "low zone {low}");
+        assert!((195..=205).contains(&high), "high zone {high}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

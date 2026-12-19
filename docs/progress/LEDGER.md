@@ -495,3 +495,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred eighth full gate with External Instrument routing | xtask ci exit 0: 342 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 step clips take LFO to Pitch vibrato (same swinging-delay time warp as note clips). | step test extended | devices.md LFO rows |
 | 2026-12-19 | implementer | Two hundred ninth full gate with step vibrato | xtask ci exit 0: 342 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Sampler key zones: zone entries in the Sampler's chain (source, zone, Root Key in `receive`), `LiveSet::add_sampler_zone`, command `sampler.zone`, renderer `sampler_zones` plays each note through every zone containing it with the Sampler's settings. §1l Zone editor/Key zones rows (key zones only). | 2 new tests | devices.md row 11 |
+| 2026-12-19 | implementer | Two hundred tenth full gate with Sampler zones | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
