@@ -211,6 +211,11 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("Wave", "", 0.0, 2.0, 1.0),
     p("Detune", "ct", -100.0, 100.0, 0.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.1 names these; Width 100% is a square, other ranges are v1.
+    p("Pulse Width", "%", 1.0, 100.0, 100.0),
+    p("Sub Level", "%", 0.0, 100.0, 0.0),
+    p("Filter Freq", "Hz", 30.0, 18_000.0, 18_000.0),
+    p("Filter Reso", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[

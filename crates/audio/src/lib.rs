@@ -794,6 +794,14 @@ enum Voice {
         wave: f32,
         detune: f32,
         gain: f32,
+        /// Rectangle width, 0.01..1 (1 is a square).
+        width: f32,
+        /// Sub one octave down, 0..1.
+        sub: f32,
+        /// Low-pass cutoff in Hz; 18 kHz and up is bypassed.
+        cutoff: f32,
+        /// 0..1.
+        reso: f32,
     },
     Pluck {
         feedback: f32,
@@ -997,6 +1005,22 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             wave: value(0).round().clamp(0.0, 2.0),
             detune: value(1).clamp(-100.0, 100.0),
             gain: db_gain(value(2)),
+            // Absent values (older Sets) keep the square and the open filter.
+            width: device
+                .values
+                .get(3)
+                .copied()
+                .unwrap_or(100.0)
+                .clamp(1.0, 100.0)
+                / 100.0,
+            sub: value(4).clamp(0.0, 100.0) / 100.0,
+            cutoff: device
+                .values
+                .get(5)
+                .copied()
+                .unwrap_or(18_000.0)
+                .clamp(30.0, 18_000.0),
+            reso: value(6).clamp(0.0, 100.0) / 100.0,
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
@@ -2476,6 +2500,8 @@ fn render_notes(
         // Operator modulator feedback and Tone low-pass state.
         let mut op_fb = 0.0f64;
         let mut op_lp = 0.0f32;
+        // Analog filter (TPT state-variable) integrator state.
+        let mut an_svf = [0.0f64; 2];
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
         // each stacked copy runs through its own filter instance.
         let mut meld_svf_a = [[0.0f32; 2]; 4];
@@ -2834,14 +2860,23 @@ fn render_notes(
                     out += sub as f64 * (TAU * sub_f * t).sin();
                     out as f32 * amp * env
                 }
-                Voice::Analog { wave, detune, .. } => {
+                Voice::Analog {
+                    wave,
+                    detune,
+                    width,
+                    sub,
+                    cutoff,
+                    reso,
+                    ..
+                } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
                     let cycles = detuned * i as f64 / sr;
                     let frac = cycles.fract();
-                    let v = match wave as i32 {
+                    let duty = 0.5 * width as f64;
+                    let mut v = match wave as i32 {
                         0 => (TAU * cycles).sin(),
                         2 => {
-                            if frac < 0.5 {
+                            if frac < duty {
                                 1.0
                             } else {
                                 -1.0
@@ -2849,6 +2884,32 @@ fn render_notes(
                         }
                         _ => 2.0 * frac - 1.0,
                     };
+                    if sub > 0.0 {
+                        // Sine under sine, square under saw/rectangle.
+                        let sub_cycles = cycles * 0.5;
+                        v += sub as f64
+                            * if wave as i32 == 0 {
+                                (TAU * sub_cycles).sin()
+                            } else if sub_cycles.fract() < 0.5 {
+                                1.0
+                            } else {
+                                -1.0
+                            };
+                    }
+                    if cutoff < 18_000.0 {
+                        // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
+                        let g = (std::f64::consts::PI * (cutoff as f64).min(0.45 * sr) / sr).tan();
+                        let k = 2.0 - 1.96 * reso as f64;
+                        let a1 = 1.0 / (1.0 + g * (g + k));
+                        let a2 = g * a1;
+                        let a3 = g * a2;
+                        let v3 = v - an_svf[1];
+                        let v1 = a1 * an_svf[0] + a2 * v3;
+                        let v2 = an_svf[1] + a2 * an_svf[0] + a3 * v3;
+                        an_svf[0] = 2.0 * v1 - an_svf[0];
+                        an_svf[1] = 2.0 * v2 - an_svf[1];
+                        v = v2;
+                    }
                     v as f32 * amp * env
                 }
                 Voice::Pluck { feedback, .. } => {
@@ -4788,6 +4849,53 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn analog_v2_width_sub_and_filter() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], truncate: Option<usize>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("analog").unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            if let Some(n) = truncate {
+                state.values.truncate(n);
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let bright = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>();
+        let mean = |x: &[f32]| x.iter().sum::<f32>() / x.len() as f32;
+        // Square: Width 100 is symmetric; a narrow pulse has a DC offset.
+        let square = build(&[(0, 2.0)], None);
+        let narrow = build(&[(0, 2.0), (3, 20.0)], None);
+        assert!(mean(&square).abs() < 0.002);
+        assert!(mean(&narrow) < -0.02);
+        // Sub adds a lower partial; the filter darkens; resonance boosts.
+        let saw = build(&[], None);
+        assert_ne!(build(&[(4, 100.0)], None), saw);
+        let dark = build(&[(5, 300.0)], None);
+        assert!(bright(&dark) < 0.2 * bright(&saw));
+        let reso = build(&[(5, 300.0), (6, 90.0)], None);
+        assert!(
+            reso.iter().fold(0.0f32, |a, v| a.max(v.abs()))
+                > dark.iter().fold(0.0f32, |a, v| a.max(v.abs()))
+        );
+        assert!(reso.iter().all(|v| v.is_finite()));
+        // A Set saved with three values plays like defaults.
+        assert_eq!(build(&[], Some(3)), saw);
     }
 
     #[test]

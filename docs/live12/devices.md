@@ -12,7 +12,7 @@ manual's description of each control.
 
 | # | Device | Panel state | Parameter catalog | Tag |
 |---|---|---|---|---|
-| 1 | Analog | stub | §1e (facts; most ranges not stated) | documented |
+| 1 | Analog | v2: one oscillator (Wave sine/saw/rectangle, Detune, Volume) plus Pulse Width (100% square), Sub Level (sine or square one octave down), 12 dB low-pass Filter Freq/Reso (bypassed at 18 kHz); second oscillator, noise, second filter and filter types, amps, envelopes, LFOs, vibrato/unison/glide are gaps | §1e (facts; most ranges not stated) | documented |
 | 2 | Collision | stub | not started | documented |
 | 3 | Drift | stub | not started | documented |
 | 4 | Drum Rack | stub | not started | documented |
