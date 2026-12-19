@@ -9,6 +9,11 @@ rows 6–11/16/17, synthesized in an observer step.
 | Instrument Rack | named rack | devices.md §4 | documented |
 | Drum Rack | named instrument; `D` toggles Drum Rack / last selected pad | devices.md §2b row 12; shortcuts.md §42.1 | documented |
 | MIDI Effect Rack | named rack | devices.md §4 | documented |
+| Drum Rack pads | 128 pads, one per MIDI note, shown in groups of 16; each pad triggers the chain whose Receive note matches | manual §26.7, §26.7.1 | documented |
+| Drum Rack sample drop | a sample dropped on an empty pad makes a chain holding a Simpler with that sample, played from the pad's note; a second drop replaces only the Simpler's sample; several samples map upward chromatically | manual §26.7.1 | documented |
+| Drum chain I/O | Receive (input note, or All Notes), Play (note sent to the chain's devices), Choke (one of 16 groups; members silence each other), Preview | manual §26.7 | documented |
+| Drum chain mixer | volume, pan, solo, mute (chain activator), Hot-Swap; sends to up to six return chains | manual §26.1, §26.7 | documented |
+| Rack macros (Live 12) | up to 16 macros, 8 shown on a new rack | manual §26.8 | documented |
 | Rack Macros (Live 13 delta) | up to 32 macros per rack | live13-delta.md row 6 | documented |
 | Macro order (Live 13 delta) | reorder macros | live13-delta.md row 10 | documented |
 | Round Robin (Live 13 delta) | cycle notes through chains | live13-delta.md row 11 | documented |
