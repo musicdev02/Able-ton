@@ -907,6 +907,8 @@ enum Voice {
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
         fenv: [f32; 3],
+        /// Filter 2: type (0 off, LP, HP, BP, notch), cutoff Hz, reso 0..1.
+        filter2: [f32; 3],
     },
     Pluck {
         feedback: f32,
@@ -1234,6 +1236,16 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             adsr: adsr_at(device, 12),
             lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
+            filter2: [
+                value(23).round().clamp(0.0, 4.0),
+                device
+                    .values
+                    .get(24)
+                    .copied()
+                    .unwrap_or(1000.0)
+                    .clamp(30.0, 18_000.0),
+                value(25).clamp(0.0, 100.0) / 100.0,
+            ],
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
@@ -2935,6 +2947,7 @@ fn render_notes(
         let mut op_lp = 0.0f32;
         // Analog filter (TPT state-variable) integrator state.
         let mut an_svf = [0.0f64; 2];
+        let mut an_svf2 = [0.0f64; 2];
         // Sampler filter: two cascaded stages for 24 dB.
         let mut smp_svf = [[0.0f64; 2]; 2];
         // Per-stacked-voice filter state (index 0..4 = stacked voice):
@@ -3448,6 +3461,7 @@ fn render_notes(
                     noise,
                     lfo,
                     fenv,
+                    filter2,
                     ..
                 } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
@@ -3505,6 +3519,17 @@ fn render_notes(
                         // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
                         let swept = mod_cutoff(cutoff, lfo, fenv, i as f64 / sr);
                         v = svf_tick(&mut an_svf, v, swept, reso as f64, sr)[0];
+                    }
+                    let [kind2, cutoff2, reso2] = filter2;
+                    if kind2 > 0.0 {
+                        let [lp, bp, hp] =
+                            svf_tick(&mut an_svf2, v, cutoff2 as f64, reso2 as f64, sr);
+                        v = match kind2 as u8 {
+                            1 => lp,
+                            2 => hp,
+                            3 => bp,
+                            _ => lp + hp,
+                        };
                     }
                     v as f32 * amp * env
                 }
@@ -6420,6 +6445,35 @@ mod tests {
         let bottom = bright(&swept[15_435..17_640]);
         assert!(top > 20.0 * bottom, "sweep top {top} vs bottom {bottom}");
         let still = sweep(0.0);
+        // Filter 2 (high-pass 2 kHz after the 500 Hz low-pass) thins the
+        // sound further; Type 0 leaves it unchanged.
+        let filter2 = |kind: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 45,
+                start: 0.0,
+                duration: 2.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("analog").unwrap();
+            state.values[5] = 500.0;
+            if kind < 0.0 {
+                state.values.truncate(23); // a Set saved before Filter 2
+            } else {
+                state.values[23] = kind;
+                state.values[24] = 2000.0;
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        let open2 = filter2(0.0);
+        let hp2 = filter2(2.0);
+        assert!(rms(&hp2[4_410..]) < 0.3 * rms(&open2[4_410..]));
+        assert_eq!(filter2(-1.0), open2);
         assert!((bright(&still[4_410..6_615]) / bright(&still[15_435..17_640]) - 1.0).abs() < 0.3);
         // Filter envelope: +5 octaves decaying over 100 ms opens the
         // 500 Hz low-pass at the start only.

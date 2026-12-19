@@ -270,6 +270,10 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("F.Env Amount", "oct", -8.0, 8.0, 0.0),
     // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
     p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
+    // Filter 2 (§32.1), in series after Filter 1; Type 0 is off.
+    p("Filter 2 Type", "", 0.0, 4.0, 0.0),
+    p("Filter 2 Freq", "Hz", 30.0, 18_000.0, 1000.0),
+    p("Filter 2 Reso", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
