@@ -1034,6 +1034,7 @@ pub fn default_state(id: &str) -> Option<DeviceState> {
         state_hex: None,
         receive: None,
         choke: None,
+        zone: None,
     })
 }
 
@@ -4737,6 +4738,7 @@ mod tests {
             state_hex: None,
             receive: None,
             choke: None,
+            zone: None,
             id: "nope".to_string(),
             name: "Nope".to_string(),
             values: vec![],

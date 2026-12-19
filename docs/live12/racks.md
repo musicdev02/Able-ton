@@ -28,6 +28,11 @@ rows 6–11/16/17, synthesized in an observer step.
 
 ## This build
 
+- Instrument Rack: with Round Robin off, the instruments in its chain play in
+  parallel (layered); `rack.zone track chain lowkey highkey lowvel highvel`
+  gives a chain a key and velocity zone (no args after chain clears it).
+  Gaps: zone fades, chain-select zones, per-chain volume/pan/solo, chain
+  effects per chain, Randomize, Variations.
 - Drum Rack pads: `drum.pad_sample track note path` puts a sample on a pad
   (chain Receive = note; re-drop replaces). A pad note plays its sample
   unpitched through a Simpler-style voice at track volume x chain Volume;

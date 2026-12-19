@@ -77,6 +77,7 @@ pub mod id {
     pub const DEVICE_SAMPLE: &str = "device.sample";
     pub const DRUM_PAD_SAMPLE: &str = "drum.pad_sample";
     pub const DRUM_PAD_CHOKE: &str = "drum.pad_choke";
+    pub const RACK_ZONE: &str = "rack.zone";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -640,6 +641,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::RACK_ZONE,
+        label: "Set Chain Zone",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_ADD_PRESET,
         label: "Add Device Preset",
         shortcut: "",
@@ -1035,6 +1043,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 state_hex: None,
                 receive: None,
                 choke: None,
+                zone: None,
             };
             let index = set.add_device(track, state).map_err(err)?;
             note(format!("device {index}"))
@@ -1132,6 +1141,27 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_drum_pad_choke(track, pitch, (group > 0).then_some(group))
                 .map_err(err)?;
             note(format!("pad {pitch} choke group {group}"))
+        }
+        id::RACK_ZONE => {
+            // "track chain low-key high-key low-vel high-vel", or
+            // "track chain" alone to clear (manual §26.6).
+            let (track, rest) = split_id_text(arg)?;
+            let nums: Option<Vec<u8>> = rest.split_whitespace().map(|p| p.parse().ok()).collect();
+            let usage = || "rack.zone needs \"track chain [lowkey highkey lowvel highvel]\"";
+            let nums = nums.ok_or_else(usage)?;
+            let zone = match nums[..] {
+                [_] => None,
+                [_, k0, k1, v0, v1] if k0 <= k1 && k1 < 128 && 1 <= v0 && v0 <= v1 && v1 < 128 => {
+                    Some(ableton_model::Zone {
+                        keys: [k0, k1],
+                        velocities: [v0, v1],
+                    })
+                }
+                _ => return Err(usage().into()),
+            };
+            set.set_rack_chain_zone(track, nums[0] as usize, zone)
+                .map_err(err)?;
+            note(format!("chain {} zone {zone:?}", nums[0]))
         }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
@@ -1555,6 +1585,33 @@ fn parse_bool(text: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn rack_zone_sets_and_clears_chain_zone() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let mut rack = ableton_devices::default_state("instrrack").unwrap();
+        rack.chain
+            .push(ableton_devices::default_state("simpler").unwrap());
+        set.add_device(track, rack).unwrap();
+        let zone = |set: &LiveSet| {
+            let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+            t.devices[0].chain[0].zone
+        };
+        let arg = format!("{track} 0 36 59 1 100");
+        apply(&mut set, id::RACK_ZONE, Some(&arg)).unwrap();
+        let want = ableton_model::Zone {
+            keys: [36, 59],
+            velocities: [1, 100],
+        };
+        assert_eq!(zone(&set), Some(want));
+        apply(&mut set, id::RACK_ZONE, Some(&format!("{track} 0"))).unwrap();
+        assert_eq!(zone(&set), None);
+        for bad in ["1", "0 60 59 1 127", "0 0 127 0 127", "0 36 59 1", "x"] {
+            let arg = format!("{track} {bad}");
+            assert!(apply(&mut set, id::RACK_ZONE, Some(&arg)).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn drum_pad_choke_sets_and_clears_group() {

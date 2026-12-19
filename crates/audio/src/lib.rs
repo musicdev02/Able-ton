@@ -360,6 +360,8 @@ fn render_clips_map(
     let robin = robin_voices(track);
     let sample = instrument_sample(track);
     let pads = drum_pads(track);
+    let layers = rack_layers(track);
+    let single = [(voice, None, sample)];
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -383,17 +385,26 @@ fn render_clips_map(
             let mut rest = clip.clone();
             rest.notes
                 .retain(|n| !pads.iter().any(|p| p.note == n.pitch));
-            render_notes(
-                &rest,
-                &mut mix,
-                frames,
-                sample_rate,
-                tempo,
-                [track.volume, track.volume],
-                voice,
-                robin.as_deref(),
-                sample.as_ref(),
-            );
+            // An Instrument Rack plays its chains in parallel, each on the
+            // notes inside its zone; otherwise the track voice plays all.
+            let layers = layers.as_deref().unwrap_or(&single);
+            for (voice, zone, sample) in layers {
+                let mut notes = rest.clone();
+                if let Some(zone) = zone {
+                    notes.notes.retain(|n| zone.contains(n.pitch, n.velocity));
+                }
+                render_notes(
+                    &notes,
+                    &mut mix,
+                    frames,
+                    sample_rate,
+                    tempo,
+                    [track.volume, track.volume],
+                    *voice,
+                    robin.as_deref(),
+                    sample.as_ref(),
+                );
+            }
             for pad in &pads {
                 let mut hits = clip.clone();
                 hits.notes = clip
@@ -4210,6 +4221,34 @@ fn drum_pads(track: &Track) -> Vec<DrumPad> {
         .collect()
 }
 
+/// One Instrument Rack chain: its voice, zone and loaded sample.
+type Layer = (Voice, Option<ableton_model::Zone>, Option<Mixdown>);
+
+/// The parallel chains of the track's first active Instrument Rack, when it
+/// layers (two or more instruments, or any zone) and Round Robin is off.
+fn rack_layers(track: &Track) -> Option<Vec<Layer>> {
+    let rack = track
+        .devices
+        .iter()
+        .find(|d| !d.bypass && d.id == "instrrack")?;
+    if rack.values.get(1).copied().unwrap_or(0.0) > 0.5 {
+        return None;
+    }
+    let layers: Vec<Layer> = rack
+        .chain
+        .iter()
+        .filter(|c| !c.bypass)
+        .filter_map(|c| {
+            let sample = c
+                .source
+                .as_deref()
+                .and_then(|p| read_wav(Path::new(p)).ok());
+            Some((voice_from_device(c)?, c.zone, sample))
+        })
+        .collect();
+    (layers.len() >= 2 || layers.iter().any(|l| l.1.is_some())).then_some(layers)
+}
+
 /// The sample loaded into the track's first Simpler, Impulse or Sampler, if any
 /// (`DeviceState::source`); unreadable files play as if none were loaded.
 fn instrument_sample(track: &Track) -> Option<Mixdown> {
@@ -4964,6 +5003,7 @@ mod tests {
                     state_hex: state_hex.map(str::to_string),
                     receive: None,
                     choke: None,
+                    zone: None,
                 },
             )
             .unwrap();
@@ -5315,6 +5355,74 @@ mod tests {
         assert!((390..=410).contains(&sn), "snare crossings {sn}");
         // A note with no pad still plays the rack's decaying hit.
         assert!(window(2.0).iter().any(|v| v.abs() > 0.01));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn instrument_rack_chains_layer_inside_their_zones() {
+        use ableton_model::{Note, TrackKind, Zone};
+        let dir = std::env::temp_dir().join("able-ton-rack-zone-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, hz: f64| {
+            let tone: Vec<f32> = (0..88_200)
+                .map(|i| (TAU * hz * i as f64 / 44_100.0).sin() as f32 * 0.5)
+                .collect();
+            let path = dir.join(name);
+            let mix = Mixdown {
+                sample_rate: 44_100,
+                left: tone.clone(),
+                right: tone,
+            };
+            write_wav(&path, &mix).unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let low = write("low.wav", 200.0);
+        let high = write("high.wav", 1000.0);
+        let render = |zoned: bool| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let mut rack = ableton_devices::default_state("instrrack").unwrap();
+            for (path, keys) in [(&low, [0, 59]), (&high, [60, 127])] {
+                let mut chain = ableton_devices::default_state("simpler").unwrap();
+                chain.source = Some(path.clone());
+                chain.zone = zoned.then_some(Zone {
+                    keys,
+                    velocities: [1, 127],
+                });
+                rack.chain.push(chain);
+            }
+            set.add_device(track, rack).unwrap();
+            let clip = set.add_clip(track, "Split", 4.0).unwrap();
+            let note = Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 4.0,
+                velocity: 100,
+            };
+            set.add_note(clip, note).unwrap();
+            render_set(&set, 1.0, 44_100).left
+        };
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        // C3 is in the high chain's zone only: 1 kHz alone (~400 crossings
+        // in 0.2 s). Without zones both chains layer, which adds the
+        // 200 Hz chain and changes the count.
+        let zoned = crossings(&render(true)[4_410..13_230]);
+        assert!((390..=410).contains(&zoned), "zoned crossings {zoned}");
+        let layered = render(false);
+        let peak = layered[4_410..13_230]
+            .iter()
+            .fold(0f32, |m, v| m.max(v.abs()));
+        let zoned_peak = render(true)[4_410..13_230]
+            .iter()
+            .fold(0f32, |m, v| m.max(v.abs()));
+        assert!(
+            peak > zoned_peak * 1.3,
+            "layered {peak} vs zoned {zoned_peak}"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -8459,8 +8567,8 @@ mod tests {
         // Chain: [chirp sine (0), square blip (2)].
         let off = build(0.0, &[0, 2]);
         let on = build(1.0, &[0, 2]);
-        // RR off: every note is the first chain instrument (chirp);
-        // per-note windows (aligned +50..150 ms into each hit) match.
+        // RR off: every note plays both chains layered (manual
+        // §26.3.1); per-note windows (aligned +50..150 ms) match.
         let off0 = rms(&off, 0.05, 0.15);
         let off1 = rms(&off, 0.3, 0.4);
         assert!(
@@ -8484,8 +8592,9 @@ mod tests {
             (on2 / on0.max(1e-9) - 1.0).abs() < 0.25,
             "rr note2 chirp {on2} vs note0 {on0}"
         );
-        // First hit is identical with RR on or off (same first voice).
-        assert!((rms(&on, 0.0, 0.2) / rms(&off, 0.0, 0.2).max(1e-9) - 1.0).abs() < 0.05);
+        // RR off layers both chains, so its first hit is louder than
+        // RR on's first hit (chain 0 alone).
+        assert!(rms(&off, 0.0, 0.2) > rms(&on, 0.0, 0.2) * 1.2);
         // Single-instrument rack: RR on behaves exactly like off.
         let single_on = build(1.0, &[0]);
         let single_off = build(0.0, &[0]);

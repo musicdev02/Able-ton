@@ -225,6 +225,25 @@ pub struct DeviceState {
     /// For a Drum Rack pad chain: its choke group (1-16); members cut each other.
     #[serde(default)]
     pub choke: Option<u8>,
+    /// For an Instrument Rack chain: the notes and velocities it plays.
+    #[serde(default)]
+    pub zone: Option<Zone>,
+}
+
+/// An Instrument Rack chain's key and velocity zone, both ends inclusive
+/// (manual §26.6.2-3).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Zone {
+    pub keys: [u8; 2],
+    pub velocities: [u8; 2],
+}
+
+impl Zone {
+    /// Whether a note at `pitch` and `velocity` passes this zone.
+    pub fn contains(&self, pitch: u8, velocity: u8) -> bool {
+        (self.keys[0]..=self.keys[1]).contains(&pitch)
+            && (self.velocities[0]..=self.velocities[1]).contains(&velocity)
+    }
 }
 
 /// One automation point: time in seconds from the Set start, value in the target's unit.
@@ -1562,6 +1581,36 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Set the zone of chain `chain` in the track's first Instrument Rack;
+    /// `None` makes it play every note.
+    pub fn set_rack_chain_zone(
+        &mut self,
+        track_id: u64,
+        chain: usize,
+        zone: Option<Zone>,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let rack = track
+            .devices
+            .iter()
+            .position(|d| d.id == "instrrack")
+            .ok_or(ModelError::DeviceNotFound(0))?;
+        if chain >= track.devices[rack].chain.len() {
+            return Err(ModelError::DeviceNotFound(chain));
+        }
+        self.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                t.devices[rack].chain[chain].zone = zone;
+            }
+        });
+        Ok(())
+    }
+
     /// Point a device at a file (a sample for Simpler/Impulse); `None`
     /// clears it.
     pub fn set_device_source(
@@ -1975,6 +2024,7 @@ mod tests {
             state_hex: None,
             receive: None,
             choke: None,
+            zone: None,
         };
         assert_eq!(set.add_device(id, device).unwrap(), 0);
         set.set_device_param(id, 0, 0, -6.0).unwrap();
@@ -2027,6 +2077,7 @@ mod tests {
             state_hex: None,
             receive: None,
             choke: None,
+            zone: None,
         };
         set.add_device(track, rack).unwrap();
         let effect = DeviceState {
@@ -2039,6 +2090,7 @@ mod tests {
             state_hex: None,
             receive: None,
             choke: None,
+            zone: None,
         };
         set.add_rack_device(track, 0, effect).unwrap();
         assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
@@ -2056,6 +2108,7 @@ mod tests {
                     state_hex: None,
                     receive: None,
                     choke: None,
+                    zone: None,
                 }
             )
             .is_err());
@@ -2075,6 +2128,7 @@ mod tests {
             state_hex: None,
             receive: None,
             choke: None,
+            zone: None,
         };
         set.add_device(track, device).unwrap();
         let mac = set.add_macro(track, "Tone").unwrap();
@@ -2280,6 +2334,7 @@ mod tests {
             state_hex: None,
             receive: None,
             choke: None,
+            zone: None,
         };
         set.add_device(track, device).unwrap();
         set.map_macro_curve(
