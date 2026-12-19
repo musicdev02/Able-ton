@@ -831,6 +831,8 @@ enum Voice {
         res: f32,
         /// 24 dB slope instead of 12.
         steep: bool,
+        /// Volume envelope: attack, decay, release in seconds; sustain 0..1.
+        adsr: [f32; 4],
     },
     Looplet {
         heads: usize,
@@ -1106,6 +1108,18 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .clamp(20.0, 20_000.0),
             res: value(10).clamp(0.0, 100.0) / 100.0,
             steep: value(11) > 0.5,
+            adsr: [
+                value(12).clamp(0.0, 20_000.0) / 1000.0,
+                value(13).clamp(0.0, 20_000.0) / 1000.0,
+                device
+                    .values
+                    .get(14)
+                    .copied()
+                    .unwrap_or(100.0)
+                    .clamp(0.0, 100.0)
+                    / 100.0,
+                value(15).clamp(0.0, 20_000.0) / 1000.0,
+            ],
         }),
         "looplet" => Some(Voice::Looplet {
             heads: (value(0).round() as usize).clamp(1, 4),
@@ -1347,6 +1361,28 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         // Instrument Rack: descend into its chain for the first instrument.
         "instrrack" => device.chain.iter().find_map(voice_from_device),
         _ => None,
+    }
+}
+
+/// Sampler volume envelope level at `t` seconds into a note held for
+/// `held` seconds: linear attack, decay to sustain, release to zero.
+fn sampler_adsr([a, d, s, r]: [f32; 4], t: f64, held: f64) -> f32 {
+    let level = |t: f64| -> f64 {
+        let (a, d, s) = (a as f64, d as f64, s as f64);
+        if t < a {
+            t / a
+        } else if t < a + d {
+            1.0 - (1.0 - s) * (t - a) / d
+        } else {
+            s
+        }
+    };
+    if t < held {
+        level(t) as f32
+    } else if r > 0.0 {
+        (level(held) * (1.0 - (t - held) / r as f64)).max(0.0) as f32
+    } else {
+        level(held) as f32
     }
 }
 
@@ -2677,6 +2713,9 @@ fn render_notes(
         {
             let rel = if link_env { a_rel } else { a_rel.max(b_rel) };
             length + ((rel as f64 / 1000.0) * sr).round() as usize
+        } else if let Voice::Sampler { adsr, .. } = voice {
+            // Sampler notes ring out over their envelope Release.
+            length + (adsr[3] as f64 * sr).round() as usize
         } else {
             length
         };
@@ -2753,6 +2792,16 @@ fn render_notes(
             }
             let env = match voice {
                 Voice::Drum { .. } => (-(i as f64) / (0.12 * sr)).exp() as f32,
+                Voice::Sampler { adsr, .. } => {
+                    let declick = (if (i as f64) < attack {
+                        i as f64 / attack
+                    } else if i + release as usize >= length {
+                        ((length - i) as f64 / release).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    }) as f32;
+                    declick * sampler_adsr(adsr, i as f64 / sr, note_len)
+                }
                 Voice::DrumSynth { decay, .. } => {
                     (-(i as f64) / (decay as f64 * sr).max(1.0)).exp() as f32
                 }
@@ -5674,6 +5723,15 @@ mod tests {
         assert!(lp24 < lp12 * 0.3, "lp24 {lp24} vs lp12 {lp12}");
         assert!(hp > open * 0.9, "hp {hp} vs {open}");
         assert!(notch < open * 0.1, "notch {notch} vs {open}");
+        // Volume envelope (§32.10.6.1): Sustain 0% after a 50 ms Decay is
+        // silent in the window; a 400 ms Attack starts quiet. The note
+        // outlasts the render, so Release is checked on sampler_adsr.
+        let decayed = sampler(&[(13, 50.0), (14, 0.0)], None);
+        assert!(peak(&decayed) < 1e-6);
+        let slow = sampler(&[(12, 400.0)], None);
+        assert!(slow[..2_205].iter().fold(0f32, |m, v| m.max(v.abs())) < 0.05);
+        assert!((sampler_adsr([0.0, 0.0, 0.5, 0.2], 1.1, 1.0) - 0.25).abs() < 1e-6);
+        assert_eq!(sampler_adsr([0.0, 0.0, 1.0, 0.2], 1.3, 1.0), 0.0);
         let _ = std::fs::remove_dir_all(dir);
     }
 

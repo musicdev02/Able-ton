@@ -248,6 +248,10 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Filter Freq", "Hz", 20.0, 20000.0, 20000.0),
     p("Filter Res", "%", 0.0, 100.0, 0.0),
     p("Filter Slope 24", "", 0.0, 1.0, 0.0),
+    p("Attack", "ms", 0.0, 20000.0, 0.0),
+    p("Decay", "ms", 0.0, 20000.0, 0.0),
+    p("Sustain", "%", 0.0, 100.0, 100.0),
+    p("Release", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
