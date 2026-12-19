@@ -219,6 +219,9 @@ pub struct DeviceState {
     /// For a hosted plugin device: saved plugin state, hex-encoded.
     #[serde(default)]
     pub state_hex: Option<String>,
+    /// For a Drum Rack pad chain: the MIDI note it receives.
+    #[serde(default)]
+    pub receive: Option<u8>,
 }
 
 /// One automation point: time in seconds from the Set start, value in the target's unit.
@@ -1483,6 +1486,47 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Load `path` onto the Drum Rack pad that receives `note`: replaces the
+    /// pad chain's sample, or adds `pad` (a Simpler state) as a new chain
+    /// receiving `note`. One undo step.
+    pub fn set_drum_pad_sample(
+        &mut self,
+        track_id: u64,
+        rack: usize,
+        note: u8,
+        path: String,
+        pad: DeviceState,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if track.devices.get(rack).is_none_or(|d| d.id != "drumrack") {
+            return Err(ModelError::DeviceNotFound(rack));
+        }
+        self.edit(|s| {
+            let Some(rack) = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .and_then(|t| t.devices.get_mut(rack))
+            else {
+                return;
+            };
+            match rack.chain.iter_mut().find(|c| c.receive == Some(note)) {
+                Some(chain) => chain.source = Some(path),
+                None => rack.chain.push(DeviceState {
+                    receive: Some(note),
+                    source: Some(path),
+                    ..pad
+                }),
+            }
+        });
+        Ok(())
+    }
+
     /// Point a device at a file (a sample for Simpler/Impulse); `None`
     /// clears it.
     pub fn set_device_source(
@@ -1894,6 +1938,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            receive: None,
         };
         assert_eq!(set.add_device(id, device).unwrap(), 0);
         set.set_device_param(id, 0, 0, -6.0).unwrap();
@@ -1944,6 +1989,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            receive: None,
         };
         set.add_device(track, rack).unwrap();
         let effect = DeviceState {
@@ -1954,6 +2000,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            receive: None,
         };
         set.add_rack_device(track, 0, effect).unwrap();
         assert_eq!(set.state().tracks[1].devices[0].chain.len(), 1);
@@ -1969,6 +2016,7 @@ mod tests {
                     chain: Vec::new(),
                     source: None,
                     state_hex: None,
+                    receive: None,
                 }
             )
             .is_err());
@@ -1986,6 +2034,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            receive: None,
         };
         set.add_device(track, device).unwrap();
         let mac = set.add_macro(track, "Tone").unwrap();
@@ -2189,6 +2238,7 @@ mod tests {
             chain: Vec::new(),
             source: None,
             state_hex: None,
+            receive: None,
         };
         set.add_device(track, device).unwrap();
         set.map_macro_curve(

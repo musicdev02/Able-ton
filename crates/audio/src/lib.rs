@@ -359,6 +359,7 @@ fn render_clips_map(
     let voice = voice_for(track);
     let robin = robin_voices(track);
     let sample = instrument_sample(track);
+    let pads = drum_pads(track);
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -377,8 +378,13 @@ fn render_clips_map(
             continue;
         }
         if clip.kind == ClipKind::Midi {
+            // Notes a Drum Rack pad receives play that pad's sample
+            // (unpitched, at C3); the rest play the track voice.
+            let mut rest = clip.clone();
+            rest.notes
+                .retain(|n| !pads.iter().any(|p| p.note == n.pitch));
             render_notes(
-                clip,
+                &rest,
                 &mut mix,
                 frames,
                 sample_rate,
@@ -388,6 +394,35 @@ fn render_clips_map(
                 robin.as_deref(),
                 sample.as_ref(),
             );
+            for pad in &pads {
+                let mut hits = clip.clone();
+                hits.notes = clip
+                    .notes
+                    .iter()
+                    .filter(|n| n.pitch == pad.note)
+                    .map(|n| ableton_model::Note {
+                        pitch: 60,
+                        start: n.start,
+                        duration: n.duration,
+                        velocity: n.velocity,
+                    })
+                    .collect();
+                if hits.notes.is_empty() {
+                    continue;
+                }
+                let g = track.volume * pad.rack_gain;
+                render_notes(
+                    &hits,
+                    &mut mix,
+                    frames,
+                    sample_rate,
+                    tempo,
+                    [g, g],
+                    pad.voice,
+                    None,
+                    Some(&pad.sample),
+                );
+            }
             continue;
         }
         let Some(source) = &clip.source else { continue };
@@ -4124,6 +4159,39 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
     }
 }
 
+/// One loaded Drum Rack pad: the note it receives, its Simpler voice and
+/// sample, and the rack's own volume.
+struct DrumPad {
+    note: u8,
+    voice: Voice,
+    sample: Mixdown,
+    rack_gain: f32,
+}
+
+/// The pads of the track's first active Drum Rack whose sample loads.
+fn drum_pads(track: &Track) -> Vec<DrumPad> {
+    let Some(rack) = track
+        .devices
+        .iter()
+        .find(|d| !d.bypass && d.id == "drumrack")
+    else {
+        return Vec::new();
+    };
+    let rack_gain = db_gain(rack.values.first().copied().unwrap_or(0.0));
+    rack.chain
+        .iter()
+        .filter(|c| !c.bypass)
+        .filter_map(|c| {
+            Some(DrumPad {
+                note: c.receive?,
+                voice: voice_from_device(c)?,
+                sample: read_wav(Path::new(c.source.as_deref()?)).ok()?,
+                rack_gain,
+            })
+        })
+        .collect()
+}
+
 /// The sample loaded into the track's first Simpler, Impulse or Sampler, if any
 /// (`DeviceState::source`); unreadable files play as if none were loaded.
 fn instrument_sample(track: &Track) -> Option<Mixdown> {
@@ -4876,6 +4944,7 @@ mod tests {
                     chain: Vec::new(),
                     source: Some(library.to_string_lossy().to_string()),
                     state_hex: state_hex.map(str::to_string),
+                    receive: None,
                 },
             )
             .unwrap();
@@ -5166,6 +5235,68 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn drum_rack_pads_play_their_samples_unpitched() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join("able-ton-drum-pad-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, hz: f64| {
+            let tone: Vec<f32> = (0..22_050)
+                .map(|i| (TAU * hz * i as f64 / 44_100.0).sin() as f32 * 0.5)
+                .collect();
+            let path = dir.join(name);
+            write_wav(
+                &path,
+                &Mixdown {
+                    sample_rate: 44_100,
+                    left: tone.clone(),
+                    right: tone,
+                },
+            )
+            .unwrap();
+            path.to_string_lossy().to_string()
+        };
+        let kick = write("kick.wav", 100.0);
+        let snare = write("snare.wav", 1000.0);
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        set.add_device(track, ableton_devices::default_state("drumrack").unwrap())
+            .unwrap();
+        let pad = ableton_devices::default_state("simpler").unwrap();
+        set.set_drum_pad_sample(track, 0, 36, kick, pad.clone())
+            .unwrap();
+        set.set_drum_pad_sample(track, 0, 38, snare, pad).unwrap();
+        let clip = set.add_clip(track, "Beat", 4.0).unwrap();
+        for (pitch, start) in [(36u8, 0.0), (38, 1.0), (50, 2.0)] {
+            let note = Note {
+                pitch,
+                start,
+                duration: 0.4,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+        }
+        let mix = render_set(&set, 3.0, 44_100).left;
+        let window = |from: f64| {
+            let a = (from * 44_100.0) as usize;
+            &mix[a..a + 8_820]
+        };
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        // 0.2 s windows: the kick pad at 100 Hz (~40), the snare pad at
+        // 1 kHz (~400), both unpitched whatever the note.
+        let k = crossings(window(0.0));
+        let sn = crossings(window(1.0));
+        assert!((36..=44).contains(&k), "kick crossings {k}");
+        assert!((390..=410).contains(&sn), "snare crossings {sn}");
+        // A note with no pad still plays the rack's decaying hit.
+        assert!(window(2.0).iter().any(|v| v.abs() > 0.01));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

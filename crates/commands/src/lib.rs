@@ -75,6 +75,7 @@ pub mod id {
     pub const DEVICE_REPLACE: &str = "device.replace";
     pub const DEVICE_ADD_PRESET: &str = "device.add_preset";
     pub const DEVICE_SAMPLE: &str = "device.sample";
+    pub const DRUM_PAD_SAMPLE: &str = "drum.pad_sample";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -624,6 +625,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::DRUM_PAD_SAMPLE,
+        label: "Load Sample to Pad",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_ADD_PRESET,
         label: "Add Device Preset",
         shortcut: "",
@@ -1017,6 +1025,7 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
                 chain: Vec::new(),
                 source: Some(path.to_string()),
                 state_hex: None,
+                receive: None,
             };
             let index = set.add_device(track, state).map_err(err)?;
             note(format!("device {index}"))
@@ -1062,6 +1071,42 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_device_source(track, index, Some(path.clone()))
                 .map_err(err)?;
             note(format!("device {index} plays {path}"))
+        }
+        id::DRUM_PAD_SAMPLE => {
+            // "track note path": the pad receiving `note` on the track's
+            // Drum Rack (added when missing) plays `path` through a Simpler.
+            let (track, rest) = split_id_text(arg)?;
+            let (pitch, path) = rest
+                .split_once(' ')
+                .ok_or("drum.pad_sample needs \"track note path\"")?;
+            let pitch: u8 = pitch
+                .parse()
+                .ok()
+                .filter(|n| *n < 128)
+                .ok_or("note must be 0-127".to_string())?;
+            let path = path.trim().to_string();
+            let existing = set
+                .state()
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .ok_or_else(|| err(ModelError::TrackNotFound(track)))?
+                .devices
+                .iter()
+                .position(|d| d.id == "drumrack");
+            let rack = match existing {
+                Some(index) => index,
+                None => {
+                    let state = ableton_devices::default_state("drumrack")
+                        .ok_or("no Drum Rack device".to_string())?;
+                    set.add_device(track, state).map_err(err)?
+                }
+            };
+            let pad =
+                ableton_devices::default_state("simpler").ok_or("no Simpler device".to_string())?;
+            set.set_drum_pad_sample(track, rack, pitch, path.clone(), pad)
+                .map_err(err)?;
+            note(format!("pad {pitch} plays {path}"))
         }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
@@ -1485,6 +1530,52 @@ fn parse_bool(text: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn drum_pad_sample_adds_rack_and_pads_then_replaces() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        apply(
+            &mut set,
+            id::DRUM_PAD_SAMPLE,
+            Some(&format!("{track} 36 /k.wav")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::DRUM_PAD_SAMPLE,
+            Some(&format!("{track} 38 /s.wav")),
+        )
+        .unwrap();
+        apply(
+            &mut set,
+            id::DRUM_PAD_SAMPLE,
+            Some(&format!("{track} 36 /k2.wav")),
+        )
+        .unwrap();
+        let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+        assert_eq!(t.devices.len(), 1);
+        let rack = &t.devices[0];
+        assert_eq!(rack.id, "drumrack");
+        let pads: Vec<(Option<u8>, Option<&str>, &str)> = rack
+            .chain
+            .iter()
+            .map(|c| (c.receive, c.source.as_deref(), c.id.as_str()))
+            .collect();
+        assert_eq!(
+            pads,
+            vec![
+                (Some(36), Some("/k2.wav"), "simpler"),
+                (Some(38), Some("/s.wav"), "simpler")
+            ]
+        );
+        assert!(apply(
+            &mut set,
+            id::DRUM_PAD_SAMPLE,
+            Some(&format!("{track} 200 /x.wav"))
+        )
+        .is_err());
+    }
 
     #[test]
     fn device_sample_loads_into_simpler_adding_one_when_missing() {

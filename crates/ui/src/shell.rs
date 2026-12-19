@@ -999,6 +999,21 @@ impl Shell {
                 .get(self.selected_track)
                 .filter(|t| t.kind == ableton_model::TrackKind::Midi)
             {
+                // With a Drum Rack: the next empty pad from C1 (unknown #10).
+                let rack = track.devices.iter().find(|d| d.id == "drumrack");
+                if let Some(rack) = rack {
+                    let pad =
+                        (36u8..128).find(|n| !rack.chain.iter().any(|c| c.receive == Some(*n)));
+                    let Some(pad) = pad else {
+                        self.info_text = "Every Drum Rack pad is full.".to_string();
+                        return;
+                    };
+                    let arg = format!("{} {pad} {}", track.id, item.path.to_string_lossy());
+                    if self.run_model(ableton_commands::id::DRUM_PAD_SAMPLE, Some(&arg)) {
+                        self.info_text = format!("Loaded {} onto pad {pad}.", item.name);
+                    }
+                    return;
+                }
                 let arg = format!("{} {}", track.id, item.path.to_string_lossy());
                 if self.run_model(ableton_commands::id::DEVICE_SAMPLE, Some(&arg)) {
                     self.info_text = format!("Loaded {} into Simpler.", item.name);
@@ -3992,6 +4007,27 @@ mod tests {
         assert_eq!(t.devices[0].source.as_deref(), Some("/samples/Kick.wav"));
         assert!(t.clips.is_empty());
         assert_eq!(s.info_text, "Loaded Kick into Simpler.");
+        // With a Drum Rack the sample fills the next empty pad from C1.
+        let mut d = Shell::new(ThemeKind::Dark);
+        let track = d.set.add_track(ableton_model::TrackKind::Midi);
+        let index = d
+            .set
+            .state()
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .unwrap();
+        d.selected_track = index;
+        d.set
+            .add_device(track, ableton_devices::default_state("drumrack").unwrap())
+            .unwrap();
+        d.library = s.library.clone();
+        d.apply(Action::LoadLibraryItem(0));
+        d.apply(Action::LoadLibraryItem(0));
+        let rack = &d.set.state().tracks[index].devices[0];
+        let notes: Vec<Option<u8>> = rack.chain.iter().map(|c| c.receive).collect();
+        assert_eq!(notes, vec![Some(36), Some(37)]);
+        assert_eq!(d.info_text, "Loaded Kick onto pad 37.");
     }
 
     #[test]
