@@ -388,6 +388,10 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Loop End", "%", 0.0, 100.0, 100.0),
     p("Release Mode", "", 0.0, 3.0, 0.0),
     p("Release Loop", "%", 0.0, 100.0, 0.0),
+    // Sustain loop crossfade as % of the loop length (range not stated;
+    // ours), constant-power; it uses audio before Loop Start, so it is
+    // limited to what lies there. Linear fades are a gap.
+    p("Crossfade", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

@@ -893,8 +893,9 @@ enum Voice {
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
         fenv: [f32; 3],
-        /// Loop End (% of window), Release Mode (0-3), Release Loop (%).
-        release: [f32; 3],
+        /// Loop End (% of window), Release Mode (0-3), Release Loop (%),
+        /// loop Crossfade (% of the loop).
+        release: [f32; 4],
     },
     Looplet {
         heads: usize,
@@ -1222,6 +1223,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                     .clamp(0.0, 100.0),
                 value(30).round().clamp(0.0, 3.0),
                 value(31).clamp(0.0, 100.0),
+                value(32).clamp(0.0, 100.0),
             ],
         }),
         "looplet" => Some(Voice::Looplet {
@@ -3349,7 +3351,7 @@ fn render_notes(
                     steep,
                     lfo,
                     fenv,
-                    release: [loop_end, release_mode, release_loop],
+                    release: [loop_end, release_mode, release_loop, crossfade],
                     ..
                 } if loaded.is_some() => match loaded {
                     None => 0.0,
@@ -3410,17 +3412,31 @@ fn render_notes(
                         };
                         let silent = open && pos >= last;
                         pos = pos.min(last);
-                        if reverse {
-                            pos = first + last - pos;
-                        }
-                        let k = (pos as usize).min(smp.frames().saturating_sub(2));
-                        let dry = if smp.frames() < 2 || silent {
-                            0.0
-                        } else {
+                        // Loop Crossfade: over the last `xf` frames of a forward
+                        // sustain loop, fade in the audio just before Loop
+                        // Start (constant power) so the seam is smooth.
+                        let xf = (crossfade as f64 / 100.0 * (loop_to - loop_from))
+                            .min(loop_from - first);
+                        let in_loop = sustain == 1 && !open && (i <= held || release_mode < 1.0);
+                        let fade = (in_loop && xf >= 1.0 && pos > loop_to - xf)
+                            .then(|| ((pos - (loop_to - xf)) / xf, pos - (loop_to - loop_from)));
+                        let read = |mut pos: f64| {
+                            if reverse {
+                                pos = first + last - pos;
+                            }
+                            let k = (pos as usize).min(smp.frames().saturating_sub(2));
                             let t = (pos - k as f64).clamp(0.0, 1.0) as f32;
                             let l = smp.left[k] + (smp.left[k + 1] - smp.left[k]) * t;
                             let r = smp.right[k] + (smp.right[k + 1] - smp.right[k]) * t;
                             0.5 * (l + r)
+                        };
+                        let dry = if smp.frames() < 2 || silent {
+                            0.0
+                        } else if let Some((x, before)) = fade {
+                            let x = x * std::f64::consts::FRAC_PI_2;
+                            read(pos) * x.cos() as f32 + read(before) * x.sin() as f32
+                        } else {
+                            read(pos)
                         };
                         let mut v = dry as f64;
                         if filter > 0 {
@@ -6322,6 +6338,58 @@ mod tests {
         // Release Loop at 75%: past End it loops the last quarter (1 kHz).
         let looped = render(&[(2, 0.0), (29, 50.0), (30, 2.0), (31, 75.0)], false);
         assert!(near(crossings(&looped, 1.7), 200), "release loop");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sampler_loop_crossfade_smooths_the_seam() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join("able-ton-sampler-xfade-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A rising ramp: looping its second half jumps 0.5 -> 0.25 at the seam.
+        let ramp: Vec<f32> = (0..44_100).map(|i| 0.5 * i as f32 / 44_100.0).collect();
+        let path = dir.join("ramp.wav");
+        let mix = Mixdown {
+            sample_rate: 44_100,
+            left: ramp.clone(),
+            right: ramp,
+        };
+        write_wav(&path, &mix).unwrap();
+        let render = |crossfade: f32, truncate: bool| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let mut state = ableton_devices::default_state("sampler").unwrap();
+            state.source = Some(path.to_string_lossy().to_string());
+            state.values[32] = crossfade;
+            if truncate {
+                state.values.truncate(32);
+            }
+            set.add_device(track, state).unwrap();
+            let clip = set.add_clip(track, "X", 8.0).unwrap();
+            let note = Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 2.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            render_set(&set, 2.0, 44_100).left
+        };
+        // Largest step between neighbouring samples while the loop runs.
+        let jump = |x: &[f32]| {
+            x[30_000..80_000]
+                .windows(2)
+                .fold(0f32, |m, w| m.max((w[1] - w[0]).abs()))
+        };
+        let hard = render(0.0, false);
+        assert_eq!(render(0.0, true), hard, "default is no crossfade");
+        let soft = render(50.0, false);
+        assert!(
+            jump(&soft) < 0.2 * jump(&hard),
+            "crossfade {} vs {}",
+            jump(&soft),
+            jump(&hard)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
