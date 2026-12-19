@@ -206,6 +206,9 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Osc C Level", "%", 0.0, 100.0, 0.0),
     p("Osc D Ratio", "x", 0.1, 10.0, 3.0),
     p("Osc D Level", "%", 0.0, 100.0, 0.0),
+    // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
+    p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
+    p("LFO Amount", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
@@ -222,6 +225,9 @@ pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
     p("Decay", "ms", 0.0, 20000.0, 0.0),
     p("Sustain", "%", 0.0, 100.0, 100.0),
     p("Release", "ms", 0.0, 20000.0, 0.0),
+    // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
+    p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
+    p("LFO Amount", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const ANALOG_PARAMS: &[ParamSpec] = &[
@@ -244,6 +250,9 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("Decay", "ms", 0.0, 20000.0, 0.0),
     p("Sustain", "%", 0.0, 100.0, 100.0),
     p("Release", "ms", 0.0, 20000.0, 0.0),
+    // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
+    p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
+    p("LFO Amount", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
@@ -280,6 +289,9 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Decay", "ms", 0.0, 20000.0, 0.0),
     p("Sustain", "%", 0.0, 100.0, 100.0),
     p("Release", "ms", 0.0, 20000.0, 0.0),
+    // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
+    p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
+    p("LFO Amount", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
@@ -387,6 +399,9 @@ pub const DRIFT_PARAMS: &[ParamSpec] = &[
     p("Decay", "ms", 0.0, 20000.0, 0.0),
     p("Sustain", "%", 0.0, 100.0, 100.0),
     p("Release", "ms", 0.0, 20000.0, 0.0),
+    // LFO to amp level (tremolo); Amount 0 leaves older Sets unchanged.
+    p("LFO Rate", "Hz", 0.01, 30.0, 5.0),
+    p("LFO Amount", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[

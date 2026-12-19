@@ -833,6 +833,8 @@ enum Voice {
         steep: bool,
         /// Volume envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
+        /// LFO to amp level: rate in Hz, depth 0..1.
+        lfo: [f32; 2],
     },
     Looplet {
         heads: usize,
@@ -859,6 +861,8 @@ enum Voice {
         algorithm: u8,
         /// Oscillators C and D: ratio and level 0..1 each.
         osc_cd: [f32; 4],
+        /// LFO to amp level: rate in Hz, depth 0..1.
+        lfo: [f32; 2],
     },
     Wavetable {
         position: f32,
@@ -874,6 +878,8 @@ enum Voice {
         spread: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
+        /// LFO to amp level: rate in Hz, depth 0..1.
+        lfo: [f32; 2],
     },
     Analog {
         wave: f32,
@@ -893,6 +899,8 @@ enum Voice {
         noise: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
+        /// LFO to amp level: rate in Hz, depth 0..1.
+        lfo: [f32; 2],
     },
     Pluck {
         feedback: f32,
@@ -944,6 +952,8 @@ enum Voice {
         transpose: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
         adsr: [f32; 4],
+        /// LFO to amp level: rate in Hz, depth 0..1.
+        lfo: [f32; 2],
     },
     Meld {
         a_type: u8,
@@ -1125,6 +1135,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             res: value(10).clamp(0.0, 100.0) / 100.0,
             steep: value(11) > 0.5,
             adsr: adsr_at(device, 12),
+            lfo: lfo_at(device, 16),
         }),
         "looplet" => Some(Voice::Looplet {
             heads: (value(0).round() as usize).clamp(1, 4),
@@ -1166,6 +1177,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                     .clamp(0.1, 10.0),
                 value(15).clamp(0.0, 100.0) / 100.0,
             ],
+            lfo: lfo_at(device, 16),
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -1176,6 +1188,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             unison: value(5).round().clamp(1.0, 8.0) as u8,
             spread: value(6).clamp(0.0, 100.0) / 100.0,
             adsr: adsr_at(device, 7),
+            lfo: lfo_at(device, 11),
         }),
         "analog" => Some(Voice::Analog {
             wave: value(0).round().clamp(0.0, 2.0),
@@ -1211,6 +1224,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             ],
             noise: value(11).clamp(0.0, 100.0) / 100.0,
             adsr: adsr_at(device, 12),
+            lfo: lfo_at(device, 16),
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
@@ -1281,6 +1295,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             drift: value(4).clamp(0.0, 100.0) / 100.0,
             transpose: value(5).clamp(-48.0, 48.0),
             adsr: adsr_at(device, 6),
+            lfo: lfo_at(device, 10),
         }),
         "meld" => Some(Voice::Meld {
             a_type: value(0).round().clamp(0.0, 21.0) as u8,
@@ -1417,6 +1432,35 @@ fn adsr_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 4] {
     };
     let sustain = device.values.get(base + 2).copied().unwrap_or(100.0);
     [ms(0), ms(1), sustain.clamp(0.0, 100.0) / 100.0, ms(3)]
+}
+
+/// LFO Rate (Hz) and Amount (%) appended at `base`; absent is off.
+fn lfo_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 2] {
+    let rate = device
+        .values
+        .get(base)
+        .copied()
+        .unwrap_or(5.0)
+        .clamp(0.01, 30.0);
+    let amount = device.values.get(base + 1).copied().unwrap_or(0.0);
+    [rate, amount.clamp(0.0, 100.0) / 100.0]
+}
+
+/// Tremolo gain at `t` seconds: starts at full level and dips by `depth`.
+fn voice_tremolo(voice: &Voice, t: f64) -> f32 {
+    match *voice {
+        Voice::Sampler { lfo, .. }
+        | Voice::Operator { lfo, .. }
+        | Voice::Wavetable { lfo, .. }
+        | Voice::Analog { lfo, .. }
+        | Voice::Drift { lfo, .. }
+            if lfo[1] > 0.0 =>
+        {
+            let swing = 0.5 - 0.5 * (TAU * lfo[0] as f64 * t).cos();
+            (1.0 - lfo[1] as f64 * swing) as f32
+        }
+        _ => 1.0,
+    }
 }
 
 /// The amp envelope of a voice that has one.
@@ -2871,6 +2915,7 @@ fn render_notes(
                         1.0
                     }) as f32
                         * voice_adsr(&voice).map_or(1.0, |a| amp_adsr(a, i as f64 / sr, note_len))
+                        * voice_tremolo(&voice, i as f64 / sr)
                 }
             };
             let sample = match voice {
@@ -4441,7 +4486,9 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
                             1.0
                         };
                         let held = note_len as f64 / sr;
-                        declick * adsr.map_or(1.0, |a| amp_adsr(a, i as f64 / sr, held))
+                        declick
+                            * adsr.map_or(1.0, |a| amp_adsr(a, i as f64 / sr, held))
+                            * voice_tremolo(&voice, i as f64 / sr)
                     }
                 };
                 let freq = 440.0 * 2f64.powf((e.pitch as f64 - 69.0) / 12.0);
@@ -6062,6 +6109,45 @@ mod tests {
             // A 300 ms Release rings past where the plain note stopped.
             let tail = build(id, [0.0, 0.0, 100.0, 300.0], false);
             assert!(peak(&tail[end + 2_205..end + 6_615]) > 0.01, "{id} release");
+        }
+    }
+
+    #[test]
+    fn synth_lfo_tremolo_dips_the_level() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |id: &str, amount: Option<f32>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 2.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state(id).unwrap();
+            let base = state.values.len() - 2;
+            match amount {
+                Some(a) => {
+                    state.values[base] = 2.0;
+                    state.values[base + 1] = a;
+                }
+                None => state.values.truncate(base),
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100).left
+        };
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        for id in ["operator", "wavetable", "analog", "drift", "sampler"] {
+            // Amount 0 equals a Set saved before the LFO existed.
+            assert_eq!(build(id, Some(0.0)), build(id, None), "{id} default");
+            // 2 Hz at 100%: full level near 0.5 s, silent near 0.25 s.
+            let wobble = build(id, Some(100.0));
+            let peak = rms(&wobble[20_947..23_153]);
+            let trough = rms(&wobble[9_922..12_128]);
+            assert!(trough < 0.1 * peak, "{id} trough {trough} vs peak {peak}");
         }
     }
 
