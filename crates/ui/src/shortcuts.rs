@@ -116,6 +116,8 @@ pub enum Action {
     CyclePadChoke(u8),
     /// Instrument Rack chain: type its key and velocity zone.
     EditChainZone(u16),
+    /// Sampler zone: type its velocity range.
+    EditSamplerZone(u16),
 }
 
 impl Action {
@@ -178,6 +180,7 @@ impl Action {
             SelectDevice(_) | OpenDeviceForTrack(_) => c::VIEW_DEVICE,
             CyclePadChoke(_) => c::DRUM_PAD_CHOKE,
             EditChainZone(_) => c::RACK_ZONE,
+            EditSamplerZone(_) => c::SAMPLER_ZONE_VEL,
             SaveSet => c::SET_SAVE,
             ExportAudio => c::SET_EXPORT,
             ExportMidi => c::MIDI_EXPORT,

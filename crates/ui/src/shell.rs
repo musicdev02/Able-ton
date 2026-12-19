@@ -48,6 +48,8 @@ pub enum TextPurpose {
     SaveSetAs,
     /// Key and velocity zone of this Instrument Rack chain.
     ChainZone(u16),
+    /// Velocity range of this Sampler zone.
+    SamplerZone(u16),
 }
 
 /// An in-progress value entry (rename field or typed-in tempo).
@@ -542,6 +544,7 @@ impl Shell {
             TextPurpose::OpenSet => "Open Live Set (path)",
             TextPurpose::SaveSetAs => "Save Live Set As (path)",
             TextPurpose::ChainZone(_) => "Chain Zone (low key, high key, low vel, high vel)",
+            TextPurpose::SamplerZone(_) => "Sampler Zone Velocity (low, high)",
         };
         let mut submit = false;
         egui::Window::new(title)
@@ -610,6 +613,15 @@ impl Shell {
                     Some(track) => {
                         let arg = format!("{} {chain} {}", track.id, entry.buffer.trim());
                         self.run_model(ableton_commands::id::RACK_ZONE, Some(arg.trim()));
+                    }
+                    None => self.info_text = "No track selected.".to_string(),
+                }
+            }
+            TextPurpose::SamplerZone(zone) => {
+                match self.set.state().tracks.get(self.selected_track) {
+                    Some(track) => {
+                        let arg = format!("{} {zone} {}", track.id, entry.buffer.trim());
+                        self.run_model(ableton_commands::id::SAMPLER_ZONE_VEL, Some(&arg));
                     }
                     None => self.info_text = "No track selected.".to_string(),
                 }
@@ -1291,6 +1303,19 @@ impl Shell {
                         )
                     });
                     self.begin_text_entry(TextPurpose::ChainZone(chain), initial);
+                }
+            }
+            Action::EditSamplerZone(zone) => {
+                let velocities = self
+                    .set
+                    .state()
+                    .tracks
+                    .get(self.selected_track)
+                    .and_then(|t| t.devices.iter().find(|d| d.id == "sampler"))
+                    .and_then(|d| d.chain.get(zone as usize))
+                    .map(|z| z.zone.map_or([1, 127], |z| z.velocities));
+                if let Some([low, high]) = velocities {
+                    self.begin_text_entry(TextPurpose::SamplerZone(zone), format!("{low} {high}"));
                 }
             }
             Action::SelectDevice(index) => {
@@ -3804,6 +3829,18 @@ fn chain_rows(device: &ableton_model::DeviceState) -> Vec<(String, Action)> {
                 )
             })
             .collect(),
+        "sampler" => device
+            .chain
+            .iter()
+            .enumerate()
+            .map(|(i, z)| {
+                let [k0, k1] = z.zone.map_or([0, 127], |z| z.keys);
+                let [v0, v1] = z.zone.map_or([1, 127], |z| z.velocities);
+                let root = z.receive.unwrap_or(60);
+                let label = format!("{} · keys {k0}-{k1} root {root} · vel {v0}-{v1}", file(z));
+                (label, Action::EditSamplerZone(i as u16))
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -4872,6 +4909,24 @@ mod tests {
         s.text_entry.as_mut().unwrap().buffer = String::new();
         s.submit_text_entry();
         assert_eq!(zone(&s), None);
+        // Sampler zones list too; a click edits the zone's velocity range.
+        let sampler = ableton_devices::default_state("sampler").unwrap();
+        s.set.add_device(track, sampler).unwrap();
+        let full = ableton_model::Zone {
+            keys: [0, 59],
+            velocities: [1, 127],
+        };
+        s.set
+            .add_sampler_zone(track, 2, "/s/low.wav".into(), 48, full)
+            .unwrap();
+        let rows = chain_rows(&s.set.state().tracks[index].devices[2]);
+        assert_eq!(rows[0].0, "low · keys 0-59 root 48 · vel 1-127");
+        s.apply(Action::EditSamplerZone(0));
+        assert_eq!(s.text_entry.as_ref().unwrap().buffer, "1 127");
+        s.text_entry.as_mut().unwrap().buffer = "64 127".into();
+        s.submit_text_entry();
+        let entry = &s.set.state().tracks[index].devices[2].chain[0];
+        assert_eq!(entry.zone.unwrap().velocities, [64, 127]);
     }
 
     #[test]
