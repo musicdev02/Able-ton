@@ -236,6 +236,9 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Env Loop", "", 0.0, 4.0, 0.0),
     // Beat/Sync interval in beats (range not stated; ours).
     p("Env Repeat", "beats", 0.25, 16.0, 1.0),
+    // Loop/Trigger: time to fall from Sustain back to the start before
+    // the next Attack (range not stated; ours); 0 restarts at once.
+    p("Env Loop Time", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
@@ -371,6 +374,9 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Env Loop", "", 0.0, 4.0, 0.0),
     // Beat/Sync interval in beats (range not stated; ours).
     p("Env Repeat", "beats", 0.25, 16.0, 1.0),
+    // Loop/Trigger: time to fall from Sustain back to the start before
+    // the next Attack (range not stated; ours); 0 restarts at once.
+    p("Env Loop Time", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
