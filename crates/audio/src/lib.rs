@@ -810,6 +810,22 @@ enum Voice {
     Electric {
         gain: f32,
     },
+    /// Collision v2: a modal resonator struck by a mallet.
+    Collision {
+        gain: f32,
+        /// Strike point 0..1 (0 centre).
+        hit: f32,
+        kind: u8,
+        decay: f32,
+        /// 0..1: low damps highs fast (wood), high keeps them (metal).
+        material: f32,
+        /// -1..1 partial stretch.
+        inharm: f32,
+        /// 0..1 mallet hardness.
+        stiffness: f32,
+        /// Semitones including Fine.
+        tune: f32,
+    },
     Drift {
         cutoff: f32,
         gain: f32,
@@ -1033,6 +1049,17 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
+        // Sets saved before Collision v2 (two values) keep the pluck.
+        "collision" if device.values.len() > 2 => Some(Voice::Collision {
+            gain: db_gain(value(1)),
+            hit: value(0).clamp(0.0, 100.0) / 100.0,
+            kind: value(2).round().clamp(0.0, 6.0) as u8,
+            decay: value(3).clamp(0.05, 10.0),
+            material: value(4).clamp(0.0, 100.0) / 100.0,
+            inharm: value(5).clamp(-100.0, 100.0) / 100.0,
+            stiffness: value(6).clamp(0.0, 100.0) / 100.0,
+            tune: value(7).clamp(-48.0, 48.0) + value(8).clamp(-50.0, 50.0) / 100.0,
+        }),
         "tension" | "collision" => Some(Voice::Pluck {
             feedback: 0.99 - (value(0).clamp(0.0, 100.0) / 100.0) * 0.05,
             gain: db_gain(value(1)),
@@ -2463,6 +2490,7 @@ fn render_notes(
             Voice::Wavetable { gain, .. } => (0.0, 1.0, gain),
             Voice::Analog { gain, .. } => (0.0, 1.0, gain),
             Voice::Pluck { gain, .. } => (0.0, 1.0, gain),
+            Voice::Collision { gain, .. } => (0.0, 1.0, gain),
             Voice::Electric { gain, .. } => (0.0, 1.0, gain),
             Voice::Drift { gain, .. } => (0.0, 1.0, gain),
             Voice::Meld { gain, .. } => (0.0, 1.0, gain),
@@ -2931,6 +2959,48 @@ fn render_notes(
                         v = v2;
                     }
                     v as f32 * amp * env
+                }
+                Voice::Collision {
+                    hit,
+                    kind,
+                    decay,
+                    material,
+                    inharm,
+                    stiffness,
+                    tune,
+                    ..
+                } => {
+                    // Modal synthesis: six decaying partials at the
+                    // object's ratios (our v1 tables from textbook
+                    // physics), weighted by strike point and mallet.
+                    const RATIOS: [[f64; 6]; 7] = [
+                        [1.0, 2.756, 5.404, 8.933, 13.345, 18.638], // beam
+                        [1.0, 4.0, 10.0, 17.5, 26.5, 37.0],         // marimba bar
+                        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],             // string
+                        [1.0, 1.594, 2.136, 2.296, 2.653, 2.918],   // membrane
+                        [1.0, 2.5, 4.0, 5.0, 6.5, 8.5],             // plate
+                        [1.0, 3.0, 5.0, 7.0, 9.0, 11.0],            // pipe, one end closed
+                        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],             // tube, both ends open
+                    ];
+                    let f0 = freq * 2f64.powf(tune as f64 / 12.0);
+                    let t = i as f64 / sr;
+                    let x = 0.5 - 0.45 * hit as f64;
+                    let mut sum = 0.0f64;
+                    let mut norm = 0.0f64;
+                    for (k, ratio) in RATIOS[kind as usize].iter().enumerate() {
+                        let n = k as f64;
+                        let r = ratio * (1.0 + inharm as f64 * 0.05 * n);
+                        let fk = f0 * r;
+                        if fk >= 0.45 * sr {
+                            continue;
+                        }
+                        let weight = (std::f64::consts::PI * (n + 1.0) * x).sin().abs()
+                            * (-(n) * (1.0 - stiffness as f64) * 0.8).exp();
+                        let tau = decay as f64 / (1.0 + n * (1.0 - material as f64) * 2.0);
+                        sum += weight * (-t / tau).exp() * (TAU * fk * t).sin();
+                        norm += weight;
+                    }
+                    (sum / norm.max(1e-6)) as f32 * amp * env
                 }
                 Voice::Pluck { feedback, .. } => {
                     if pluck_line.is_empty() {
@@ -3852,6 +3922,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
         Voice::Wavetable { gain, .. } => gain,
         Voice::Analog { gain, .. } => gain,
         Voice::Pluck { gain, .. } => gain,
+        Voice::Collision { gain, .. } => gain,
         Voice::Electric { gain, .. } => gain,
         Voice::Drift { gain, .. } => gain,
         Voice::Meld { gain, .. } => gain,
@@ -4922,6 +4993,54 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn collision_v2_modal_types_decay_and_legacy_pluck() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], truncate: Option<usize>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 2.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("collision").unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            if let Some(n) = truncate {
+                state.values.truncate(n);
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.5, 44_100).left
+        };
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        let types: Vec<Vec<f32>> = (0..7).map(|k| build(&[(2, k as f32)], None)).collect();
+        // String and open tube share ratios; every other pair differs.
+        for a in 0..7 {
+            for b in (a + 1)..7 {
+                if (a, b) != (2, 6) {
+                    assert_ne!(types[a], types[b], "types {a} and {b}");
+                }
+            }
+        }
+        assert!(types.iter().flatten().all(|v| v.is_finite()));
+        // Short decay is quiet by the second half; long decay still rings.
+        let short = build(&[(3, 0.1)], None);
+        let long = build(&[(3, 5.0)], None);
+        let half = short.len() / 2;
+        assert!(rms(&short[half..]) < 0.01 * rms(&long[half..]));
+        assert_ne!(build(&[(7, 12.0)], None), build(&[], None));
+        // A two-value Set keeps the v1 pluck (shared with Tension).
+        let legacy = build(&[], Some(2));
+        assert_ne!(legacy, build(&[], None));
+        assert!(rms(&legacy) > 0.0);
     }
 
     #[test]

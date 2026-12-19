@@ -308,6 +308,15 @@ pub const TENSION_PARAMS: &[ParamSpec] = &[
 pub const COLLISION_PARAMS: &[ParamSpec] = &[
     p("Position", "%", 0.0, 100.0, 80.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.2 resonator controls; Position acts as Hit (0% centre).
+    // Type: Beam, Marimba, String, Membrane, Plate, Pipe, Tube.
+    p("Type", "", 0.0, 6.0, 0.0),
+    p("Decay", "s", 0.05, 10.0, 1.0),
+    p("Material", "%", 0.0, 100.0, 50.0),
+    p("Inharm", "%", -100.0, 100.0, 0.0),
+    p("Stiffness", "%", 0.0, 100.0, 50.0),
+    p("Tune", "st", -48.0, 48.0, 0.0),
+    p("Fine", "ct", -50.0, 50.0, 0.0),
 ];
 
 pub const ELECTRIC_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
