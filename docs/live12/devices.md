@@ -21,7 +21,7 @@ manual's description of each control.
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
 | 9 | Meld | v94: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank (17 types incl. 32-mode Plate/Membrane resonator banks, modes 9–32 generated — see unknown #8; per-type Macro2: Q/feedback/damp/rate/threshold/tilt) + ADSR (Trigger/Loop/AD Loop modes, slope curves) + modulation envelopes (Initial/Peak/Final with Trigger/Loop/AD Loop modes and slopes; cross-engine and own-engine matrix targets) + LFO1 named waveforms (Wander/Alternate/Euclid/Pulsate) and serial FX slots (slew/lag → soft clip/fold/rectify) + refined osc macros (7-voice Swarm, Chip Tone/Rate sample-hold, endpoint-exact Basic Shapes morph (square Shape curve, quadratic-ease Tone pulse 5%..95%), true phase-reset Square Sync, normalized Sub, shaped-modulator wavefolding Fold Fm (effective-morph pulse, square Amount curve), true-feedback Squelch (square Amount + Feedback curves), quantized-ratio Harmonic/Simple Fm (square Harmonic/Simple Amount curves), stateful Tarp lag (square Tone grit curve), square-curve Extratone Env Amount, log Density + density-derived decay for Crackle, spacing-adaptive Rain overlap (log Rate + Tone sweeps), square-Spread Bubble envelopes (log Density sweep), overlapping Crackle/Rain/Bubble droplets, minimum-width Filtered Noise (square Width curve, reachable 100 Hz endpoint), log-swept crossfading pitched Noise-Loop grains (square Amount fade), bit-crushing Bitgrunge (log Freq sweep + fractional Mult blend + depth-derived sub pulses), quadratic-ease timer-quantized Chip Tone, square morph curve + morph-derived Sub pulse, normalized Noisy Shapes (effective-morph pulse, square Rough curve), square-Octaves/Rate/LFO-coupling span-matched Shepard's Pi, direction-fixed Bitgrunge subs, log pitch-morphing Square 5th (quadratic-ease endpoint-safe P Width), quantized-ratio Square Sync (multiplier-derived osc1 + ratio-derived osc2 duty), bipolar Dual detune, smoothed Noisy Shapes noise, LFO-tracked Swarm wobble (square Amount + spacing curves, quadratic spacing-coupled depth, square spacing-shaped voice weights, effective-morph Dual main/copy pulses) and Shepard bell (width from Octaves and LFO depth), square-curve crossfading Chord shapes + fractional Inversion) + 2 LFOs each (6 waveforms incl. random S&H) + matrix (Level/Detune/Cutoff/Morph destinations; LFO + mod-env + per-note Velocity/Pitch/Random sources), scale awareness (engine snap + resonator filter snap), stacked voices with spread and per-voice filters/envelopes/phase, Mono/Poly voice management (2–12 voices, oldest-voice steal, Mono Legato), key tracking, glide, drive + limiter | see §1b | documented |
-| 10 | Operator | stub | not started | documented |
+| 10 | Operator | stub | §1c (facts; most ranges not stated) | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
 | 13 | Tension | stub | not started | documented |
@@ -50,6 +50,25 @@ types' algorithms beyond their macro names are not in this catalog pass;
 a clean-room v1 can only implement the types whose behaviour the manual
 describes in enough detail (Basic Shapes morph, FM amount/ratio, Sub,
 Swarm, Noise Loop, Chip), with the rest recorded as gaps in §2b.
+
+## 1c. Operator catalog (manual §32.9, observer synthesis in own words)
+
+Read 2026-12-18 from the Live 12 instrument reference, verbatim slices covering all of §32.9 (the
+page now numbers the instrument chapter 32; rows above cite 31). Numeric ranges and defaults are
+not given in the text for most controls; those are recorded as `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Four oscillators A–D usable as carriers or FM modulators, one LFO, one filter with a shaper, a pitch envelope and a global section; seven envelopes in total (one per oscillator, filter, pitch, LFO) | §32.9 | documented |
+| Algorithms | Eleven fixed routings of the four oscillators; the topologies are drawn, not described in text | §32.9 | documented (topology `not stated`) |
+| Oscillator controls | Osc On, Coarse (whole-number ratio), Fine (fractional ratio), Fixed with Freq (Hz) and Multi, Level, Wave, Feedback (only on an oscillator no other oscillator modulates), Phase (one cycle across its range), Retrigger, Repeat, Osc < Vel, Q, 16/32/64 partial switches; level follows velocity and key (key centred on C3) | §32.9 | documented (ranges `not stated`; Fixed reaches 0.1 Hz) |
+| Waveforms | Sine, sawtooth, square, triangle, noise, Sine 4 Bit, Sine 8 Bit, Saw D, Square D, Noise Looped, Noise White, User; numbered variants set the resynthesis harmonic count; User partials over 16/32/64 | §32.9 | documented |
+| Envelopes | Attack/Decay/Release rates, Initial/Peak/Sustain levels, End level on LFO/filter/pitch envelopes; loop modes Off, Loop, Beat, Sync, Trigger; Repeat, loop Time, Time < Vel; filter and pitch envelopes add attack/decay/release slopes; oscillator release falls to silence | §32.9 | documented (ranges `not stated`) |
+| LFO | On, waveform (classic shapes plus sample-and-hold and noise), Range Low (50 s period to 30 Hz) or Hi (8 Hz to 12 kHz) or Sync, Retrigger, Rate, Amount, Rate < Key, Amount < Vel, destination A (oscillators, filter) and B with amount | §32.9 | documented |
+| Filter | Types low-pass, high-pass, band-pass, notch, Morph; circuits Clean and OSR for all, MS2/SMP/PRD for low/high-pass; 12 or 24 dB slopes; Freq, Res, Freq < Vel, Freq < Key (100% doubles per octave around C3), Freq < Envelope (100% about nine octaves), Drive on non-Clean circuits, Morph, Shaper with drive and Dry/Wet (0% bypasses it); Play By Key sets 466 Hz and 100% key tracking | §32.9 | documented (Freq/Res ranges `not stated`) |
+| Pitch | Pitch envelope with amount from -100% (inverted) to 100%, destinations A–D, LFO and B; Spread (two detuned voices panned apart, costly); Transpose; polyphonic Glide with Glide Time | §32.9 | documented (ranges `not stated`) |
+| Global | Time (scales every envelope rate), Tone (brightness vs aliasing), Volume, Algorithm, Voices (up to 32; 1 is legato; oldest note is stolen), Retrigger, Interpolation, Antialias (on for new patches), Time < Key, PB Range, Pan with Pan < Key and Pan < Random; per-note pitch bend on by default | §32.9 | documented |
+| Modulation routing | Velocity, Key, Aftertouch, Pitch Bend and Mod Wheel each drive two destinations with amounts; targets include oscillator volumes and crossfades, feedback, FM drive, filter frequency/resonance/morph/drive, shaper drive, LFO rate/amount, pitch envelope amount, volume, pan, tone, time | §32.9 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
