@@ -224,6 +224,11 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Osc B Sustain", "%", 0.0, 100.0, 0.0),
     p("Osc C Sustain", "%", 0.0, 100.0, 0.0),
     p("Osc D Sustain", "%", 0.0, 100.0, 0.0),
+    // Oscillator envelope Release for B, C, D: after note-off the level
+    // falls to silence over this time (0 keeps it to the end of the note).
+    p("Osc B Release", "ms", 0.0, 20000.0, 0.0),
+    p("Osc C Release", "ms", 0.0, 20000.0, 0.0),
+    p("Osc D Release", "ms", 0.0, 20000.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[

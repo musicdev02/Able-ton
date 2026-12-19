@@ -513,3 +513,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred seventeenth full gate with Sample Select | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Sampler key zone fades: widths in zone values 2-3, `LiveSet::set_sampler_zone_fades`, command `sampler.zone_fade`; notes inside a fade play at linearly scaled velocity. §1l Key zones (fades by dragging corners). | 2 tests extended | devices.md row 11 |
 | 2026-12-19 | implementer | Two hundred eighteenth full gate with zone fades | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Operator oscillator Release for B, C, D: modulator level falls after note-off (§1c: oscillator release falls to silence); 0 keeps old behaviour. | operator test extended | devices.md row 10 |
+| 2026-12-19 | implementer | Two hundred nineteenth full gate with Operator oscillator Release | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

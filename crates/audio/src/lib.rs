@@ -875,6 +875,8 @@ enum Voice {
         /// Attack times (s) and sustain levels (0..1) of B, C and D.
         op_attack: [f32; 3],
         op_sustain: [f32; 3],
+        /// Release times (s) of B, C and D after note-off.
+        op_release: [f32; 3],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -1201,6 +1203,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             op_decay: [19, 20, 21].map(|k| value(k).clamp(0.0, 20_000.0) / 1000.0),
             op_attack: [22, 23, 24].map(|k| value(k).clamp(0.0, 20_000.0) / 1000.0),
             op_sustain: [25, 26, 27].map(|k| value(k).clamp(0.0, 100.0) / 100.0),
+            op_release: [28, 29, 30].map(|k| value(k).clamp(0.0, 20_000.0) / 1000.0),
         }),
         "wavetable" => Some(Voice::Wavetable {
             position: value(0).clamp(0.0, 100.0) / 100.0,
@@ -3339,6 +3342,7 @@ fn render_notes(
                     op_decay,
                     op_attack,
                     op_sustain,
+                    op_release,
                     ..
                 } => {
                     // FM: carrier A's phase modulated by B (ratio x freq,
@@ -3366,13 +3370,15 @@ fn render_notes(
                     // linearly to silence over its decay time.
                     let t = i as f64 / sr;
                     let fall = |k: usize| {
-                        let (a, d) = (op_attack[k], op_decay[k]);
-                        if a == 0.0 && d == 0.0 {
+                        let (a, d, r) = (op_attack[k], op_decay[k], op_release[k]);
+                        if a == 0.0 && d == 0.0 && r == 0.0 {
                             1.0
                         } else {
-                            // Decay 0 holds full level after the attack.
+                            // Decay 0 holds full level after the attack; with
+                            // a Release the level falls from note-off.
                             let s = if d == 0.0 { 1.0 } else { op_sustain[k] };
-                            amp_adsr([a, d, s, 0.0], t, f64::INFINITY) as f64
+                            let held = if r > 0.0 { note_len } else { f64::INFINITY };
+                            amp_adsr([a, d, s, r], t, held) as f64
                         }
                     };
                     let [rc, lc, rd, ld] = osc_cd.map(|v| v as f64);
@@ -6936,6 +6942,30 @@ mod tests {
         let held = build(&[(19, 50.0), (25, 100.0)], None);
         let late = 8_820..13_230;
         assert!((bright(&held[late.clone()]) / bright(&plain[late]) - 1.0).abs() < 0.02);
+        // Release: with the amp ringing 300 ms past note-off, a 30 ms
+        // B Release turns the FM tail into a plain sine.
+        assert_eq!(build(&[], Some(28)), plain);
+        let short = |release_b: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 0.2,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("operator").unwrap();
+            state.values[10] = 300.0;
+            state.values[28] = release_b;
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let (ring, dulled) = (short(0.0), short(30.0));
+        let tail = 11_025..15_435;
+        let (r, d) = (bright(&ring[tail.clone()]), bright(&dulled[tail]));
+        assert!(d < 0.8 * r, "release dulls the tail: {d} vs {r}");
     }
 
     #[test]
