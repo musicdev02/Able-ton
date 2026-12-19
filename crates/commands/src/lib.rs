@@ -81,6 +81,7 @@ pub mod id {
     pub const SAMPLER_ZONE: &str = "sampler.zone";
     pub const SAMPLER_ZONE_VEL: &str = "sampler.zone_vel";
     pub const SAMPLER_ZONE_SELECT: &str = "sampler.zone_select";
+    pub const SAMPLER_ZONE_FADE: &str = "sampler.zone_fade";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -667,6 +668,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: id::SAMPLER_ZONE_SELECT,
         label: "Set Sampler Zone Select Range",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
+        id: id::SAMPLER_ZONE_FADE,
+        label: "Set Sampler Zone Key Fades",
         shortcut: "",
         section: "Devices",
         scope: Scope::Model,
@@ -1260,6 +1268,21 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.set_sampler_zone_select(track, zone, [low as u8, high as u8])
                 .map_err(err)?;
             note(format!("zone {zone} select {low}-{high}"))
+        }
+        id::SAMPLER_ZONE_FADE => {
+            // "track zone below above": key fade widths, 0-127 keys each.
+            let (track, rest) = split_id_text(arg)?;
+            let nums: Vec<Option<usize>> =
+                rest.split_whitespace().map(|p| p.parse().ok()).collect();
+            let [Some(zone), Some(below), Some(above)] = nums[..] else {
+                return Err("sampler.zone_fade needs \"track zone below above\"".into());
+            };
+            if below > 127 || above > 127 {
+                return Err("fade widths must be 0-127 keys".into());
+            }
+            set.set_sampler_zone_fades(track, zone, [below as u8, above as u8])
+                .map_err(err)?;
+            note(format!("zone {zone} fades {below}/{above}"))
         }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();

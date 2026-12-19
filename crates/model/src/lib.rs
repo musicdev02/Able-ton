@@ -1641,12 +1641,45 @@ impl LiveSet {
         if zone >= track.devices[device].chain.len() {
             return Err(ModelError::DeviceNotFound(zone));
         }
+        let current = &track.devices[device].chain[zone].values;
+        let fades = [2, 3].map(|i| current.get(i).copied().unwrap_or(0.0));
+        let values = vec![range[0] as f32, range[1] as f32, fades[0], fades[1]];
         self.edit(|s| {
             if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
-                let values = &mut t.devices[device].chain[zone].values;
-                values.resize(values.len().max(2), 0.0);
-                values[0] = range[0] as f32;
-                values[1] = range[1] as f32;
+                t.devices[device].chain[zone].values = values;
+            }
+        });
+        Ok(())
+    }
+
+    /// Set the key fade widths (keys below and above) of zone `zone` on the
+    /// track's first Sampler (§32.10.5.3); notes there play softer.
+    pub fn set_sampler_zone_fades(
+        &mut self,
+        track_id: u64,
+        zone: usize,
+        fades: [u8; 2],
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let device = track
+            .devices
+            .iter()
+            .position(|d| d.id == "sampler")
+            .ok_or(ModelError::DeviceNotFound(0))?;
+        let entry = track.devices[device]
+            .chain
+            .get(zone)
+            .ok_or(ModelError::DeviceNotFound(zone))?;
+        let select = [(0, 0.0), (1, 127.0)].map(|(i, d)| entry.values.get(i).copied().unwrap_or(d));
+        let values = vec![select[0], select[1], fades[0] as f32, fades[1] as f32];
+        self.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                t.devices[device].chain[zone].values = values;
             }
         });
         Ok(())
