@@ -470,3 +470,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | One hundred ninety-fifth full gate with Sampler filter | xtask ci exit 0: 336 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Sampler volume envelope: appended Attack, Decay, Sustain, Release (defaults leave old Sets identical); notes ring out over Release. devices.md §1l Envelopes row (linear only). | sampler test extended | devices.md row 11 |
 | 2026-12-19 | implementer | One hundred ninety-sixth full gate with Sampler envelope | xtask ci exit 0: 336 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Analog Osc 2 (Level, Shape, Semi, Detune ±300 ct) and Noise Level from devices.md §1e Oscillators/Noise rows; Level 0 defaults keep older Sets identical. NEXT item 3 de-staled. | analog test extended | devices.md row 1 |
+| 2026-12-19 | implementer | One hundred ninety-seventh full gate with Analog Osc 2 | xtask ci exit 0: 336 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

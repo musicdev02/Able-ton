@@ -216,6 +216,12 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     p("Sub Level", "%", 0.0, 100.0, 0.0),
     p("Filter Freq", "Hz", 30.0, 18_000.0, 18_000.0),
     p("Filter Reso", "%", 0.0, 100.0, 0.0),
+    // Osc 2 and Noise (§32.1); Level 0 keeps older Sets unchanged.
+    p("Osc 2 Level", "%", 0.0, 100.0, 0.0),
+    p("Osc 2 Shape", "", 0.0, 3.0, 1.0),
+    p("Osc 2 Semi", "st", -24.0, 24.0, 0.0),
+    p("Osc 2 Detune", "ct", -300.0, 300.0, 0.0),
+    p("Noise Level", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[

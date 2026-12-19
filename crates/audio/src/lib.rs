@@ -879,6 +879,10 @@ enum Voice {
         cutoff: f32,
         /// 0..1.
         reso: f32,
+        /// Osc 2: level 0..1, shape (sine/saw/rect/noise), semitones, cents.
+        osc2: [f32; 4],
+        /// White noise level, 0..1.
+        noise: f32,
     },
     Pluck {
         feedback: f32,
@@ -1173,6 +1177,19 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .unwrap_or(18_000.0)
                 .clamp(30.0, 18_000.0),
             reso: value(6).clamp(0.0, 100.0) / 100.0,
+            osc2: [
+                value(7).clamp(0.0, 100.0) / 100.0,
+                device
+                    .values
+                    .get(8)
+                    .copied()
+                    .unwrap_or(1.0)
+                    .round()
+                    .clamp(0.0, 3.0),
+                value(9).round().clamp(-24.0, 24.0),
+                value(10).clamp(-300.0, 300.0),
+            ],
+            noise: value(11).clamp(0.0, 100.0) / 100.0,
         }),
         // Karplus-Strong plucked string (Tension) and struck beam (Collision):
         // both are delay-loop voices; they differ in their default feedback.
@@ -3207,6 +3224,8 @@ fn render_notes(
                     sub,
                     cutoff,
                     reso,
+                    osc2,
+                    noise,
                     ..
                 } => {
                     let detuned = freq * 2f64.powf(detune as f64 / 1200.0);
@@ -3235,6 +3254,30 @@ fn render_notes(
                             } else {
                                 -1.0
                             };
+                    }
+                    let white = |seed: u64| {
+                        (splitmix64(i as u64 ^ seed) >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+                    };
+                    let [level2, shape2, semi2, cents2] = osc2;
+                    if level2 > 0.0 {
+                        let ratio = 2f64.powf((semi2 as f64 + cents2 as f64 / 100.0) / 12.0);
+                        let c2 = freq * ratio * i as f64 / sr;
+                        v += level2 as f64
+                            * match shape2 as i32 {
+                                0 => (TAU * c2).sin(),
+                                2 => {
+                                    if c2.fract() < 0.5 * width as f64 {
+                                        1.0
+                                    } else {
+                                        -1.0
+                                    }
+                                }
+                                3 => white(0xa2),
+                                _ => 2.0 * c2.fract() - 1.0,
+                            };
+                    }
+                    if noise > 0.0 {
+                        v += noise as f64 * white(0x4e01);
                     }
                     if cutoff < 18_000.0 {
                         // 12 dB/oct low-pass; Q from 0.5 (Reso 0) to ~25.
@@ -5932,6 +5975,23 @@ mod tests {
         assert!(reso.iter().all(|v| v.is_finite()));
         // A Set saved with three values plays like defaults.
         assert_eq!(build(&[], Some(3)), saw);
+        assert_eq!(build(&[], Some(7)), saw);
+        // Osc 2 (§32.1): a sine an octave up over a sine osc 1 doubles the
+        // zero crossings once it dominates; noise brightens a sine a lot.
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        let sine = build(&[(0, 0.0)], None);
+        let octave = build(&[(0, 0.0), (7, 100.0), (8, 0.0), (9, 12.0)], None);
+        let (c1, c2) = (crossings(&sine), crossings(&octave));
+        assert!(c2 > c1 * 3 / 2, "osc2 octave crossings {c2} vs {c1}");
+        let detuned = build(&[(0, 0.0), (7, 100.0), (8, 0.0), (10, 300.0)], None);
+        assert_ne!(detuned, octave);
+        let noisy = build(&[(0, 0.0), (11, 50.0)], None);
+        assert!(bright(&noisy) > 20.0 * bright(&sine));
+        assert!(noisy.iter().chain(&octave).all(|v| v.is_finite()));
     }
 
     #[test]
