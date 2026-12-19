@@ -806,9 +806,22 @@ enum Voice {
     Pluck {
         feedback: f32,
         gain: f32,
+        /// 0 bow, 1 hammer, 2 bouncing hammer, 3 plectrum.
+        exciter: u8,
+        /// Loop low-pass blend 0..0.5 (0.5 is the darkest).
+        damping: f32,
+        semi: f32,
     },
     Electric {
         gain: f32,
+        /// Overtone level scale; 1 at the default 50%.
+        stiffness: f32,
+        /// Fundamental decay in seconds; None rings on (older Sets).
+        decay: Option<f32>,
+        /// -1..1; 0 is symmetric (no even harmonics).
+        asym: f32,
+        /// Semitones including Detune.
+        tune: f32,
     },
     /// Collision v2: a modal resonator struck by a mallet.
     Collision {
@@ -1063,9 +1076,43 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         "tension" | "collision" => Some(Voice::Pluck {
             feedback: 0.99 - (value(0).clamp(0.0, 100.0) / 100.0) * 0.05,
             gain: db_gain(value(1)),
+            // Absent values (older Sets, legacy Collision) keep the
+            // plectrum through the full-damping loop filter.
+            exciter: device
+                .values
+                .get(2)
+                .copied()
+                .unwrap_or(3.0)
+                .round()
+                .clamp(0.0, 3.0) as u8,
+            damping: device
+                .values
+                .get(3)
+                .copied()
+                .unwrap_or(100.0)
+                .clamp(0.0, 100.0)
+                / 200.0,
+            semi: value(4).clamp(-48.0, 48.0),
         }),
         "electric" => Some(Voice::Electric {
             gain: db_gain(value(0)),
+            stiffness: device
+                .values
+                .get(1)
+                .copied()
+                .unwrap_or(50.0)
+                .clamp(0.0, 100.0)
+                / 50.0,
+            decay: device.values.get(2).map(|d| d.clamp(0.2, 20.0)),
+            asym: (device
+                .values
+                .get(3)
+                .copied()
+                .unwrap_or(50.0)
+                .clamp(0.0, 100.0)
+                - 50.0)
+                / 50.0,
+            tune: value(4).clamp(-48.0, 48.0) + value(5).clamp(-50.0, 50.0) / 100.0,
         }),
         "drift" => Some(Voice::Drift {
             cutoff: value(0).clamp(100.0, 12000.0),
@@ -2544,6 +2591,8 @@ fn render_notes(
         // Per-note physical-model state (pluck line, drift low-pass).
         let mut pluck_line: Vec<f32> = Vec::new();
         let mut pluck_pos = 0usize;
+        // Bouncing-hammer second strike: the shaped first excitation.
+        let mut pluck_init: Vec<f32> = Vec::new();
         let mut drift_lp = 0.0f32;
         // Operator modulator feedback and Tone low-pass state.
         let mut op_fb = 0.0f64;
@@ -3002,31 +3051,81 @@ fn render_notes(
                     }
                     (sum / norm.max(1e-6)) as f32 * amp * env
                 }
-                Voice::Pluck { feedback, .. } => {
+                Voice::Pluck {
+                    feedback,
+                    exciter,
+                    damping,
+                    semi,
+                    ..
+                } => {
+                    let noise = |k: u64| {
+                        let h = splitmix64((note.pitch as u64) << 32 | k);
+                        (((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
+                    };
                     if pluck_line.is_empty() {
-                        let n = ((sr / freq).round() as usize).clamp(1, sample_rate as usize);
-                        pluck_line = (0..n)
-                            .map(|k| {
-                                let h = splitmix64((note.pitch as u64) << 32 | k as u64);
-                                (((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0) as f32
-                            })
-                            .collect();
+                        let f = freq * 2f64.powf(semi as f64 / 12.0);
+                        let n = ((sr / f).round() as usize).clamp(1, sample_rate as usize);
+                        pluck_line = (0..n).map(|k| noise(k as u64)).collect();
+                        match exciter {
+                            // Bow: a quiet start; the bow feeds energy below.
+                            0 => pluck_line.iter_mut().for_each(|v| *v *= 0.1),
+                            // Hammers: a felt-smoothed (low-passed) strike.
+                            1 | 2 => {
+                                for _ in 0..3 {
+                                    let prev = pluck_line.clone();
+                                    for k in 0..n {
+                                        pluck_line[k] = 0.25 * prev[(k + n - 1) % n]
+                                            + 0.5 * prev[k]
+                                            + 0.25 * prev[(k + 1) % n];
+                                    }
+                                }
+                                if exciter == 2 {
+                                    pluck_init = pluck_line.clone();
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     let len = pluck_line.len();
+                    if exciter == 0 && env > 0.0 {
+                        pluck_line[pluck_pos] += 0.02 * noise(len as u64 + i as u64);
+                    }
+                    if exciter == 2 && i == (0.03 * sr) as usize {
+                        for (v, s0) in pluck_line.iter_mut().zip(&pluck_init) {
+                            *v += 0.5 * s0;
+                        }
+                    }
                     let cur = pluck_line[pluck_pos];
                     let next = pluck_line[(pluck_pos + 1) % len];
-                    let v = feedback * 0.5 * (cur + next);
+                    let v = feedback * ((1.0 - damping) * cur + damping * next);
                     pluck_line[pluck_pos] = v;
                     pluck_pos = (pluck_pos + 1) % len;
                     v * 2.0 * amp * env
                 }
-                Voice::Electric { .. } => {
-                    let ph = TAU * freq * i as f64 / sr;
+                Voice::Electric {
+                    stiffness,
+                    decay,
+                    asym,
+                    tune,
+                    ..
+                } => {
+                    let f = freq * 2f64.powf(tune as f64 / 12.0);
+                    let ph = TAU * f * i as f64 / sr;
                     let t = i as f64 / sr;
-                    let v = ph.sin()
-                        + 0.6 * (ph * 3.9).sin() * (-4.0 * t).exp()
-                        + 0.3 * (ph * 8.9).sin() * (-9.0 * t).exp();
-                    (v / 1.9) as f32 * amp * env
+                    let st = stiffness as f64;
+                    let fundamental = match decay {
+                        Some(d) => (-t / d as f64).exp(),
+                        None => 1.0,
+                    };
+                    let mut v = (ph.sin() * fundamental
+                        + st * 0.6 * (ph * 3.9).sin() * (-4.0 * t).exp()
+                        + st * 0.3 * (ph * 8.9).sin() * (-9.0 * t).exp())
+                        / 1.9;
+                    if asym != 0.0 {
+                        // Pickup offset: a square term adds even harmonics.
+                        v += 0.5 * asym as f64 * v * v;
+                    }
+                    v as f32 * amp * env
                 }
                 Voice::Drift {
                     cutoff,
@@ -4993,6 +5092,70 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn tension_and_electric_v2() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |id: &str, values: &[(usize, f32)], truncate: Option<usize>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state(id).unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            if let Some(n) = truncate {
+                state.values.truncate(n);
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 1.0, 44_100).left
+        };
+        let bright = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum::<f32>();
+        let rms = |x: &[f32]| (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        // Tension: plectrum default equals an older two-value Set.
+        let pick = build("tension", &[], None);
+        assert_eq!(build("tension", &[], Some(2)), pick);
+        let ex: Vec<Vec<f32>> = (0..4)
+            .map(|e| build("tension", &[(2, e as f32)], None))
+            .collect();
+        assert_eq!(ex[3], pick);
+        for a in 0..4 {
+            for b in (a + 1)..4 {
+                assert_ne!(ex[a], ex[b]);
+            }
+        }
+        // A hammer is mellower than a plectrum; the bow sustains.
+        assert!(bright(&ex[1]) < bright(&pick));
+        let half = pick.len() / 2;
+        assert!(rms(&ex[0][half..]) > 0.0);
+        assert!(ex.iter().flatten().all(|v| v.is_finite()));
+        // Less damping rings brighter.
+        assert!(bright(&build("tension", &[(3, 0.0)], None)) > bright(&pick));
+        // Electric: a one-value Set equals the v2 defaults except decay,
+        // which older Sets lack (the tine rings on).
+        let legacy = build("electric", &[], Some(1));
+        let soft = build("electric", &[(1, 0.0)], None);
+        let hard = build("electric", &[(1, 100.0)], None);
+        assert!(bright(&hard) > bright(&soft));
+        let short = build("electric", &[(2, 0.2)], None);
+        assert!(rms(&short[half..]) < 0.1 * rms(&legacy[half..]));
+        assert_ne!(
+            build("electric", &[(3, 100.0)], None),
+            build("electric", &[], None)
+        );
+        assert_ne!(
+            build("electric", &[(4, 12.0)], None),
+            build("electric", &[], None)
+        );
     }
 
     #[test]

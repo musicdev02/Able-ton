@@ -303,6 +303,10 @@ pub const PITCHHACK_PARAMS: &[ParamSpec] = &[
 pub const TENSION_PARAMS: &[ParamSpec] = &[
     p("Position", "%", 0.0, 100.0, 20.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.12: exciters Bow, Hammer, Hammer (bouncing), Plectrum.
+    p("Exciter", "", 0.0, 3.0, 3.0),
+    p("Damping", "%", 0.0, 100.0, 100.0),
+    p("Semi", "st", -48.0, 48.0, 0.0),
 ];
 
 pub const COLLISION_PARAMS: &[ParamSpec] = &[
@@ -319,7 +323,15 @@ pub const COLLISION_PARAMS: &[ParamSpec] = &[
     p("Fine", "ct", -50.0, 50.0, 0.0),
 ];
 
-pub const ELECTRIC_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
+pub const ELECTRIC_PARAMS: &[ParamSpec] = &[
+    p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.5 names these; Detune is ±50 ct there, other ranges are v1.
+    p("Stiffness", "%", 0.0, 100.0, 50.0),
+    p("Tine Decay", "s", 0.2, 20.0, 20.0),
+    p("Symmetry", "%", 0.0, 100.0, 50.0),
+    p("Semi", "st", -48.0, 48.0, 0.0),
+    p("Detune", "ct", -50.0, 50.0, 0.0),
+];
 
 pub const DRIFT_PARAMS: &[ParamSpec] = &[
     p("Cutoff", "Hz", 100.0, 12000.0, 4000.0),

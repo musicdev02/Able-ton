@@ -16,7 +16,7 @@ manual's description of each control.
 | 2 | Collision | v2: one modal resonator (six partials) struck by a mallet — Type Beam/Marimba/String/Membrane/Plate/Pipe/Tube (our textbook ratio tables), Decay, Material, Inharm, Stiffness, Hit (Position), Tune, Fine ±50 ct, Volume; two-value Sets keep the v1 pluck; Noise exciter, second resonator and Structure, Brightness/Opening/Radius/listening points, LFOs, MIDI/MPE are gaps | §1g (facts; most ranges not stated) | documented |
 | 3 | Drift | v2: Osc 1 with seven waves (Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle as our own shapes), fixed sine sub, white Noise, one-pole low-pass Cutoff, Drift (per-note ±25 ct and ±3 st cutoff), Transpose ±48 st, Volume; Osc 2 choice, resonance/Type II/HP, envelopes, LFO, Mod slots and voice modes are gaps | §1f (facts; most ranges not stated) | documented |
 | 4 | Drum Rack | stub | not started | documented |
-| 5 | Electric | stub | §1h (facts; most ranges not stated) | documented |
+| 5 | Electric | v2: additive tine model plus hammer Stiffness (overtone level), Tine Decay, pickup Symmetry (even harmonics), Semi, Detune ±50 ct, Volume; one-value Sets ring on as before; fork Color/tone bar, noise, damper, R/W pickup types are gaps | §1h (facts; most ranges not stated) | documented |
 | 6 | External Instrument | stub | not started | documented |
 | 7 | Impulse | stub | not started | documented |
 | 8 | Instrument Rack | stub | not started | documented |
@@ -24,7 +24,7 @@ manual's description of each control.
 | 10 | Operator | v2: 2-op FM (Mod Ratio, Mod Index, Volume) plus Feedback, Transpose, Tone, carrier Wave sine/saw/square/triangle; 4 oscillators, 11 algorithms, envelopes, LFO, filter are gaps | §1c (facts; most ranges not stated) | documented |
 | 11 | Sampler | stub | not started | documented |
 | 12 | Simpler | stub | not started | documented |
-| 13 | Tension | stub | §1i (facts; most ranges not stated) | documented |
+| 13 | Tension | v2: Karplus-Strong string with Exciter Bow/Hammer/Hammer (bouncing)/Plectrum (our own excitation shapes), Damping (loop low-pass), Semi, Position (decay), Volume; two-value Sets keep the plectrum; damper, termination, vibrato, pickup, body, filter, unison are gaps | §1i (facts; most ranges not stated) | documented |
 | 14 | Wavetable | v2: one harmonic-morph oscillator (Position, Volume) plus Transpose, Sub Gain and Sub Octave (1–2 down), Classic unison (1–8 voices, ±50 ct at full Amount); second oscillator, oscillator effects, filters and routing, envelopes, LFOs, matrix and other unison modes are gaps | §1d (facts; most ranges not stated) | documented |
 
 The Suite count is 20 instruments on the edition comparison page; the manual's chapter 31 names 14
