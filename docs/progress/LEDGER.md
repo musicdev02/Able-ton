@@ -493,3 +493,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred seventh full gate with vibrato | xtask ci exit 0: 341 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 External Instrument v1: appended MIDI To Track; `route_external` plays the track's notes through the target track's instrument at Return Gain (the internal plug-in routing of §32.6); hardware routing is silent offline. MIDI port output needs a MIDI library and hardware: gap. | 1 new test | devices.md row 6 |
 | 2026-12-19 | implementer | Two hundred eighth full gate with External Instrument routing | xtask ci exit 0: 342 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 step clips take LFO to Pitch vibrato (same swinging-delay time warp as note clips). | step test extended | devices.md LFO rows |
+| 2026-12-19 | implementer | Two hundred ninth full gate with step vibrato | xtask ci exit 0: 342 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

@@ -4587,7 +4587,12 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
                     }
                 };
                 let freq = 440.0 * 2f64.powf((e.pitch as f64 - 69.0) / 12.0);
-                let sample = (TAU * freq * i as f64 / sr).sin() as f32 * amp * env;
+                // Vibrato as in note clips: time read through the swinging delay.
+                let t = i as f64 / sr;
+                let t = voice_vibrato(&voice).map_or(t, |(rate, depth)| {
+                    t - depth * (1.0 - (TAU * rate * t).cos())
+                });
+                let sample = (TAU * freq * t).sin() as f32 * amp * env;
                 mix.left[out] += sample;
                 mix.right[out] += sample;
             }
@@ -6474,6 +6479,24 @@ mod tests {
         assert!(peak(&long[end + 441..end + 4_410]) > 0.01, "release rings");
         let short = build(Some([0.0, 10.0, 0.0, 0.0]));
         assert!(peak(&short[2_205..]) < 1e-3, "decay to zero sustain");
+        // LFO to Pitch also bends step notes (Analog: rate 16, pitch 22).
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        let mut state = default_state("analog").unwrap();
+        state.values[16] = 8.0;
+        state.values[22] = 100.0;
+        set.add_device(track, state).unwrap();
+        let clip = set.add_step_clip(track, "Steps", 16).unwrap();
+        let step = ableton_model::Step {
+            pitch: Some(60),
+            velocity: 127,
+            gate: 0.9,
+            repeat: 1,
+            chance: 1.0,
+            shift_beats: 0.0,
+        };
+        set.set_step(clip, 0, step).unwrap();
+        assert_ne!(render_set(&set, 0.5, 44_100).left, plain);
     }
 
     #[test]
