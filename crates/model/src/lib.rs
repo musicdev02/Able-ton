@@ -1483,6 +1483,36 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Point a device at a file (a sample for Simpler/Impulse); `None`
+    /// clears it.
+    pub fn set_device_source(
+        &mut self,
+        track_id: u64,
+        index: usize,
+        source: Option<String>,
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        if index >= track.devices.len() {
+            return Err(ModelError::DeviceNotFound(index));
+        }
+        self.edit(|s| {
+            if let Some(device) = s
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .and_then(|t| t.devices.get_mut(index))
+            {
+                device.source = source;
+            }
+        });
+        Ok(())
+    }
+
     pub fn set_device_bypass(
         &mut self,
         track_id: u64,

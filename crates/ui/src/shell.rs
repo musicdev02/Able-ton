@@ -989,6 +989,23 @@ impl Shell {
             }
             return;
         }
+        // An audio file onto a selected MIDI track plays through its
+        // Simpler (added when missing), as in Live.
+        if item.kind == ItemKind::Audio {
+            if let Some(track) = self
+                .set
+                .state()
+                .tracks
+                .get(self.selected_track)
+                .filter(|t| t.kind == ableton_model::TrackKind::Midi)
+            {
+                let arg = format!("{} {}", track.id, item.path.to_string_lossy());
+                if self.run_model(ableton_commands::id::DEVICE_SAMPLE, Some(&arg)) {
+                    self.info_text = format!("Loaded {} into Simpler.", item.name);
+                }
+                return;
+            }
+        }
         let want_midi = item.kind == ItemKind::Midi;
         let target = self
             .set
@@ -3947,6 +3964,34 @@ mod tests {
         assert!(s.status.starts_with("cannot open"), "{}", s.status);
         assert_eq!(s.set.state(), &saved);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn audio_onto_a_midi_track_loads_simpler() {
+        let mut s = Shell::new(ThemeKind::Dark);
+        let track = s.set.add_track(ableton_model::TrackKind::Midi);
+        let index = s
+            .set
+            .state()
+            .tracks
+            .iter()
+            .position(|t| t.id == track)
+            .unwrap();
+        s.selected_track = index;
+        s.library = vec![ableton_model::library::Item {
+            name: "Kick".to_string(),
+            path: std::path::PathBuf::from("/samples/Kick.wav"),
+            kind: ableton_model::library::ItemKind::Audio,
+            bytes: 0,
+            pack: None,
+            tags: Vec::new(),
+        }];
+        s.apply(Action::LoadLibraryItem(0));
+        let t = &s.set.state().tracks[index];
+        assert_eq!(t.devices[0].id, "simpler");
+        assert_eq!(t.devices[0].source.as_deref(), Some("/samples/Kick.wav"));
+        assert!(t.clips.is_empty());
+        assert_eq!(s.info_text, "Loaded Kick into Simpler.");
     }
 
     #[test]

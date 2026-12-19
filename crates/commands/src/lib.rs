@@ -74,6 +74,7 @@ pub mod id {
     pub const DEVICE_ADD_PLUGIN: &str = "device.add_plugin";
     pub const DEVICE_REPLACE: &str = "device.replace";
     pub const DEVICE_ADD_PRESET: &str = "device.add_preset";
+    pub const DEVICE_SAMPLE: &str = "device.sample";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -616,6 +617,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::DEVICE_SAMPLE,
+        label: "Load Sample",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_ADD_PRESET,
         label: "Add Device Preset",
         shortcut: "",
@@ -1028,6 +1036,32 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.replace_device(track, index, state.clone())
                 .map_err(err)?;
             note(format!("device {index} replaced with {}", state.name))
+        }
+        id::DEVICE_SAMPLE => {
+            // "track path": load into the track's first Simpler or
+            // Impulse, adding a Simpler when it has neither.
+            let (track, path) = split_id_text(arg)?;
+            let path = path.trim().to_string();
+            let existing = set
+                .state()
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .ok_or_else(|| err(ModelError::TrackNotFound(track)))?
+                .devices
+                .iter()
+                .position(|d| d.id == "simpler" || d.id == "impulse");
+            let index = match existing {
+                Some(index) => index,
+                None => {
+                    let state = ableton_devices::default_state("simpler")
+                        .ok_or("no Simpler device".to_string())?;
+                    set.add_device(track, state).map_err(err)?
+                }
+            };
+            set.set_device_source(track, index, Some(path.clone()))
+                .map_err(err)?;
+            note(format!("device {index} plays {path}"))
         }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();
@@ -1451,6 +1485,36 @@ fn parse_bool(text: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn device_sample_loads_into_simpler_adding_one_when_missing() {
+        let mut set = LiveSet::new();
+        let track = set.add_track(TrackKind::Midi);
+        apply(
+            &mut set,
+            id::DEVICE_SAMPLE,
+            Some(&format!("{track} /tmp/a b.wav")),
+        )
+        .unwrap();
+        let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+        assert_eq!(t.devices.len(), 1);
+        assert_eq!(t.devices[0].id, "simpler");
+        assert_eq!(t.devices[0].source.as_deref(), Some("/tmp/a b.wav"));
+        // A second load replaces the sample, not the device.
+        apply(
+            &mut set,
+            id::DEVICE_SAMPLE,
+            Some(&format!("{track} /tmp/c.wav")),
+        )
+        .unwrap();
+        let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+        assert_eq!(t.devices.len(), 1);
+        assert_eq!(t.devices[0].source.as_deref(), Some("/tmp/c.wav"));
+        assert!(set.undo());
+        let t = set.state().tracks.iter().find(|t| t.id == track).unwrap();
+        assert_eq!(t.devices[0].source.as_deref(), Some("/tmp/a b.wav"));
+        assert!(apply(&mut set, id::DEVICE_SAMPLE, Some("999 /x.wav")).is_err());
+    }
 
     #[test]
     fn every_id_is_unique_and_findable() {

@@ -358,6 +358,7 @@ fn render_clips_map(
     mix.right.resize(frames, 0.0);
     let voice = voice_for(track);
     let robin = robin_voices(track);
+    let sample = instrument_sample(track);
     for clip in &track.clips {
         if clip.kind == ClipKind::Step {
             render_steps(
@@ -385,6 +386,7 @@ fn render_clips_map(
                 [track.volume, track.volume],
                 voice,
                 robin.as_deref(),
+                sample.as_ref(),
             );
             continue;
         }
@@ -2412,6 +2414,7 @@ fn render_notes(
     gains: [f32; 2],
     voice: Voice,
     robin: Option<&[Voice]>,
+    loaded: Option<&Mixdown>,
 ) {
     let [gain_l, gain_r] = gains;
     let sr = sample_rate as f64;
@@ -2520,6 +2523,8 @@ fn render_notes(
         };
         let (skip, span, gain) = match voice {
             Voice::Sine => (0.0, 1.0, 1.0),
+            // With a sample, Start/End select the sample region below.
+            Voice::Simpler { gain, .. } if loaded.is_some() => (0.0, 1.0, gain),
             Voice::Simpler { start, end, gain } => {
                 let span = ((end - start) / 100.0).clamp(0.01, 1.0);
                 (start / 100.0, span, gain)
@@ -3854,6 +3859,31 @@ fn render_notes(
                     };
                     driven.clamp(-0.99, 0.99) * amp
                 }
+                Voice::Simpler { start, end, .. } if loaded.is_some() => {
+                    // Sample playback, original pitch at C3 (note 60).
+                    match loaded {
+                        None => 0.0,
+                        Some(smp) => {
+                            let n = smp.frames() as f64;
+                            let first = n * start as f64 / 100.0;
+                            let last = n * end as f64 / 100.0;
+                            let rate = smp.sample_rate as f64 / sr
+                                * 2f64.powf((note.pitch as f64 - 60.0) / 12.0);
+                            let pos = first + i as f64 * rate;
+                            let k = pos as usize;
+                            if pos >= last || k + 1 >= smp.frames() {
+                                0.0
+                            } else {
+                                let t = (pos - k as f64) as f32;
+                                let l = smp.left[k] + (smp.left[k + 1] - smp.left[k]) * t;
+                                let r = smp.right[k] + (smp.right[k + 1] - smp.right[k]) * t;
+                                // amp carries 0.2 x velocity; undo the 0.2 so a
+                                // full-velocity note plays the file at unity.
+                                0.5 * (l + r) * amp * 5.0 * env
+                            }
+                        }
+                    }
+                }
                 _ => (TAU * freq * i as f64 / sr).sin() as f32 * amp * env,
             };
             mix.left[out] += sample * gain_l;
@@ -4007,6 +4037,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
             [gain, gain],
             voice,
             Some(voices),
+            None,
         );
         return;
     }
@@ -4058,6 +4089,16 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
             }
         }
     }
+}
+
+/// The sample loaded into the track's first Simpler or Impulse, if any
+/// (`DeviceState::source`); unreadable files play as if none were loaded.
+fn instrument_sample(track: &Track) -> Option<Mixdown> {
+    let device = track
+        .devices
+        .iter()
+        .find(|d| !d.bypass && (d.id == "simpler" || d.id == "impulse"))?;
+    read_wav(Path::new(device.source.as_deref()?)).ok()
 }
 
 /// Render the whole Set offline. Solo overrides mute. Track sends feed the return tracks.
@@ -5092,6 +5133,61 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn simpler_plays_its_sample_pitched_from_c3() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join("able-ton-simpler-sample-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        // One second of a 441 Hz sine at 44.1 kHz.
+        let tone: Vec<f32> = (0..44_100)
+            .map(|i| (TAU * 441.0 * i as f64 / 44_100.0).sin() as f32 * 0.5)
+            .collect();
+        let mix = Mixdown {
+            sample_rate: 44_100,
+            left: tone.clone(),
+            right: tone,
+        };
+        write_wav(&wav, &mix).unwrap();
+        let build = |pitch: u8, end: f32| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch,
+                start: 0.0,
+                duration: 0.5,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = ableton_devices::default_state("simpler").unwrap();
+            state.values[1] = end;
+            set.add_device(track, state).unwrap();
+            set.set_device_source(track, 0, Some(wav.to_string_lossy().to_string()))
+                .unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let crossings = |x: &[f32]| {
+            x.windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        let c3 = build(60, 100.0);
+        // 441 Hz for ~0.5 s: about 441 crossings; the file, not a sine at
+        // the note's own 261.6 Hz.
+        let n = crossings(&c3);
+        assert!((430..=450).contains(&n), "C3 crossings {n}");
+        let c4 = crossings(&build(72, 100.0));
+        assert!((860..=900).contains(&c4), "C4 crossings {c4}");
+        // End at 10% stops the sample after 0.1 s of the file.
+        let short = build(60, 10.0);
+        let tail = &short[(0.2 * 44_100.0) as usize..];
+        assert!(tail.iter().all(|v| v.abs() < 1e-6));
+        let peak = c3.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak > 0.3 && peak <= 0.5 * 1.0001, "peak {peak}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
