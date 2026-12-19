@@ -381,6 +381,13 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     // 1 Forward, 2 Backward, 3 Random; each note plays one of the zones
     // that hold it. "Other" and the reset interval are gaps.
     p("Round Robin", "", 0.0, 3.0, 0.0),
+    // Sustain loop end as % of the Start..End window (100 = End), and
+    // Release Mode (§32.10.6.1): 0 stay in the sustain loop, 1 leave the
+    // loop at note-off and play on to End, 2 then loop Release Loop..End,
+    // 3 the same back-and-forth. Release Loop is % of the window.
+    p("Loop End", "%", 0.0, 100.0, 100.0),
+    p("Release Mode", "", 0.0, 3.0, 0.0),
+    p("Release Loop", "%", 0.0, 100.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

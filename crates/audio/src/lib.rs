@@ -893,6 +893,8 @@ enum Voice {
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
         fenv: [f32; 3],
+        /// Loop End (% of window), Release Mode (0-3), Release Loop (%).
+        release: [f32; 3],
     },
     Looplet {
         heads: usize,
@@ -1211,6 +1213,16 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             adsr: adsr_at(device, 12, 25, Some(26)),
             lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
+            release: [
+                device
+                    .values
+                    .get(29)
+                    .copied()
+                    .unwrap_or(100.0)
+                    .clamp(0.0, 100.0),
+                value(30).round().clamp(0.0, 3.0),
+                value(31).clamp(0.0, 100.0),
+            ],
         }),
         "looplet" => Some(Voice::Looplet {
             heads: (value(0).round() as usize).clamp(1, 4),
@@ -3337,6 +3349,7 @@ fn render_notes(
                     steep,
                     lfo,
                     fenv,
+                    release: [loop_end, release_mode, release_loop],
                     ..
                 } if loaded.is_some() => match loaded {
                     None => 0.0,
@@ -3348,27 +3361,55 @@ fn render_notes(
                         let n = smp.frames() as f64;
                         let first = n * start as f64 / 100.0;
                         let last = (n * end as f64 / 100.0).min(n - 1.0).max(first + 1.0);
-                        let loop_from = first + (last - first) * (loop_start as f64 / 100.0);
+                        let at = |pct: f32| first + (last - first) * (pct as f64 / 100.0);
+                        let loop_from = at(loop_start);
+                        let loop_to = at(loop_end).max(loop_from + 1.0).min(last);
                         let semis = note.pitch as f64 - root as f64 + detune as f64 / 100.0;
                         let rate = smp.sample_rate as f64 / sr * 2f64.powf(semis / 12.0);
-                        let mut pos = first + i as f64 * rate;
-                        let mut silent = false;
-                        if pos >= last {
-                            let loop_len = (last - loop_from).max(1.0);
-                            let over = pos - last;
-                            match sustain {
-                                0 => silent = true,
-                                2 => {
-                                    let t = over % (2.0 * loop_len);
-                                    pos = if t < loop_len {
-                                        last - t
-                                    } else {
-                                        loop_from + (t - loop_len)
-                                    };
+                        // Fold a forward read position into a loop from..to:
+                        // plain (mode 1) or back-and-forth (2).
+                        let fold = |pos: f64, from: f64, to: f64, mode: u8| {
+                            let len = (to - from).max(1.0);
+                            let over = pos - to;
+                            if over < 0.0 {
+                                pos
+                            } else if mode == 2 {
+                                let t = over % (2.0 * len);
+                                if t < len {
+                                    to - t
+                                } else {
+                                    from + (t - len)
                                 }
-                                _ => pos = loop_from + over % loop_len,
+                            } else {
+                                from + over % len
                             }
-                        }
+                        };
+                        let held = (note_len * sr) as usize;
+                        let raw = |i: usize| first + i as f64 * rate;
+                        // `open`: the read runs unlooped and stops at End.
+                        let sustained = |i: usize| {
+                            if sustain == 0 {
+                                (raw(i), true)
+                            } else {
+                                (fold(raw(i), loop_from, loop_to, sustain), false)
+                            }
+                        };
+                        let (mut pos, open) = if release_mode >= 1.0 && sustain > 0 && i > held {
+                            // Release Mode: leave the sustain loop at note-off
+                            // and read on to End, then loop the release region.
+                            let on = sustained(held).0 + (i - held) as f64 * rate;
+                            match release_mode as u8 {
+                                1 => (on, true),
+                                m => (
+                                    fold(on, at(release_loop).min(last - 1.0), last, m - 1),
+                                    false,
+                                ),
+                            }
+                        } else {
+                            sustained(i)
+                        };
+                        let silent = open && pos >= last;
+                        pos = pos.min(last);
                         if reverse {
                             pos = first + last - pos;
                         }
@@ -6215,6 +6256,72 @@ mod tests {
             peak > zoned_peak * 1.3,
             "layered {peak} vs zoned {zoned_peak}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sampler_release_modes_leave_the_sustain_loop() {
+        use ableton_model::{Note, TrackKind};
+        let dir = std::env::temp_dir().join("able-ton-sampler-release-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 1 s sample: 200 Hz in the first half, 1 kHz in the second.
+        let tone: Vec<f32> = (0..44_100)
+            .map(|i| {
+                let hz = if i < 22_050 { 200.0 } else { 1000.0 };
+                (TAU * hz * i as f64 / 44_100.0).sin() as f32 * 0.5
+            })
+            .collect();
+        let path = dir.join("split.wav");
+        let mix = Mixdown {
+            sample_rate: 44_100,
+            left: tone.clone(),
+            right: tone,
+        };
+        write_wav(&path, &mix).unwrap();
+        let render = |values: &[(usize, f32)], truncate: bool| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let mut state = ableton_devices::default_state("sampler").unwrap();
+            state.source = Some(path.to_string_lossy().to_string());
+            state.values[15] = 2_000.0; // long Release keeps it sounding
+            for &(i, v) in values {
+                state.values[i] = v;
+            }
+            if truncate {
+                state.values.truncate(29);
+            }
+            set.add_device(track, state).unwrap();
+            let clip = set.add_clip(track, "R", 8.0).unwrap();
+            let note = Note {
+                pitch: 60,
+                start: 0.0,
+                duration: 0.6,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            render_set(&set, 2.5, 44_100).left
+        };
+        let crossings = |x: &[f32], from: f64| {
+            let a = (from * 44_100.0) as usize;
+            x[a..a + 4_410]
+                .windows(2)
+                .filter(|w| (w[0] <= 0.0) != (w[1] <= 0.0))
+                .count()
+        };
+        let near = |n: usize, want: usize| n.abs_diff(want) <= 5;
+        // Defaults equal a Set saved before Loop End/Release existed.
+        assert_eq!(render(&[], true), render(&[], false));
+        // Sustain loop over the first half (Loop Start 0%, Loop End 50%).
+        let held = render(&[(2, 0.0), (29, 50.0)], false);
+        assert!(near(crossings(&held, 1.1), 40), "stays in loop");
+        // Release: at note-off (0.6 s, loop read at 0.1 s) it reads on and
+        // reaches the 1 kHz half at 1.0 s, then stops at End (1.5 s).
+        let on = render(&[(2, 0.0), (29, 50.0), (30, 1.0)], false);
+        assert!(near(crossings(&on, 1.1), 200), "release reads on");
+        assert!(crossings(&on, 1.7) < 5, "release stops at End");
+        // Release Loop at 75%: past End it loops the last quarter (1 kHz).
+        let looped = render(&[(2, 0.0), (29, 50.0), (30, 2.0), (31, 75.0)], false);
+        assert!(near(crossings(&looped, 1.7), 200), "release loop");
         let _ = std::fs::remove_dir_all(dir);
     }
 
