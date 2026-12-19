@@ -229,6 +229,9 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Osc B Release", "ms", 0.0, 20000.0, 0.0),
     p("Osc C Release", "ms", 0.0, 20000.0, 0.0),
     p("Osc D Release", "ms", 0.0, 20000.0, 0.0),
+    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
+    // while the note is held; 0 is off.
+    p("Env Loop", "", 0.0, 1.0, 0.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
@@ -250,6 +253,9 @@ pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
     // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
     p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
+    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
+    // while the note is held; 0 is off.
+    p("Env Loop", "", 0.0, 1.0, 0.0),
 ];
 
 pub const ANALOG_PARAMS: &[ParamSpec] = &[
@@ -294,6 +300,9 @@ pub const ANALOG_PARAMS: &[ParamSpec] = &[
     // Sync (Mode Sync): Osc 1 restarts each cycle of a hidden oscillator
     // and runs up to 4x faster at 100% (0% no effect).
     p("Sync Ratio", "%", 0.0, 100.0, 0.0),
+    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
+    // while the note is held; 0 is off.
+    p("Env Loop", "", 0.0, 1.0, 0.0),
 ];
 
 pub const AMP_PARAMS: &[ParamSpec] = &[
@@ -346,6 +355,9 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Sample Selector", "", 0.0, 127.0, 0.0),
     // Zone fade curve (§32.10.5): 0 Lin, 1 Pow (squared, steeper).
     p("Fade Mode", "", 0.0, 1.0, 0.0),
+    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
+    // while the note is held; 0 is off.
+    p("Env Loop", "", 0.0, 1.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
@@ -458,6 +470,9 @@ pub const DRIFT_PARAMS: &[ParamSpec] = &[
     p("LFO Amount", "%", 0.0, 100.0, 0.0),
     // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
     p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
+    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
+    // while the note is held; 0 is off.
+    p("Env Loop", "", 0.0, 1.0, 0.0),
 ];
 
 pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[

@@ -839,7 +839,7 @@ enum Voice {
         /// 24 dB slope instead of 12.
         steep: bool,
         /// Volume envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 4],
+        adsr: [f32; 5],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
@@ -865,7 +865,7 @@ enum Voice {
         /// Carrier wave: 0 sine, 1 saw, 2 square, 3 triangle.
         wave: u8,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 4],
+        adsr: [f32; 5],
         /// Our routing of oscillators A-D (0 is B->A).
         algorithm: u8,
         /// Oscillators C and D: ratio and level 0..1 each.
@@ -893,7 +893,7 @@ enum Voice {
         unison: u8,
         spread: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 4],
+        adsr: [f32; 5],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -914,7 +914,7 @@ enum Voice {
         /// White noise level, 0..1.
         noise: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 4],
+        adsr: [f32; 5],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
@@ -974,7 +974,7 @@ enum Voice {
         /// Semitones.
         transpose: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 4],
+        adsr: [f32; 5],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -1157,7 +1157,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .clamp(20.0, 20_000.0),
             res: value(10).clamp(0.0, 100.0) / 100.0,
             steep: value(11) > 0.5,
-            adsr: adsr_at(device, 12),
+            adsr: adsr_at(device, 12, 25),
             lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
         }),
@@ -1183,7 +1183,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .clamp(0.0, 100.0)
                 / 100.0,
             wave: value(6).round().clamp(0.0, 3.0) as u8,
-            adsr: adsr_at(device, 7),
+            adsr: adsr_at(device, 7, 31),
             algorithm: value(11).round().clamp(0.0, 4.0) as u8,
             osc_cd: [
                 device
@@ -1215,7 +1215,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             sub_octave: value(4).round().clamp(1.0, 2.0) as u8,
             unison: value(5).round().clamp(1.0, 8.0) as u8,
             spread: value(6).clamp(0.0, 100.0) / 100.0,
-            adsr: adsr_at(device, 7),
+            adsr: adsr_at(device, 7, 14),
             lfo: lfo_at(device, 11, 13),
         }),
         "analog" => Some(Voice::Analog {
@@ -1251,7 +1251,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 value(10).clamp(-300.0, 300.0),
             ],
             noise: value(11).clamp(0.0, 100.0) / 100.0,
-            adsr: adsr_at(device, 12),
+            adsr: adsr_at(device, 12, 29),
             lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
             filter2: [
@@ -1344,7 +1344,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             noise: value(3).clamp(0.0, 100.0) / 100.0,
             drift: value(4).clamp(0.0, 100.0) / 100.0,
             transpose: value(5).clamp(-48.0, 48.0),
-            adsr: adsr_at(device, 6),
+            adsr: adsr_at(device, 6, 13),
             lfo: lfo_at(device, 10, 12),
         }),
         "meld" => Some(Voice::Meld {
@@ -1470,7 +1470,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
 
 /// The four envelope params (ms, ms, %, ms) appended at `base`, in
 /// seconds and 0..1; absent values give the open envelope.
-fn adsr_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 4] {
+fn adsr_at(device: &ableton_model::DeviceState, base: usize, looping: usize) -> [f32; 5] {
     let ms = |i: usize| {
         device
             .values
@@ -1481,7 +1481,26 @@ fn adsr_at(device: &ableton_model::DeviceState, base: usize) -> [f32; 4] {
             / 1000.0
     };
     let sustain = device.values.get(base + 2).copied().unwrap_or(100.0);
-    [ms(0), ms(1), sustain.clamp(0.0, 100.0) / 100.0, ms(3)]
+    let looping = device.values.get(looping).copied().unwrap_or(0.0);
+    [
+        ms(0),
+        ms(1),
+        sustain.clamp(0.0, 100.0) / 100.0,
+        ms(3),
+        if looping > 0.5 { 1.0 } else { 0.0 },
+    ]
+}
+
+/// Amp envelope level with Env Loop: while held, Attack+Decay repeat.
+fn env_level(adsr: [f32; 5], t: f64, held: f64) -> f32 {
+    let [a, d, s, r, looping] = adsr;
+    let cycle = (a + d) as f64;
+    let t = if looping > 0.5 && cycle > 0.0 && t < held {
+        t % cycle
+    } else {
+        t
+    };
+    amp_adsr([a, d, s, r], t, held)
 }
 
 /// LFO Rate (Hz), Amount (%) and, for devices with a filter, LFO to
@@ -1571,7 +1590,7 @@ fn voice_tremolo(voice: &Voice, t: f64) -> f32 {
 }
 
 /// The amp envelope of a voice that has one.
-fn voice_adsr(voice: &Voice) -> Option<[f32; 4]> {
+fn voice_adsr(voice: &Voice) -> Option<[f32; 5]> {
     match *voice {
         Voice::Sampler { adsr, .. }
         | Voice::Operator { adsr, .. }
@@ -3028,7 +3047,7 @@ fn render_notes(
                     } else {
                         1.0
                     }) as f32
-                        * voice_adsr(&voice).map_or(1.0, |a| amp_adsr(a, i as f64 / sr, note_len))
+                        * voice_adsr(&voice).map_or(1.0, |a| env_level(a, i as f64 / sr, note_len))
                         * voice_tremolo(&voice, i as f64 / sr)
                 }
             };
@@ -4687,7 +4706,7 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
                         };
                         let held = note_len as f64 / sr;
                         declick
-                            * adsr.map_or(1.0, |a| amp_adsr(a, i as f64 / sr, held))
+                            * adsr.map_or(1.0, |a| env_level(a, i as f64 / sr, held))
                             * voice_tremolo(&voice, i as f64 / sr)
                     }
                 };
@@ -6442,7 +6461,7 @@ mod tests {
     fn synth_amp_envelopes_shape_and_release() {
         use ableton_devices::default_state;
         use ableton_model::{Note, TrackKind};
-        let build = |id: &str, env: [f32; 4], truncate: bool| {
+        let build_loop = |id: &str, env: [f32; 4], truncate: bool, looping: bool| {
             let mut set = LiveSet::new();
             let track = set.add_track(TrackKind::Midi);
             let clip = set.add_clip(track, "N", 4.0).unwrap();
@@ -6460,12 +6479,22 @@ mod tests {
                 _ => 6,
             };
             state.values[base..base + 4].copy_from_slice(&env);
+            if looping {
+                let at = match id {
+                    "operator" => 31,
+                    "wavetable" => 14,
+                    "analog" => 29,
+                    _ => 13,
+                };
+                state.values[at] = 1.0;
+            }
             if truncate {
                 state.values.truncate(base);
             }
             set.add_device(track, state).unwrap();
             render_set(&set, 1.0, 44_100).left
         };
+        let build = |id: &str, env: [f32; 4], truncate: bool| build_loop(id, env, truncate, false);
         let peak = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs()));
         let open = [0.0, 0.0, 100.0, 0.0];
         for id in ["operator", "wavetable", "analog", "drift"] {
@@ -6476,6 +6505,9 @@ mod tests {
             // Sustain 0% after a 20 ms Decay: silent well before note end.
             let plucked = build(id, [0.0, 20.0, 0.0, 0.0], false);
             assert!(peak(&plucked[4_410..end - 4_410]) < 1e-3, "{id} decay");
+            // Env Loop: the same pluck re-triggers every 20 ms while held.
+            let pulsing = build_loop(id, [0.0, 20.0, 0.0, 0.0], false, true);
+            assert!(peak(&pulsing[4_410..end - 4_410]) > 0.05, "{id} loop");
             // A 300 ms Release rings past where the plain note stopped.
             let tail = build(id, [0.0, 0.0, 100.0, 300.0], false);
             assert!(peak(&tail[end + 2_205..end + 6_615]) > 0.01, "{id} release");
