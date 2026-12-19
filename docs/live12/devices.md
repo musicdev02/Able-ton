@@ -18,12 +18,12 @@ manual's description of each control.
 | 4 | Drum Rack | stub | not started | documented |
 | 5 | Electric | v2: additive tine model plus hammer Stiffness (overtone level), Tine Decay, pickup Symmetry (even harmonics), Semi, Detune ±50 ct, Volume; one-value Sets ring on as before; fork Color/tone bar, noise, damper, R/W pickup types are gaps | §1h (facts; most ranges not stated) | documented |
 | 6 | External Instrument | stub | not started | documented |
-| 7 | Impulse | stub | not started | documented |
+| 7 | Impulse | stub | §1j (facts; most ranges not stated) | documented |
 | 8 | Instrument Rack | stub | not started | documented |
 | 9 | Meld | v94: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank (17 types incl. 32-mode Plate/Membrane resonator banks, modes 9–32 generated — see unknown #8; per-type Macro2: Q/feedback/damp/rate/threshold/tilt) + ADSR (Trigger/Loop/AD Loop modes, slope curves) + modulation envelopes (Initial/Peak/Final with Trigger/Loop/AD Loop modes and slopes; cross-engine and own-engine matrix targets) + LFO1 named waveforms (Wander/Alternate/Euclid/Pulsate) and serial FX slots (slew/lag → soft clip/fold/rectify) + refined osc macros (7-voice Swarm, Chip Tone/Rate sample-hold, endpoint-exact Basic Shapes morph (square Shape curve, quadratic-ease Tone pulse 5%..95%), true phase-reset Square Sync, normalized Sub, shaped-modulator wavefolding Fold Fm (effective-morph pulse, square Amount curve), true-feedback Squelch (square Amount + Feedback curves), quantized-ratio Harmonic/Simple Fm (square Harmonic/Simple Amount curves), stateful Tarp lag (square Tone grit curve), square-curve Extratone Env Amount, log Density + density-derived decay for Crackle, spacing-adaptive Rain overlap (log Rate + Tone sweeps), square-Spread Bubble envelopes (log Density sweep), overlapping Crackle/Rain/Bubble droplets, minimum-width Filtered Noise (square Width curve, reachable 100 Hz endpoint), log-swept crossfading pitched Noise-Loop grains (square Amount fade), bit-crushing Bitgrunge (log Freq sweep + fractional Mult blend + depth-derived sub pulses), quadratic-ease timer-quantized Chip Tone, square morph curve + morph-derived Sub pulse, normalized Noisy Shapes (effective-morph pulse, square Rough curve), square-Octaves/Rate/LFO-coupling span-matched Shepard's Pi, direction-fixed Bitgrunge subs, log pitch-morphing Square 5th (quadratic-ease endpoint-safe P Width), quantized-ratio Square Sync (multiplier-derived osc1 + ratio-derived osc2 duty), bipolar Dual detune, smoothed Noisy Shapes noise, LFO-tracked Swarm wobble (square Amount + spacing curves, quadratic spacing-coupled depth, square spacing-shaped voice weights, effective-morph Dual main/copy pulses) and Shepard bell (width from Octaves and LFO depth), square-curve crossfading Chord shapes + fractional Inversion) + 2 LFOs each (6 waveforms incl. random S&H) + matrix (Level/Detune/Cutoff/Morph destinations; LFO + mod-env + per-note Velocity/Pitch/Random sources), scale awareness (engine snap + resonator filter snap), stacked voices with spread and per-voice filters/envelopes/phase, Mono/Poly voice management (2–12 voices, oldest-voice steal, Mono Legato), key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | v2: 2-op FM (Mod Ratio, Mod Index, Volume) plus Feedback, Transpose, Tone, carrier Wave sine/saw/square/triangle; 4 oscillators, 11 algorithms, envelopes, LFO, filter are gaps | §1c (facts; most ranges not stated) | documented |
 | 11 | Sampler | stub | not started | documented |
-| 12 | Simpler | stub | not started | documented |
+| 12 | Simpler | stub | §1k (facts; most ranges not stated) | documented |
 | 13 | Tension | v2: Karplus-Strong string with Exciter Bow/Hammer/Hammer (bouncing)/Plectrum (our own excitation shapes), Damping (loop low-pass), Semi, Position (decay), Volume; two-value Sets keep the plectrum; damper, termination, vibrato, pickup, body, filter, unison are gaps | §1i (facts; most ranges not stated) | documented |
 | 14 | Wavetable | v2: one harmonic-morph oscillator (Position, Volume) plus Transpose, Sub Gain and Sub Octave (1–2 down), Classic unison (1–8 voices, ±50 ct at full Amount); second oscillator, oscillator effects, filters and routing, envelopes, LFOs, matrix and other unison modes are gaps | §1d (facts; most ranges not stated) | documented |
 
@@ -171,6 +171,33 @@ Read 2026-12-19 from the Live 12 instrument reference. Ranges the text omits are
 | Pickup and body | Pickup Position (low brighter and thinner, high fuller); Body Type, Size XS–XL (larger is lower), Decay, Str/Body balance, Low Cut, High Cut, Volume | §32.12 | documented (body type list `not stated`) |
 | Filter | 2nd/4th-order low-pass, band-pass, notch, high-pass, formant; Freq, Res; LFO/Env/Key modulation; ADSR filter envelope; LFO with sine, triangle, rectangle and two random shapes | §32.12 | documented |
 | Keyboard and voices | Octave, Semi, Detune up to ±50 cents, Voices, Stretch, Error, Priority High/Low/Last; Portamento Time, Legato, Prop.; Unison 2 or 4 voices with Detune and Delay; MPE Pressure/Slide routes | §32.12 | documented |
+
+## 1j. Impulse catalog (manual §32.7, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference. Ranges the text omits are `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | Drum sampler with eight slots, each with stretch, filter, saturator/envelope, pan and volume stages, mostly modulatable by velocity and random; slots map from C3 upward to C4; per-slot changes apply from the next note | §32.7.1 | documented |
+| Slot controls | Start (up to 100 ms into the sample), Transp ±48 st (velocity/random), Stretch -100..100% with Mode A (low sounds) or B (high sounds), Filter Frequency/Resonance (types `not stated`), Saturator on/off with Drive, Decay up to 10.0 s in Trigger or Gate mode, Pan (velocity/random), Volume (velocity) | §32.7.2–32.7.5 | documented |
+| Slot 8 link | Link button pairs slot 8 with slot 7 so each chokes the other | §32.7.1 | documented |
+| Global | Volume, Transp (all slots), Time (stretch and decay of all slots); per-slot outputs routable to tracks | §32.7.6–32.7.7 | documented (ranges `not stated`) |
+
+## 1k. Simpler catalog (manual §32.11, observer synthesis in own words)
+
+Read 2026-12-19 from the Live 12 instrument reference. Ranges the text omits are `not stated`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Architecture | One voice plays a region of a sample through envelopes, filter, LFO, volume and pitch; warping supported; Sample and Controls tabs | §32.11 | documented |
+| Classic mode (default) | Polyphonic; Start and Length as percentages of the flagged region; Loop amount with Loop switch; Snap to zero crossings; Fade (loop crossfade); Gain; Voices (oldest stolen); Retrig | §32.11.1 | documented (ranges `not stated`) |
+| One-Shot mode | Monophonic; Trigger (plays on after release) or Gate (fade out from release); Fade In, Fade Out; no loop, length or voices | §32.11.1 | documented |
+| Slicing mode | Slice By Transient (Sensitivity, up to 64 slices), Beat (Division), Region (count), Manual; Playback Mono, Poly, Thru; Trigger/Gate and fades per slice | §32.11.1 | documented |
+| Warp | Off: pitch changes speed; on: follows tempo; Warp as bars/beats, ÷2, ×2 | §32.11.2 | documented |
+| Filter | Low-pass, high-pass, band-pass, notch, Morph; 12 or 24 dB; circuits Clean, OSR (all), MS2, SMP, PRD (LP/HP); Frequency, Resonance, Drive on non-Clean; frequency from Vel, Key, envelope and LFO | §32.11.3 | documented |
+| Envelopes | Amplitude, filter and pitch ADSR, each switchable; amplitude Loop Mode with Time or Rate | §32.11.4 | documented (ranges `not stated`) |
+| LFO | Sine, square, triangle, saw down, saw up, random; 0.01–30 Hz or synced; Attack, Retrigger with Offset, Key; depths Volume, Pan, Pitch (0–100) and Filter (0–24) | §32.11.5 | documented |
+| Global | Pan, Spread (two detuned voices panned apart), Volume with Velocity > Volume, Transpose ±48 st (original pitch C3), Detune ±50 ct, pitch bend ±5 st, Glide or Portamento with Time | §32.11.6 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 
