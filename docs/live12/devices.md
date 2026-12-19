@@ -17,12 +17,12 @@ manual's description of each control.
 | 3 | Drift | v2: Osc 1 with seven waves (Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle as our own shapes), fixed sine sub, white Noise, one-pole low-pass Cutoff, Drift (per-note ±25 ct and ±3 st cutoff), Transpose ±48 st, Volume; Osc 2 choice, resonance/Type II/HP, envelopes, LFO, Mod slots and voice modes are gaps | §1f (facts; most ranges not stated) | documented |
 | 4 | Drum Rack | partial | partial | documented |
 | 5 | Electric | v2: additive tine model plus hammer Stiffness (overtone level), Tine Decay, pickup Symmetry (even harmonics), Semi, Detune ±50 ct, Volume; one-value Sets ring on as before; fork Color/tone bar, noise, damper, R/W pickup types are gaps | §1h (facts; most ranges not stated) | documented |
-| 6 | External Instrument | stub | not started | documented |
+| 6 | External Instrument | stub | §1m | documented |
 | 7 | Impulse | v2: one slot playing the loaded sample like Simpler over Start..Start+Length, Volume; eight slots, transpose/stretch, filter, saturator, decay modes, slot link are gaps | §1j (facts; most ranges not stated) | documented |
-| 8 | Instrument Rack | stub | not started | documented |
+| 8 | Instrument Rack | stub | racks.md Instrument Rack rows | documented |
 | 9 | Meld | v94: dual engines (every named osc type; Swarm variants share one engine type), per-engine filter bank (17 types incl. 32-mode Plate/Membrane resonator banks, modes 9–32 generated — see unknown #8; per-type Macro2: Q/feedback/damp/rate/threshold/tilt) + ADSR (Trigger/Loop/AD Loop modes, slope curves) + modulation envelopes (Initial/Peak/Final with Trigger/Loop/AD Loop modes and slopes; cross-engine and own-engine matrix targets) + LFO1 named waveforms (Wander/Alternate/Euclid/Pulsate) and serial FX slots (slew/lag → soft clip/fold/rectify) + refined osc macros (7-voice Swarm, Chip Tone/Rate sample-hold, endpoint-exact Basic Shapes morph (square Shape curve, quadratic-ease Tone pulse 5%..95%), true phase-reset Square Sync, normalized Sub, shaped-modulator wavefolding Fold Fm (effective-morph pulse, square Amount curve), true-feedback Squelch (square Amount + Feedback curves), quantized-ratio Harmonic/Simple Fm (square Harmonic/Simple Amount curves), stateful Tarp lag (square Tone grit curve), square-curve Extratone Env Amount, log Density + density-derived decay for Crackle, spacing-adaptive Rain overlap (log Rate + Tone sweeps), square-Spread Bubble envelopes (log Density sweep), overlapping Crackle/Rain/Bubble droplets, minimum-width Filtered Noise (square Width curve, reachable 100 Hz endpoint), log-swept crossfading pitched Noise-Loop grains (square Amount fade), bit-crushing Bitgrunge (log Freq sweep + fractional Mult blend + depth-derived sub pulses), quadratic-ease timer-quantized Chip Tone, square morph curve + morph-derived Sub pulse, normalized Noisy Shapes (effective-morph pulse, square Rough curve), square-Octaves/Rate/LFO-coupling span-matched Shepard's Pi, direction-fixed Bitgrunge subs, log pitch-morphing Square 5th (quadratic-ease endpoint-safe P Width), quantized-ratio Square Sync (multiplier-derived osc1 + ratio-derived osc2 duty), bipolar Dual detune, smoothed Noisy Shapes noise, LFO-tracked Swarm wobble (square Amount + spacing curves, quadratic spacing-coupled depth, square spacing-shaped voice weights, effective-morph Dual main/copy pulses) and Shepard bell (width from Octaves and LFO depth), square-curve crossfading Chord shapes + fractional Inversion) + 2 LFOs each (6 waveforms incl. random S&H) + matrix (Level/Detune/Cutoff/Morph destinations; LFO + mod-env + per-note Velocity/Pitch/Random sources), scale awareness (engine snap + resonator filter snap), stacked voices with spread and per-voice filters/envelopes/phase, Mono/Poly voice management (2–12 voices, oldest-voice steal, Mono Legato), key tracking, glide, drive + limiter | see §1b | documented |
 | 10 | Operator | v2: 2-op FM (Mod Ratio, Mod Index, Volume) plus Feedback, Transpose, Tone, carrier Wave sine/saw/square/triangle; 4 oscillators, 11 algorithms, envelopes, LFO, filter are gaps | §1c (facts; most ranges not stated) | documented |
-| 11 | Sampler | v1.1: plays its loaded sample (`device.sample`) pitched from C3 over Start..End, looping back to Loop Start past End, Volume; without a sample the v1 sine window; zones, modulation, filter and envelopes are gaps | not started | documented |
+| 11 | Sampler | v1.1: plays its loaded sample (`device.sample`) pitched from C3 over Start..End, looping back to Loop Start past End, Volume; without a sample the v1 sine window; zones, modulation, filter and envelopes are gaps | §1l (facts; most ranges not stated) | documented |
 | 12 | Simpler | v2: plays its loaded sample (`device.sample`, Browser audio onto a MIDI track) pitched from C3 with linear interpolation, Start/End as fractions of the sample, Volume; without a sample it plays the v1 sine. Modes, loop, warp, filter, envelopes, LFO, global are gaps | §1k (facts; most ranges not stated) | documented |
 | 13 | Tension | v2: Karplus-Strong string with Exciter Bow/Hammer/Hammer (bouncing)/Plectrum (our own excitation shapes), Damping (loop low-pass), Semi, Position (decay), Volume; two-value Sets keep the plectrum; damper, termination, vibrato, pickup, body, filter, unison are gaps | §1i (facts; most ranges not stated) | documented |
 | 14 | Wavetable | v2: one harmonic-morph oscillator (Position, Volume) plus Transpose, Sub Gain and Sub Octave (1–2 down), Classic unison (1–8 voices, ±50 ct at full Amount); second oscillator, oscillator effects, filters and routing, envelopes, LFOs, matrix and other unison modes are gaps | §1d (facts; most ranges not stated) | documented |
@@ -198,6 +198,37 @@ Read 2026-12-19 from the Live 12 instrument reference. Ranges the text omits are
 | Envelopes | Amplitude, filter and pitch ADSR, each switchable; amplitude Loop Mode with Time or Rate | §32.11.4 | documented (ranges `not stated`) |
 | LFO | Sine, square, triangle, saw down, saw up, random; 0.01–30 Hz or synced; Attack, Retrigger with Offset, Key; depths Volume, Pan, Pitch (0–100) and Filter (0–24) | §32.11.5 | documented |
 | Global | Pan, Spread (two detuned voices panned apart), Volume with Velocity > Volume, Transpose ±48 st (original pitch C3), Detune ±50 ct, pitch bend ±5 st, Glide or Portamento with Time | §32.11.6 | documented |
+
+## 1l. Sampler catalog (manual §32.10, observer synthesis in own words)
+
+Read 2026-12-19. The MIDI tab and most LFO detail came from a tool summary,
+not verbatim text; those rows are tagged `inferred`.
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Tabs | Zone, Sample, Pitch/Osc, Filter/Global, Modulation, MIDI | §32.10.4 | documented |
+| Zone editor | Key, Velocity and Sample Select editors (Key/Vel/Sel); Auto Select; Lin/Pow fade mode; Round Robin Forward/Backward/Other/Random with a reset interval | §32.10.5 | documented |
+| Key zones | each sample spans one key up to all 128; drag edges to resize, corners to fade; Distribute Ranges Equally spans C-2..G8 | §32.10.5.2–3 | documented |
+| Velocity zones | Note On velocity 1-127, with fades | §32.10.5.4 | documented |
+| Sample Select zones | 0-127 with a selector; it only chooses which samples can trigger, playing sounds are not switched | §32.10.5.5 | documented |
+| Sample tab | Sample, Root Key, Detune ±50 ct, Volume (silent to +24 dB), Pan, Reverse, Snap | §32.10.6 | documented |
+| Playback | Sample Start, Sample End; Sustain Mode none / loop / back-and-forth; Link (Start = Loop Start); Loop Start, Loop End; Release Mode stay-in-loop / release / release loop / back-and-forth; Release Loop start (ends at Sample End); loop crossfade constant-power by default, linear by option | §32.10.6.1 | documented |
+| Envelopes | ADSR with Initial/Peak/End, loop modes Loop/Beat/Sync/Trigger, Repeat, slopes; volume envelope (global), filter envelope, pitch envelope; time ranges not stated | §32.10.6.1, §32.10.8.2 | documented |
+| Pitch/Osc | FM/AM modulation oscillator, 21 waveforms, Coarse 0.125-48, Fine 0-1000; pitch envelope amount in semitones; Transpose, Detune, Spread, Key Zone Shift, Glide, Time | §32.10.7 | documented |
+| Filter | low-pass, high-pass, band-pass, notch, Morph; 12 or 24 dB; circuits Clean, OSR, MS2, SMP, PRD; Drive off Clean; waveshaper Soft/Hard/Sine/4bit | §32.10.8.1 | documented |
+| Global | up to 32 voices, Retrigger, Pan and Pan < Rnd, Time and Time < Key | §32.10.8.2 | documented |
+| Modulation | one auxiliary envelope (29 destinations, A/B), three LFOs (Sine, Square, Triangle, Saw Down, Saw Up, S&H), 0.01-30 Hz or synced 1/64 to 8 bars; LFOs 2-3 stereo | §32.10.9 | documented |
+| MIDI tab | Key, Velocity, Release Velocity, Aftertouch, Mod Wheel, Foot, Pitch Bend each to two destinations; Pitch Bend range 0-24 | §32.10.10 | inferred |
+
+## 1m. External Instrument catalog (manual §32.6, observer synthesis in own words)
+
+| Fact | Detail | Source | Tag |
+|---|---|---|---|
+| Purpose | a routing utility, not a sound source: sends MIDI out and returns audio, for hardware synths or multitimbral plug-ins | §32.6 | documented |
+| MIDI To | two choosers: a MIDI port or plug-in track, then a MIDI channel or plug-in channel | §32.6 | documented |
+| Audio From | audio return: interface inputs for hardware, auxiliary outputs for a plug-in | §32.6 | documented |
+| Gain | level of the returning audio | §32.6 | documented |
+| Hardware Latency | compensates latency Live cannot detect, in ms or samples; off for internal routing or without Delay Compensation | §32.6 | documented |
 
 ## 2. Audio effects (named in chapter 29)
 

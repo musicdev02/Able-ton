@@ -9,6 +9,12 @@ rows 6–11/16/17, synthesized in an observer step.
 | Instrument Rack | named rack | devices.md §4 | documented |
 | Drum Rack | named instrument; `D` toggles Drum Rack / last selected pad | devices.md §2b row 12; shortcuts.md §42.1 | documented |
 | MIDI Effect Rack | named rack | devices.md §4 | documented |
+| Instrument Rack chains | every chain gets the same MIDI in parallel; a note reaches a chain only inside its key, velocity and chain-select zones; chain outputs sum into the rack output | manual §26.3.1, §26.6.1 | documented |
+| Instrument Rack chain list | per chain: activator (on/off), Solo, Hot-Swap, volume and pan; mirrored in the Session mixer | manual §26.5, §26.9 | documented |
+| Rack key zones | span any keys (splits); fades attenuate incoming velocity | manual §26.6.2 | documented |
+| Rack velocity zones | velocity 1-127; fades attenuate velocity | manual §26.6.3 | documented |
+| Rack chain-select zones | 0-127 with a selector; zone length 1 at value 0 by default; notes only unless the MIDI Ctrl option is on; in Instrument Racks fades attenuate chain output | manual §26.6.4 | documented |
+| Rack Randomize and Variations | Rand randomizes mapped macros (exclusions allowed); variations store macro states (New, Overwrite, Launch) | manual §26.8.2–3 | documented |
 | Drum Rack pads | 128 pads, one per MIDI note, shown in groups of 16; each pad triggers the chain whose Receive note matches | manual §26.7, §26.7.1 | documented |
 | Drum Rack sample drop | a sample dropped on an empty pad makes a chain holding a Simpler with that sample, played from the pad's note; a second drop replaces only the Simpler's sample; several samples map upward chromatically | manual §26.7.1 | documented |
 | Drum chain I/O | Receive (input note, or All Notes), Play (note sent to the chain's devices), Choke (one of 16 groups; members silence each other), Preview | manual §26.7 | documented |
