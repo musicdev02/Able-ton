@@ -229,9 +229,13 @@ pub const OPERATOR_PARAMS: &[ParamSpec] = &[
     p("Osc B Release", "ms", 0.0, 20000.0, 0.0),
     p("Osc C Release", "ms", 0.0, 20000.0, 0.0),
     p("Osc D Release", "ms", 0.0, 20000.0, 0.0),
-    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
-    // while the note is held; 0 is off.
-    p("Env Loop", "", 0.0, 1.0, 0.0),
+    // Amp envelope loop mode (§32.9.10.7 / §32.10.6.1): 0 Off, 1 Loop
+    // (Attack+Decay repeat while held), 2 Beat (restart every Env Repeat
+    // beats while held), 3 Sync (as Beat, on the song beat grid),
+    // 4 Trigger (Loop that ignores note-off).
+    p("Env Loop", "", 0.0, 4.0, 0.0),
+    // Beat/Sync interval in beats (range not stated; ours).
+    p("Env Repeat", "beats", 0.25, 16.0, 1.0),
 ];
 
 pub const WAVETABLE_PARAMS: &[ParamSpec] = &[
@@ -360,9 +364,13 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("Sample Selector", "", 0.0, 127.0, 0.0),
     // Zone fade curve (§32.10.5): 0 Lin, 1 Pow (squared, steeper).
     p("Fade Mode", "", 0.0, 1.0, 0.0),
-    // Amp envelope Loop (§32.9 loop modes, v1): Attack and Decay repeat
-    // while the note is held; 0 is off.
-    p("Env Loop", "", 0.0, 1.0, 0.0),
+    // Amp envelope loop mode (§32.9.10.7 / §32.10.6.1): 0 Off, 1 Loop
+    // (Attack+Decay repeat while held), 2 Beat (restart every Env Repeat
+    // beats while held), 3 Sync (as Beat, on the song beat grid),
+    // 4 Trigger (Loop that ignores note-off).
+    p("Env Loop", "", 0.0, 4.0, 0.0),
+    // Beat/Sync interval in beats (range not stated; ours).
+    p("Env Repeat", "beats", 0.25, 16.0, 1.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[

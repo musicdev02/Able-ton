@@ -839,7 +839,7 @@ enum Voice {
         /// 24 dB slope instead of 12.
         steep: bool,
         /// Volume envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 5],
+        adsr: [f32; 6],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
@@ -865,7 +865,7 @@ enum Voice {
         /// Carrier wave: 0 sine, 1 saw, 2 square, 3 triangle.
         wave: u8,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 5],
+        adsr: [f32; 6],
         /// Our routing of oscillators A-D (0 is B->A).
         algorithm: u8,
         /// Oscillators C and D: ratio and level 0..1 each.
@@ -893,7 +893,7 @@ enum Voice {
         unison: u8,
         spread: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 5],
+        adsr: [f32; 6],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -914,7 +914,7 @@ enum Voice {
         /// White noise level, 0..1.
         noise: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 5],
+        adsr: [f32; 6],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
         /// Filter envelope: attack and decay in seconds, amount in octaves.
@@ -976,7 +976,7 @@ enum Voice {
         /// Semitones.
         transpose: f32,
         /// Amp envelope: attack, decay, release in seconds; sustain 0..1.
-        adsr: [f32; 5],
+        adsr: [f32; 6],
         /// LFO: rate in Hz, amp depth 0..1, filter depth 0..1, pitch cents.
         lfo: [f32; 4],
     },
@@ -1159,7 +1159,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .clamp(20.0, 20_000.0),
             res: value(10).clamp(0.0, 100.0) / 100.0,
             steep: value(11) > 0.5,
-            adsr: adsr_at(device, 12, 25),
+            adsr: adsr_at(device, 12, 25, Some(26)),
             lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
         }),
@@ -1185,7 +1185,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 .clamp(0.0, 100.0)
                 / 100.0,
             wave: value(6).round().clamp(0.0, 3.0) as u8,
-            adsr: adsr_at(device, 7, 31),
+            adsr: adsr_at(device, 7, 31, Some(32)),
             algorithm: value(11).round().clamp(0.0, 4.0) as u8,
             osc_cd: [
                 device
@@ -1217,7 +1217,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             sub_octave: value(4).round().clamp(1.0, 2.0) as u8,
             unison: value(5).round().clamp(1.0, 8.0) as u8,
             spread: value(6).clamp(0.0, 100.0) / 100.0,
-            adsr: adsr_at(device, 7, 14),
+            adsr: adsr_at(device, 7, 14, None),
             lfo: lfo_at(device, 11, 13),
         }),
         "analog" => Some(Voice::Analog {
@@ -1253,7 +1253,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
                 value(10).clamp(-300.0, 300.0),
             ],
             noise: value(11).clamp(0.0, 100.0) / 100.0,
-            adsr: adsr_at(device, 12, 29),
+            adsr: adsr_at(device, 12, 29, None),
             lfo: lfo_at(device, 16, 22),
             fenv: fenv_at(device, 19),
             filter2: [
@@ -1356,7 +1356,7 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
             noise: value(3).clamp(0.0, 100.0) / 100.0,
             drift: value(4).clamp(0.0, 100.0) / 100.0,
             transpose: value(5).clamp(-48.0, 48.0),
-            adsr: adsr_at(device, 6, 13),
+            adsr: adsr_at(device, 6, 13, None),
             lfo: lfo_at(device, 10, 12),
         }),
         "meld" => Some(Voice::Meld {
@@ -1482,7 +1482,12 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
 
 /// The four envelope params (ms, ms, %, ms) appended at `base`, in
 /// seconds and 0..1; absent values give the open envelope.
-fn adsr_at(device: &ableton_model::DeviceState, base: usize, looping: usize) -> [f32; 5] {
+fn adsr_at(
+    device: &ableton_model::DeviceState,
+    base: usize,
+    looping: usize,
+    repeat: Option<usize>,
+) -> [f32; 6] {
     let ms = |i: usize| {
         device
             .values
@@ -1494,23 +1499,44 @@ fn adsr_at(device: &ableton_model::DeviceState, base: usize, looping: usize) -> 
     };
     let sustain = device.values.get(base + 2).copied().unwrap_or(100.0);
     let looping = device.values.get(looping).copied().unwrap_or(0.0);
+    // Devices without Beat/Sync/Trigger keep Loop on/off only.
+    let modes = if repeat.is_some() { 4.0 } else { 1.0 };
+    let mode = if looping > 0.5 {
+        looping.round().clamp(1.0, modes)
+    } else {
+        0.0
+    };
+    let beats = repeat
+        .and_then(|i| device.values.get(i).copied())
+        .unwrap_or(1.0)
+        .clamp(0.25, 16.0);
     [
         ms(0),
         ms(1),
         sustain.clamp(0.0, 100.0) / 100.0,
         ms(3),
-        if looping > 0.5 { 1.0 } else { 0.0 },
+        mode,
+        beats,
     ]
 }
 
-/// Amp envelope level with Env Loop: while held, Attack+Decay repeat.
-fn env_level(adsr: [f32; 5], t: f64, held: f64) -> f32 {
-    let [a, d, s, r, looping] = adsr;
+/// Amp envelope level with its loop mode: Loop repeats Attack+Decay
+/// while held, Trigger keeps looping after note-off, Beat restarts every
+/// Repeat beats while held and Sync does so on the song beat grid.
+/// `beat` is seconds per beat, `start` the note's song time in seconds.
+fn env_level(adsr: [f32; 6], t: f64, held: f64, beat: f64, start: f64) -> f32 {
+    let [a, d, s, r, mode, beats] = adsr;
     let cycle = (a + d) as f64;
-    let t = if looping > 0.5 && cycle > 0.0 && t < held {
-        t % cycle
-    } else {
-        t
+    let period = beats as f64 * beat;
+    let (t, held) = match mode as u8 {
+        1 if cycle > 0.0 && t < held => (t % cycle, held),
+        4 if cycle > 0.0 => (t % cycle, f64::INFINITY),
+        2 if period > 0.0 && t < held => (t % period, held),
+        3 if period > 0.0 && t < held => {
+            let first = (start / period).ceil() * period - start;
+            (if t < first { t } else { (start + t) % period }, held)
+        }
+        _ => (t, held),
     };
     amp_adsr([a, d, s, r], t, held)
 }
@@ -1602,7 +1628,7 @@ fn voice_tremolo(voice: &Voice, t: f64) -> f32 {
 }
 
 /// The amp envelope of a voice that has one.
-fn voice_adsr(voice: &Voice) -> Option<[f32; 5]> {
+fn voice_adsr(voice: &Voice) -> Option<[f32; 6]> {
     match *voice {
         Voice::Sampler { adsr, .. }
         | Voice::Operator { adsr, .. }
@@ -2820,6 +2846,7 @@ fn render_notes(
     let attack = (0.005 * sr).max(1.0);
     let release = (0.02 * sr).max(1.0);
     let step_sec = if tempo > 0.0 { 15.0 / tempo } else { 0.125 };
+    let beat_sec = if tempo > 0.0 { 60.0 / tempo } else { 0.5 };
     let mut prev_freq: Option<f64> = None;
     // Meld voice management (§31.8.11 v1): precompute per-note plans —
     // a truncation time when the note is voice-stolen (steps-model:
@@ -3060,7 +3087,9 @@ fn render_notes(
                     } else {
                         1.0
                     }) as f32
-                        * voice_adsr(&voice).map_or(1.0, |a| env_level(a, i as f64 / sr, note_len))
+                        * voice_adsr(&voice).map_or(1.0, |a| {
+                            env_level(a, i as f64 / sr, note_len, beat_sec, start as f64 / sr)
+                        })
                         * voice_tremolo(&voice, i as f64 / sr)
                 }
             };
@@ -4744,7 +4773,15 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
                         };
                         let held = note_len as f64 / sr;
                         declick
-                            * adsr.map_or(1.0, |a| env_level(a, i as f64 / sr, held))
+                            * adsr.map_or(1.0, |a| {
+                                env_level(
+                                    a,
+                                    i as f64 / sr,
+                                    held,
+                                    60.0 / base_tempo,
+                                    note_start as f64 / sr,
+                                )
+                            })
                             * voice_tremolo(&voice, i as f64 / sr)
                     }
                 };
@@ -6549,6 +6586,64 @@ mod tests {
             // A 300 ms Release rings past where the plain note stopped.
             let tail = build(id, [0.0, 0.0, 100.0, 300.0], false);
             assert!(peak(&tail[end + 2_205..end + 6_615]) > 0.01, "{id} release");
+        }
+    }
+
+    #[test]
+    fn env_loop_beat_sync_and_trigger_modes() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        // (device, env base, loop index): Repeat follows the loop index.
+        for (id, base, at) in [("operator", 7, 31), ("sampler", 12, 25)] {
+            let build = |mode: f32, start: f64, dur: f64, release: f32, truncate: bool| {
+                let mut set = LiveSet::new();
+                let track = set.add_track(TrackKind::Midi);
+                let clip = set.add_clip(track, "N", 4.0).unwrap();
+                let note = Note {
+                    pitch: 57,
+                    start,
+                    duration: dur,
+                    velocity: 127,
+                };
+                set.add_note(clip, note).unwrap();
+                let mut state = default_state(id).unwrap();
+                state.values[base..base + 4].copy_from_slice(&[0.0, 50.0, 0.0, release]);
+                state.values[at] = mode;
+                // One beat (0.5 s at 120 BPM); Loop must ignore Repeat.
+                state.values[at + 1] = if mode == 1.0 { 4.0 } else { 1.0 };
+                if truncate {
+                    state.values.truncate(at + 1);
+                }
+                set.add_device(track, state).unwrap();
+                render_set(&set, 1.0, 44_100).left
+            };
+            let peak = |x: &[f32], from: f64, to: f64| {
+                x[(from * 44_100.0) as usize..(to * 44_100.0) as usize]
+                    .iter()
+                    .fold(0f32, |m, v| m.max(v.abs()))
+            };
+            // Repeat absent equals one beat, as in older Sets.
+            assert_eq!(
+                build(1.0, 0.25, 2.0, 0.0, true),
+                build(1.0, 0.25, 2.0, 0.0, false),
+                "{id} loop ignores repeat"
+            );
+            // Beat: a note at 0.25 s restarts every beat (0.5 s) of its own time.
+            let beat = build(2.0, 0.25, 2.0, 0.0, false);
+            assert!(peak(&beat, 0.76, 0.79) > 0.05, "{id} beat restart");
+            assert!(peak(&beat, 0.51, 0.54) < 1e-3, "{id} beat off grid");
+            // Sync: restarts fall on the song's beat grid instead.
+            let sync = build(3.0, 0.25, 2.0, 0.0, false);
+            assert!(peak(&sync, 0.51, 0.54) > 0.05, "{id} sync restart");
+            assert!(peak(&sync, 0.76, 0.79) < 1e-3, "{id} sync off grid");
+            // Trigger keeps looping through the release; Loop releases.
+            let looped = build(1.0, 0.0, 0.5, 300.0, false);
+            let trigger = build(4.0, 0.0, 0.5, 300.0, false);
+            assert!(peak(&looped, 0.6, 0.75) < 1e-3, "{id} loop releases");
+            assert!(
+                peak(&trigger, 0.6, 0.75) > 0.05,
+                "{id} trigger ignores note-off"
+            );
         }
     }
 
