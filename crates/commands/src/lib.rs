@@ -79,6 +79,7 @@ pub mod id {
     pub const DRUM_PAD_CHOKE: &str = "drum.pad_choke";
     pub const RACK_ZONE: &str = "rack.zone";
     pub const SAMPLER_ZONE: &str = "sampler.zone";
+    pub const SAMPLER_ZONE_VEL: &str = "sampler.zone_vel";
     pub const DEVICE_REMOVE: &str = "device.remove";
     pub const DEVICE_PARAM: &str = "device.param";
     pub const DEVICE_BYPASS: &str = "device.bypass";
@@ -656,6 +657,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         scope: Scope::Model,
     },
     CommandSpec {
+        id: id::SAMPLER_ZONE_VEL,
+        label: "Set Sampler Zone Velocity",
+        shortcut: "",
+        section: "Devices",
+        scope: Scope::Model,
+    },
+    CommandSpec {
         id: id::DEVICE_ADD_PRESET,
         label: "Add Device Preset",
         shortcut: "",
@@ -1214,6 +1222,21 @@ pub fn apply(set: &mut LiveSet, command: &str, arg: Option<&str>) -> Result<Stri
             set.add_sampler_zone(track, device, path.to_string(), root, zone)
                 .map_err(err)?;
             note(format!("zone {low}-{high} root {root} plays {path}"))
+        }
+        id::SAMPLER_ZONE_VEL => {
+            // "track zone lowvel highvel" (velocity 1-127).
+            let (track, rest) = split_id_text(arg)?;
+            let nums: Vec<Option<usize>> =
+                rest.split_whitespace().map(|p| p.parse().ok()).collect();
+            let [Some(zone), Some(low), Some(high)] = nums[..] else {
+                return Err("sampler.zone_vel needs \"track zone lowvel highvel\"".into());
+            };
+            if !(1 <= low && low <= high && high < 128) {
+                return Err("velocities must be 1-127, low <= high".into());
+            }
+            set.set_sampler_zone_velocity(track, zone, [low as u8, high as u8])
+                .map_err(err)?;
+            note(format!("zone {zone} velocity {low}-{high}"))
         }
         id::DEVICE_ADD_PRESET => {
             let parts: Vec<&str> = arg.unwrap_or("").split_whitespace().collect();

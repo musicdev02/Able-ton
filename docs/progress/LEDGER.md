@@ -499,3 +499,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred tenth full gate with Sampler zones | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Operator oscillator envelopes v1: appended Osc B/C/D Decay; each modulator level falls linearly to silence (0 holds, bit-identical). §1c Envelopes row (decay only). | operator test extended | devices.md row 10 |
 | 2026-12-19 | implementer | Two hundred eleventh full gate with Operator oscillator decays | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Sampler velocity zones: `LiveSet::set_sampler_zone_velocity`, command `sampler.zone_vel`; zones filter by velocity in render. §1l Velocity zones row. | 2 tests extended | devices.md row 11 |
+| 2026-12-19 | implementer | Two hundred twelfth full gate with Sampler velocity zones | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

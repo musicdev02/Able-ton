@@ -5970,6 +5970,12 @@ mod tests {
         let high = crossings(&mix[24_255..28_665]);
         assert!((38..=42).contains(&low), "low zone {low}");
         assert!((195..=205).contains(&high), "high zone {high}");
+        // Velocity zones: the high zone only answers velocity 110+, so the
+        // velocity-100 note at C5 is now silent.
+        set.set_sampler_zone_velocity(track, 1, [110, 127]).unwrap();
+        let mix = render_set(&set, 1.0, 44_100).left;
+        assert!(mix[24_255..28_665].iter().all(|v| v.abs() < 1e-6));
+        assert_eq!(crossings(&mix[2_205..6_615]), low);
         let _ = std::fs::remove_dir_all(dir);
     }
 

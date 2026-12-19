@@ -1619,6 +1619,42 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Set the velocity range of zone `zone` on the track's first Sampler
+    /// (§32.10.5.4).
+    pub fn set_sampler_zone_velocity(
+        &mut self,
+        track_id: u64,
+        zone: usize,
+        velocities: [u8; 2],
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let device = track
+            .devices
+            .iter()
+            .position(|d| d.id == "sampler")
+            .ok_or(ModelError::DeviceNotFound(0))?;
+        if zone >= track.devices[device].chain.len() {
+            return Err(ModelError::DeviceNotFound(zone));
+        }
+        self.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                let entry = &mut t.devices[device].chain[zone];
+                let mut z = entry.zone.unwrap_or(Zone {
+                    keys: [0, 127],
+                    velocities: [1, 127],
+                });
+                z.velocities = velocities;
+                entry.zone = Some(z);
+            }
+        });
+        Ok(())
+    }
+
     /// Set the zone of chain `chain` in the track's first Instrument Rack;
     /// `None` makes it play every note.
     pub fn set_rack_chain_zone(
