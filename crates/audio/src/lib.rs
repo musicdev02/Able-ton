@@ -4595,6 +4595,39 @@ fn render_steps(clip: &Clip, mix: &mut Mixdown, ctx: &StepRender) {
     }
 }
 
+/// External Instrument (§32.6): a track whose first active device is one
+/// plays its notes through the instrument of the track its MIDI To names
+/// (1-based), at Return Gain. MIDI To 0 is a hardware port: offline there
+/// is no audio to return, so its notes are silent.
+fn route_external(tracks: &[Track], track: &Track) -> Option<Track> {
+    let index = track
+        .devices
+        .iter()
+        .position(|d| !d.bypass && d.id == "extinstrument")?;
+    let device = &track.devices[index];
+    let gain = db_gain(device.values.get(1).copied().unwrap_or(0.0));
+    let to = device.values.get(2).copied().unwrap_or(0.0).round() as usize;
+    let mut routed = track.clone();
+    let instrument = tracks
+        .get(to.wrapping_sub(1))
+        .filter(|t| t.id != track.id)
+        .and_then(|t| {
+            t.devices
+                .iter()
+                .find(|d| !d.bypass && voice_from_device(d).is_some())
+        });
+    match instrument {
+        Some(instrument) => {
+            routed.devices[index] = instrument.clone();
+            routed.volume *= gain;
+        }
+        None => routed
+            .clips
+            .retain(|c| !matches!(c.kind, ClipKind::Midi | ClipKind::Step)),
+    }
+    Some(routed)
+}
+
 /// One loaded Drum Rack pad: the note it receives, its Simpler voice and
 /// sample, and the rack's own volume.
 struct DrumPad {
@@ -4737,6 +4770,8 @@ pub fn render_set_with_input(
         if !audible {
             continue;
         }
+        let routed = route_external(tracks, track);
+        let track = routed.as_ref().unwrap_or(track);
         let timeline = correction_timeline(set.state(), track);
         let part = render_track_map(
             track,
@@ -6357,6 +6392,55 @@ mod tests {
             let ratio = high as f32 / low as f32;
             assert!((ratio - 1.12).abs() < 0.05, "{id} vibrato ratio {ratio}");
         }
+    }
+
+    #[test]
+    fn external_instrument_routes_notes_to_another_tracks_instrument() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let note = Note {
+            pitch: 57,
+            start: 0.0,
+            duration: 1.0,
+            velocity: 127,
+        };
+        // Reference: the notes played by Analog on their own track.
+        let mut direct = LiveSet::new();
+        let synth = direct.add_track(TrackKind::Midi);
+        direct
+            .add_device(synth, default_state("analog").unwrap())
+            .unwrap();
+        let clip = direct.add_clip(synth, "N", 4.0).unwrap();
+        direct.add_note(clip, note.clone()).unwrap();
+        let reference = render_set(&direct, 0.5, 44_100);
+        let routed = |to: f32, gain: f32| {
+            let mut set = LiveSet::new();
+            let synth = set.add_track(TrackKind::Midi);
+            set.add_device(synth, default_state("analog").unwrap())
+                .unwrap();
+            let position = set
+                .state()
+                .tracks
+                .iter()
+                .position(|t| t.id == synth)
+                .unwrap();
+            let player = set.add_track(TrackKind::Midi);
+            let mut ext = default_state("extinstrument").unwrap();
+            ext.values[1] = gain;
+            ext.values[2] = if to > 0.0 { position as f32 + 1.0 } else { 0.0 };
+            set.add_device(player, ext).unwrap();
+            let clip = set.add_clip(player, "N", 4.0).unwrap();
+            set.add_note(clip, note.clone()).unwrap();
+            render_set(&set, 0.5, 44_100)
+        };
+        let peak = |m: &Mixdown| m.left.iter().fold(0f32, |a, v| a.max(v.abs()));
+        let via = routed(1.0, 0.0);
+        assert_eq!(via.left, reference.left);
+        // Hardware port: nothing returns offline.
+        assert_eq!(peak(&routed(0.0, 0.0)), 0.0);
+        // Return Gain -6 dB halves the returned level.
+        let ratio = peak(&routed(1.0, -6.0206)) / peak(&via);
+        assert!((ratio - 0.5).abs() < 0.01, "gain ratio {ratio}");
     }
 
     #[test]

@@ -429,6 +429,9 @@ pub const DRIFT_PARAMS: &[ParamSpec] = &[
 pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[
     p("Channel", "", 1.0, 16.0, 1.0),
     p("Return Gain", "dB", -35.0, 6.0, 0.0),
+    // MIDI To (§32.6): 0 is a hardware port (silent offline), N routes
+    // the notes to track N's instrument and returns its audio here.
+    p("MIDI To Track", "", 0.0, 64.0, 0.0),
 ];
 
 pub const INSTRRACK_PARAMS: &[ParamSpec] = &[
