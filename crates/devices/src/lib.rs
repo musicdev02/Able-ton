@@ -315,6 +315,12 @@ pub const ELECTRIC_PARAMS: &[ParamSpec] = &[p("Volume", "dB", -35.0, 6.0, 0.0)];
 pub const DRIFT_PARAMS: &[ParamSpec] = &[
     p("Cutoff", "Hz", 100.0, 12000.0, 4000.0),
     p("Volume", "dB", -35.0, 6.0, 0.0),
+    // Manual §32.3: Osc 1 waves Sine, Triangle, Shark Tooth, Saturated,
+    // Saw, Pulse, Rectangle (our own shapes); Transpose is ±48 st there.
+    p("Osc 1 Wave", "", 0.0, 6.0, 4.0),
+    p("Noise", "%", 0.0, 100.0, 0.0),
+    p("Drift", "%", 0.0, 100.0, 0.0),
+    p("Transpose", "st", -48.0, 48.0, 0.0),
 ];
 
 pub const EXTINSTRUMENT_PARAMS: &[ParamSpec] = &[

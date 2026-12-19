@@ -14,7 +14,7 @@ manual's description of each control.
 |---|---|---|---|---|
 | 1 | Analog | v2: one oscillator (Wave sine/saw/rectangle, Detune, Volume) plus Pulse Width (100% square), Sub Level (sine or square one octave down), 12 dB low-pass Filter Freq/Reso (bypassed at 18 kHz); second oscillator, noise, second filter and filter types, amps, envelopes, LFOs, vibrato/unison/glide are gaps | §1e (facts; most ranges not stated) | documented |
 | 2 | Collision | stub | not started | documented |
-| 3 | Drift | stub | §1f (facts; most ranges not stated) | documented |
+| 3 | Drift | v2: Osc 1 with seven waves (Sine, Triangle, Shark Tooth, Saturated, Saw, Pulse, Rectangle as our own shapes), fixed sine sub, white Noise, one-pole low-pass Cutoff, Drift (per-note ±25 ct and ±3 st cutoff), Transpose ±48 st, Volume; Osc 2 choice, resonance/Type II/HP, envelopes, LFO, Mod slots and voice modes are gaps | §1f (facts; most ranges not stated) | documented |
 | 4 | Drum Rack | stub | not started | documented |
 | 5 | Electric | stub | not started | documented |
 | 6 | External Instrument | stub | not started | documented |

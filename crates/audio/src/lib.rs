@@ -813,6 +813,15 @@ enum Voice {
     Drift {
         cutoff: f32,
         gain: f32,
+        /// 0 sine, 1 triangle, 2 shark tooth, 3 saturated, 4 saw, 5 pulse,
+        /// 6 rectangle.
+        wave: u8,
+        /// White noise level, 0..1.
+        noise: f32,
+        /// Per-note random detune and cutoff offset amount, 0..1.
+        drift: f32,
+        /// Semitones.
+        transpose: f32,
     },
     Meld {
         a_type: u8,
@@ -1034,6 +1043,17 @@ fn voice_from_device(device: &ableton_model::DeviceState) -> Option<Voice> {
         "drift" => Some(Voice::Drift {
             cutoff: value(0).clamp(100.0, 12000.0),
             gain: db_gain(value(1)),
+            // Sets saved before Osc 1 Wave existed keep the saw.
+            wave: device
+                .values
+                .get(2)
+                .copied()
+                .unwrap_or(4.0)
+                .round()
+                .clamp(0.0, 6.0) as u8,
+            noise: value(3).clamp(0.0, 100.0) / 100.0,
+            drift: value(4).clamp(0.0, 100.0) / 100.0,
+            transpose: value(5).clamp(-48.0, 48.0),
         }),
         "meld" => Some(Voice::Meld {
             a_type: value(0).round().clamp(0.0, 21.0) as u8,
@@ -2938,11 +2958,64 @@ fn render_notes(
                         + 0.3 * (ph * 8.9).sin() * (-9.0 * t).exp();
                     (v / 1.9) as f32 * amp * env
                 }
-                Voice::Drift { cutoff, .. } => {
-                    let saw = 2.0 * (freq * i as f64 / sr).fract() - 1.0;
-                    let a = 1.0 - (-TAU * cutoff as f64 / sr).exp();
-                    drift_lp += a as f32 * (saw as f32 - drift_lp);
-                    let sub = (TAU * freq * 0.5 * i as f64 / sr).sin();
+                Voice::Drift {
+                    cutoff,
+                    wave,
+                    noise,
+                    drift,
+                    transpose,
+                    ..
+                } => {
+                    // Drift: a per-note random offset in [-1, 1] detunes by
+                    // up to 25 cents and moves the cutoff up to 3 semitones.
+                    let r = if drift > 0.0 {
+                        let h = splitmix64((note_index as u64) << 20 ^ note.pitch as u64);
+                        ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+                    } else {
+                        0.0
+                    };
+                    let cents = transpose as f64 * 100.0 + drift as f64 * 25.0 * r;
+                    let f = freq * 2f64.powf(cents / 1200.0);
+                    let x = (f * i as f64 / sr).fract();
+                    let osc = match wave {
+                        0 => (TAU * x).sin(),
+                        1 => 1.0 - 4.0 * (x - 0.5).abs(),
+                        // Shark tooth: slow rise, fast fall.
+                        2 => {
+                            if x < 0.8 {
+                                2.0 * x / 0.8 - 1.0
+                            } else {
+                                1.0 - 2.0 * (x - 0.8) / 0.2
+                            }
+                        }
+                        3 => (3.0 * (TAU * x).sin()).tanh() / 3f64.tanh(),
+                        5 => {
+                            if x < 0.25 {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
+                        6 => {
+                            if x < 0.5 {
+                                1.0
+                            } else {
+                                -1.0
+                            }
+                        }
+                        _ => 2.0 * x - 1.0,
+                    };
+                    let osc = if noise > 0.0 {
+                        let h = splitmix64(((note_index as u64) << 32) ^ i as u64 ^ 0xD81F);
+                        let n = ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0;
+                        osc + noise as f64 * n
+                    } else {
+                        osc
+                    };
+                    let fc = cutoff as f64 * 2f64.powf(drift as f64 * 3.0 * r / 12.0);
+                    let a = 1.0 - (-TAU * fc / sr).exp();
+                    drift_lp += a as f32 * (osc as f32 - drift_lp);
+                    let sub = (TAU * f * 0.5 * i as f64 / sr).sin();
                     ((drift_lp as f64 + 0.5 * sub) / 1.5) as f32 * amp * env
                 }
                 Voice::Meld {
@@ -4849,6 +4922,46 @@ mod tests {
         set.set_track_flag(track, ableton_model::TrackFlag::Mute, true)
             .unwrap();
         assert_eq!(render_set(&set, 0.5, 44_100).peak(), 0.0);
+    }
+
+    #[test]
+    fn drift_v2_wave_noise_drift_and_transpose() {
+        use ableton_devices::default_state;
+        use ableton_model::{Note, TrackKind};
+        let build = |values: &[(usize, f32)], truncate: Option<usize>| {
+            let mut set = LiveSet::new();
+            let track = set.add_track(TrackKind::Midi);
+            let clip = set.add_clip(track, "N", 4.0).unwrap();
+            let note = Note {
+                pitch: 57,
+                start: 0.0,
+                duration: 1.0,
+                velocity: 127,
+            };
+            set.add_note(clip, note).unwrap();
+            let mut state = default_state("drift").unwrap();
+            for (i, v) in values {
+                state.values[*i] = *v;
+            }
+            if let Some(n) = truncate {
+                state.values.truncate(n);
+            }
+            set.add_device(track, state).unwrap();
+            render_set(&set, 0.5, 44_100).left
+        };
+        let saw = build(&[], None);
+        // Every wave differs from the next and stays finite.
+        let waves: Vec<Vec<f32>> = (0..7).map(|w| build(&[(2, w as f32)], None)).collect();
+        assert_eq!(waves[4], saw);
+        for pair in waves.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
+        assert!(waves.iter().flatten().all(|v| v.is_finite()));
+        assert_ne!(build(&[(3, 50.0)], None), saw);
+        assert_ne!(build(&[(4, 100.0)], None), saw);
+        assert_ne!(build(&[(5, 7.0)], None), saw);
+        // A Set saved with Cutoff and Volume only plays the old saw.
+        assert_eq!(build(&[], Some(2)), saw);
     }
 
     #[test]
