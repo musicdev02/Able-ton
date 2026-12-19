@@ -1619,6 +1619,39 @@ impl LiveSet {
         Ok(())
     }
 
+    /// Set the Sample Select range of zone `zone` on the track's first
+    /// Sampler (§32.10.5.5), stored as the zone entry's first two values.
+    pub fn set_sampler_zone_select(
+        &mut self,
+        track_id: u64,
+        zone: usize,
+        range: [u8; 2],
+    ) -> Result<(), ModelError> {
+        let track = self
+            .state
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or(ModelError::TrackNotFound(track_id))?;
+        let device = track
+            .devices
+            .iter()
+            .position(|d| d.id == "sampler")
+            .ok_or(ModelError::DeviceNotFound(0))?;
+        if zone >= track.devices[device].chain.len() {
+            return Err(ModelError::DeviceNotFound(zone));
+        }
+        self.edit(|s| {
+            if let Some(t) = s.tracks.iter_mut().find(|t| t.id == track_id) {
+                let values = &mut t.devices[device].chain[zone].values;
+                values.resize(values.len().max(2), 0.0);
+                values[0] = range[0] as f32;
+                values[1] = range[1] as f32;
+            }
+        });
+        Ok(())
+    }
+
     /// Set the velocity range of zone `zone` on the track's first Sampler
     /// (§32.10.5.4).
     pub fn set_sampler_zone_velocity(

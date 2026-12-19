@@ -509,3 +509,5 @@ One row per unit of work: role, unit, result, next unit. Newest last.
 | 2026-12-19 | implementer | Two hundred fifteenth full gate with Analog parallel filters | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
 | 2026-12-19 | implementer | M5 Operator oscillator envelopes v2: appended Osc B/C/D Attack and Sustain; with Decay they form an ADS per modulator (all 0 holds, bit-identical). §1c Envelopes row. | operator test extended | devices.md row 10 |
 | 2026-12-19 | implementer | Two hundred sixteenth full gate with Operator oscillator ADS | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |
+| 2026-12-19 | implementer | M5 Sampler Sample Select zones: appended Sample Selector, zone select range in the zone entry's values, `LiveSet::set_sampler_zone_select`, command `sampler.zone_select`. §1l Sample Select zones row. | 2 tests extended | devices.md row 11 |
+| 2026-12-19 | implementer | Two hundred seventeenth full gate with Sample Select | xtask ci exit 0: 344 tests passed 0 failed, clippy/layers/secrets/catalog/plugin ok | NEXT top item |

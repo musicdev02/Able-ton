@@ -4767,10 +4767,18 @@ fn sampler_zones(track: &Track) -> Option<Vec<Layer>> {
         .iter()
         .find(|d| !d.bypass && d.id == "sampler" && !d.chain.is_empty())?;
     let base = voice_from_device(sampler)?;
+    // Sample Select: a zone's `values` hold its select range (empty is
+    // 0-127); only zones holding the selector can trigger.
+    let selector = sampler.values.get(23).copied().unwrap_or(0.0).round();
     let layers: Vec<Layer> = sampler
         .chain
         .iter()
         .filter(|z| !z.bypass)
+        .filter(|z| {
+            let low = z.values.first().copied().unwrap_or(0.0);
+            let high = z.values.get(1).copied().unwrap_or(127.0);
+            (low..=high).contains(&selector)
+        })
         .filter_map(|z| {
             let sample = read_wav(Path::new(z.source.as_deref()?)).ok()?;
             let mut voice = base;
@@ -6022,6 +6030,11 @@ mod tests {
         let mix = render_set(&set, 1.0, 44_100).left;
         assert!(mix[24_255..28_665].iter().all(|v| v.abs() < 1e-6));
         assert_eq!(crossings(&mix[2_205..6_615]), low);
+        // Sample Select: give the low zone the range 64-127; at the
+        // default selector (0) it can no longer trigger.
+        set.set_sampler_zone_select(track, 0, [64, 127]).unwrap();
+        let mix = render_set(&set, 1.0, 44_100).left;
+        assert!(mix[2_205..6_615].iter().all(|v| v.abs() < 1e-6));
         let _ = std::fs::remove_dir_all(dir);
     }
 

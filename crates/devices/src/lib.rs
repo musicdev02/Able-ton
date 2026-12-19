@@ -331,6 +331,9 @@ pub const SAMPLER_PARAMS: &[ParamSpec] = &[
     p("F.Env Amount", "oct", -8.0, 8.0, 0.0),
     // LFO to pitch (vibrato depth in cents); 0 leaves older Sets unchanged.
     p("LFO to Pitch", "ct", 0.0, 100.0, 0.0),
+    // Sample Select (§32.10.5.5): zones whose select range holds this
+    // value can trigger; the default 0 matches zones with the full range.
+    p("Sample Selector", "", 0.0, 127.0, 0.0),
 ];
 
 pub const BEATREPEAT_PARAMS: &[ParamSpec] = &[
